@@ -795,11 +795,15 @@ impl Jobs {
 impl Drop for CostumeWorker {
     fn drop(&mut self) {
         *self.jobs.queue.lock().unwrap() = None;
-        self.jobs.more.notify_one();
+        self.jobs.more.notify_all();
     }
 }
 
-/// Assembles costumes off the render thread: jobs in, `(key, assembled)` out.
+/// How many costumes are assembled at once. One at a time, a figure every half second, left a town's people standing
+/// unseen for half a minute.
+const COSTUME_THREADS: usize = 4;
+
+/// Assembles costumes off the render thread: jobs in, `(key, assembled)` out, in the order they are done in.
 struct CostumeWorker {
     jobs: Arc<Jobs>,
     done: Receiver<(String, Option<Assembled>)>,
@@ -810,9 +814,8 @@ struct CostumeWorker {
 impl CostumeWorker {
     fn new(fs: Arc<FileSystem>) -> Option<CostumeWorker> {
         let jobs = Arc::new(Jobs { queue: Mutex::new(Some(VecDeque::new())), more: Condvar::new() });
-        let queue = jobs.clone();
         let (tx, done) = mpsc::channel();
-        let spawned = std::thread::Builder::new().name("unit-costumes".into()).spawn(move || {
+        let work = move |fs: Arc<FileSystem>, queue: Arc<Jobs>, tx: mpsc::Sender<(String, Option<Assembled>)>| {
             while let Some((key, job)) = queue.next() {
                 let assembled = match job {
                     Job::Figure(appearance) => {
@@ -837,14 +840,17 @@ impl CostumeWorker {
                     break;
                 }
             }
-        });
-        match spawned {
-            Ok(_) => Some(CostumeWorker { jobs, done, asked: HashSet::new() }),
-            Err(e) => {
-                log::warn!("entities: cannot assemble unit costumes: {e}");
-                None
+        };
+        // Those that started go on with the work if a later one does not.
+        let mut started = 0;
+        for _ in 0..COSTUME_THREADS {
+            let (fs, queue, tx) = (fs.clone(), jobs.clone(), tx.clone());
+            match std::thread::Builder::new().name("unit-costumes".into()).spawn(move || work(fs, queue, tx)) {
+                Ok(_) => started += 1,
+                Err(e) => log::warn!("entities: cannot start a costume thread: {e}"),
             }
         }
+        (started > 0).then(|| CostumeWorker { jobs, done, asked: HashSet::new() })
     }
 }
 
