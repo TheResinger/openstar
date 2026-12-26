@@ -241,6 +241,26 @@ impl Units {
             // FUN_1404a4ec0: the unit holds a target node (`unit + 0x15c8`) of a cast of spell `value`, that is, the
             // spell is on it; no unit fails.
             15 => Some(self.spell_on(Some(unit), e)),
+            // 0x1404a2b5a: a spell on the unit is in spell group `objectId`; no unit fails.
+            129 => Some(self.get(unit).is_some() && {
+                let casts = self.casts.borrow();
+                let mut on_unit = casts.values().filter(|c| c.targets.iter().any(|t| t.unit == unit));
+                equality(e.comparison, on_unit.any(|c| self.spells.cast_rules.in_group(c.spell4_id, e.object)))
+            }),
+            // FUN_1404a4fe0: an effect of `Spell4Effects` row `objectId` is on the unit (`unit + 0x15d0`); no unit fails.
+            // **PROVISIONAL**: the effect's vtable `+0x30` is taken to give the row's id, as the objects are such ids.
+            102 => Some(self.get(unit).is_some() && {
+                let casts = self.casts.borrow();
+                let mut effects = casts.values().flat_map(|c| &c.targets).filter(|t| t.unit == unit).flat_map(|t| &t.effects);
+                equality(e.comparison, effects.any(|x| x.effect_id == e.object))
+            }),
+            // FUN_14049d820: the player's ability with the base of spell `objectId` is at that spell's tier or above. A
+            // spell not known fails whatever the comparison, and so does another unit.
+            // **PROVISIONAL**: a path ability's own tier (`FUN_1403bad30`) is not told apart.
+            233 => Some(self.player() == Some(unit) && self.spells.get(e.object).is_some_and(|wanted| {
+                let tier = self.ability_by_base(wanted.base_id).and_then(|(_, now)| Some(self.spells.get(now)?.tier));
+                tier.is_some_and(|tier| equality(e.comparison, tier >= wanted.tier))
+            })),
             // The same of both units (`0x1404a2a79`), each by the comparison.
             279 => Some(self.spell_on(Some(unit), e) && self.spell_on(ctx.about, e)),
             // FUN_1404a4f60: the stacks (`node + 0x50`) of spell `objectId` on the unit.

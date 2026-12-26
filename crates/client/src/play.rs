@@ -1171,10 +1171,11 @@ impl WorldSession {
 
     /// What the player's character is doing, for the input context (`openstar_lua::targeting::PlayerMotion`).
     /// **PROVISIONAL**: running is our run motion (the client's `unit + 0x1320` 4), and there is no sitting, lying
-    /// down, swimming or sprinting here yet.
+    /// down, swimming or sprinting here yet; moving is any motion of the legs but standing.
     pub fn player_motion(&self) -> PlayerMotion {
         let running = self.motion == Motion::Run || self.steering.is_some() && self.move_input;
-        PlayerMotion { jumping: self.jumping, running, ..Default::default() }
+        let moving = self.steering.is_some() && self.move_input || !matches!(self.motion, Motion::Stand);
+        PlayerMotion { jumping: self.jumping, running, in_air: self.state & 0x4 != 0, moving, ..Default::default() }
     }
 
     /// The key that draws and sheathes the weapon (`FUN_1404da9d0`): the server is asked (0x0177), and the weapon goes at

@@ -411,8 +411,8 @@ impl Units {
         let Some(row) = self.cast_results.get(&u32::from(reason)) else { return };
         // A cost the caster cannot pay in one of their class's resources (reasons 50..56 and 177, the eighth) is
         // told in the class's own words where it has them (`Class.localizedTextIdResourceAlert00..07`,
-        // `FUN_1405648a0`): every class's eighth is "Dash is not ready". **PROVISIONAL**: reasons 151 and 281..283
-        // take the failure text of the spell's prerequisite there (descriptor `+0x168..+0x174`), which is not done.
+        // `FUN_1405648a0`): every class's eighth is "Dash is not ready". A prerequisite (151 and 281..283) is told in its
+        // own words (descriptor `+0x168..+0x174`): "You must be in combat" for an Esper's Spectral Form.
         let alert = match reason {
             50..=56 => Some(usize::from(reason) - 50),
             177 => Some(7),
@@ -420,7 +420,17 @@ impl Units {
         };
         let class = self.get(player).map_or(0, |u| u.class_id);
         let alert = alert.and_then(|i| self.resource_alerts.get(&class)?.get(i).filter(|t| !t.is_empty()).cloned());
-        let text = alert.unwrap_or_else(|| row.text.clone());
+        let rules = self.spells.cast_rules.get(spell4_id);
+        let prerequisite = match reason {
+            151 => self.spells.get(spell4_id).map_or(0, |s| s.caster_prerequisite),
+            281 => rules.target_prerequisite,
+            282 => rules.persistence[0],
+            283 => rules.persistence[1],
+            _ => 0,
+        };
+        let failure = self.prerequisite_failure_text(prerequisite);
+        let own = Some(failure).filter(|t| !t.is_empty()).map(str::to_owned);
+        let text = alert.or(own).unwrap_or_else(|| row.text.clone());
         if text.is_empty() {
             return;
         }

@@ -93,7 +93,7 @@ impl Units {
     }
 
     /// `FUN_140561e60(player, other)`: both units have controllers that are the same unit or share a group id.
-    fn same_party(&self, unit: u32, other: u32) -> bool {
+    pub(crate) fn same_party(&self, unit: u32, other: u32) -> bool {
         let ctl = |id: u32| self.get(id).and_then(|u| self.controller(id, &u));
         let (Some(a), Some(b)) = (ctl(unit), ctl(other)) else { return false };
         if a == b {

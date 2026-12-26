@@ -319,6 +319,7 @@ pub struct Units {
     pub(crate) cooldowns: RefCell<Vec<Cooldown>>,
     /// The charges of the player's abilities ([`crate::cast_check`]).
     pub(crate) charges: RefCell<crate::cast_check::ChargeMap>,
+    pub(crate) player_motion: Cell<crate::targeting::PlayerMotion>,
     /// What the action bar's buttons flash for.
     pub(crate) shortcuts: RefCell<crate::cast_check::ShortcutMemory>,
     /// The threat list of the local player's target (`world + 0x66e8`, 0x0909).
@@ -380,6 +381,8 @@ pub struct Units {
     vital_names: BTreeMap<u32, String>,
     /// The names each class gives its resource vitals, by class and vital ([`crate::unit_lib`]).
     pub(crate) class_vital_names: HashMap<u32, BTreeMap<u32, String>>,
+    /// `Class.tbl`'s `vitalEnumResource00..07` by class: the vital each class resource is.
+    pub(crate) class_resources: HashMap<u32, [u32; crate::unit_lib::CLASS_RESOURCES]>,
     /// `Creature2.localizedTextIdName` of each creature, as text (empty when the row has none).
     pub(crate) creature_names: HashMap<u32, String>,
     /// `Creature2.factionId` of each creature (`crate::quest`).
@@ -1122,6 +1125,7 @@ impl Units {
             next_cast_id: Cell::new(0),
             cooldowns: RefCell::new(Vec::new()),
             charges: Default::default(),
+            player_motion: Default::default(),
             shortcuts: Default::default(),
             threat: RefCell::new(Vec::new()),
             open_tag: HashSet::new(),
@@ -1153,6 +1157,7 @@ impl Units {
             resource_alerts: HashMap::new(),
             vital_names: BTreeMap::new(),
             class_vital_names: HashMap::new(),
+            class_resources: HashMap::new(),
             ui_texts: HashMap::new(),
             creature_names: HashMap::new(),
             creature_factions: HashMap::new(),

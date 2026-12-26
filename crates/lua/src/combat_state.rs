@@ -436,9 +436,9 @@ impl Units {
     /// `FUN_1405650e0`: what a button shows of `spell4_id`'s cooldown. The global cooldown, when it holds the spell
     /// back, gives way to the spell's own or a group's only when that has longer left.
     ///
-    /// **PROVISIONAL**: `FUN_1403bd2f0` leaves the global cooldown out for a press-hold or charge-release spell listed at
-    /// `world + 0x1588`, which the button-down path (`FUN_1403bdb90`, not built) fills; nothing is taken to be listed.
-    /// The Medic's spell swap (`world + 0x6d90` vtable `+0x18`, `0x1405e7e50`) is not modelled.
+    /// `FUN_1403bd2f0` leaves the global cooldown out for a spell [held down](Units::is_held).
+    ///
+    /// **PROVISIONAL**: the Medic's spell swap (`world + 0x6d90` vtable `+0x18`, `0x1405e7e50`) is not modelled.
     pub fn shown_cooldown(&self, spell4_id: u32) -> ShownCooldown {
         let Some(spell) = self.spells.get(spell4_id) else { return ShownCooldown::default() };
         let shares = |other: &[u32; 3]| spell.cooldown_ids.iter().any(|id| *id != 0 && other.contains(id));
@@ -456,7 +456,7 @@ impl Units {
             let c = list.iter().find(|c| c.kind == kind && (kind == 0 || c.cooldown_id == id))?;
             Some((c.remaining_ms(clock), c.duration_ms)).filter(|c| c.0 != 0)
         };
-        let global = spell.on_global_cooldown().then(|| running(0, 0)).flatten();
+        let global = (spell.on_global_cooldown() && !self.is_held(spell4_id)).then(|| running(0, 0)).flatten();
         let (mut left, mut whole) = global.unwrap_or_default();
         let mut is_global = left != 0;
         if let Some(own) = running(1, spell4_id).filter(|c| c.0 > left) {

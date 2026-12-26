@@ -37,6 +37,7 @@ const SPELL4_CONDITIONS: &str = "ClientData://DB/Spell4Conditions.tbl";
 const SPELL4_CC_CONDITIONS: &str = "ClientData://DB/Spell4CCConditions.tbl";
 const SPELL4_VALID_TARGETS: &str = "ClientData://DB/Spell4ValidTargets.tbl";
 const SPELL4_RUNNER: &str = "ClientData://DB/Spell4Runner.tbl";
+const SPELL4_GROUP_LIST: &str = "ClientData://DB/Spell4GroupList.tbl";
 const CC_STATE_DATA: &str = "ClientData://DB/CCStateAdditionalData.tbl";
 const SPELL4_MODIFICATION: &str = "ClientData://DB/Spell4Modification.tbl";
 const SPELL4_EFFECT_MODIFICATION: &str = "ClientData://DB/Spell4EffectModification.tbl";
@@ -250,6 +251,7 @@ fn cast_rules(fs: &FileSystem, spell4: Option<&Tbl>, base: Option<&Tbl>) -> Opti
         mechanics: &table(fs, SPELL4_TARGET_MECHANICS)?,
         valid_targets: &table(fs, SPELL4_VALID_TARGETS)?,
         runners: &table(fs, SPELL4_RUNNER)?,
+        group_lists: &table(fs, SPELL4_GROUP_LIST)?,
     };
     CastRuleTable::from_tbls(&tables).map_err(|e| log::warn!("the spells' cast rules: {e}")).ok()
 }
@@ -374,6 +376,7 @@ pub fn load(fs: Option<&FileSystem>) -> Units {
     let class_names = fs.map(|fs| name_ids(fs, CLASS)).unwrap_or_default();
     let race_names = fs.map(|fs| name_ids(fs, RACE)).unwrap_or_default();
     let mut class_vitals = HashMap::new();
+    let class_columns = fs.map(class_resources).unwrap_or_default();
     let (mut cc_states, mut cast_results, mut vitals) = (CcStateNames::new(), HashMap::new(), BTreeMap::new());
     let mut resource_alerts = HashMap::new();
     if let Some(fs) = fs {
@@ -389,7 +392,7 @@ pub fn load(fs: Option<&FileSystem>) -> Units {
                 cast_results = cast_result_rows(fs, &text);
                 resource_alerts = class_resource_alerts(fs, &text);
                 vitals = vital_names(fs, &text);
-                class_vitals = openstar_lua::class_vital_names(&class_resources(fs), &vitals, &text);
+                class_vitals = openstar_lua::class_vital_names(&class_columns, &vitals, &text);
                 level_up_unlocks = level_up_unlock_rows(fs, &text, &spells);
                 level_up_unlock_types = level_up_unlock_type_rows(fs, &text);
                 world_zones = world_zone_rows(fs, &text);
@@ -579,6 +582,7 @@ pub fn load(fs: Option<&FileSystem>) -> Units {
             .with_resource_alerts(resource_alerts)
             .with_vital_names(vitals)
             .with_class_vital_names(class_vitals)
+            .with_class_resources(class_columns)
             .with_open_tag_creatures(open_tag)
             .with_ui_texts(ui_texts)
             .with_creature_names(creature_names)

@@ -869,7 +869,9 @@ impl App {
                         session.mark_unit(&game.units, self.lua.mouse_over_window(), scene);
                     }
                 }
-                self.world_input.context = game.units.input_context(session.player_motion(), false);
+                let motion = session.player_motion();
+                game.units.set_player_motion(motion);
+                self.world_input.context = game.units.input_context(motion, false);
             }
             // Headless captures wait for the loading screen to go.
             let loading = session.is_loading() || session.awaits_first_cast();
