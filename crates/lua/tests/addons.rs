@@ -532,6 +532,47 @@ fn window_class_globals_carry_their_enums() {
 }
 
 #[test]
+fn no_frame_and_no_timer_while_a_world_loads() {
+    let files = Files::new(&[
+        ("UI/A/toc.xml", &toc("A", &["a.lua"])),
+        (
+            "UI/A/a.lua",
+            r#"Frames, Ticks = 0, 0
+               local A = {}
+               function A:OnLoad()
+                   Apollo.RegisterEventHandler("NextFrame", "OnNextFrame", self)
+                   self.timer = ApolloTimer.Create(0.5, true, "OnTick", self)
+               end
+               function A:OnNextFrame() Frames = Frames + 1 end
+               function A:OnTick() Ticks = Ticks + 1 end
+               Apollo.RegisterAddon(A)"#,
+        ),
+    ]);
+    let units = std::rc::Rc::new(openstar_lua::Units::new(openstar_lua::openstar_rules::Formulas::from_rows([])));
+    let mut rt = runtime();
+    rt.attach_units(std::rc::Rc::clone(&units));
+    units.change_world(51);
+    rt.add_addon(&files.source(), "UI/A").unwrap();
+    rt.load_addons();
+    let counts = || (global::<i64>(&rt, "Frames"), global::<i64>(&rt, "Ticks"));
+    // The first world's loading: the addons get the one frame of no length that follows their load.
+    rt.update(1.0);
+    rt.update(1.0);
+    assert_eq!(counts(), (1, 0));
+    units.entered_world();
+    rt.update(0.5);
+    assert_eq!(counts(), (2, 1));
+    // A teleport: nothing from 0x00AD to 0x0061, and the time in between is not made up for.
+    units.change_world(870);
+    rt.update(1.0);
+    rt.update(1.0);
+    assert_eq!(counts(), (2, 1));
+    units.entered_world();
+    rt.update(0.1);
+    assert_eq!(counts(), (3, 1));
+}
+
+#[test]
 fn update_fires_next_frame_and_every_fourth_frame_count() {
     let files = Files::new(&[
         ("UI/A/toc.xml", &toc("A", &["a.lua"])),

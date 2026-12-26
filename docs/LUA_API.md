@@ -418,6 +418,8 @@ All of it is listed in `docs/lua_api_catalogue.md`.
   entries are 0 and the period's are 4. `LuaRuntime::update` fires both
   before the timers. The unit frames (`TargetFrame`) and class resources
   update on `NextFrame`.
+  From 0x00AD to 0x0061 there are no frames and no timers, so no addon sees one while
+  `GameLib.GetPlayerUnit()` is nil between two worlds (`spec/rules/ui-lifecycle.md` §2.1).
 - Some events are fired from tiny tail-call thunks, e.g.
   `AccountCurrencyChanged` at 0x140023d42/0x140426b2e/0x1404356a2. The scanner
   counts these; see `scan_lua_envs.py`.

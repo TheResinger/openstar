@@ -575,7 +575,15 @@ impl LuaRuntime {
     /// the count, before the rest of its work. Both fire only while
     /// `DAT_140c3c440[min(*DAT_140c63750, DAT_140c3c430)]` is 0, which both of
     /// its reachable entries are.
+    ///
+    /// While a world loads there are no frames ([`Units::is_world_loading`](crate::unit::Units::is_world_loading)), but
+    /// for the first: `FUN_140538fd0` runs one of no length as it has loaded the addons (`0x140539541`).
     pub fn update(&self, dt: f64) {
+        let loading = crate::unit::units(&self.lua).is_some_and(|u| u.is_world_loading());
+        if loading && self.frames.get() != 0 {
+            return;
+        }
+        let dt = if loading { 0.0 } else { dt };
         let frame = self.frames.get().wrapping_add(1);
         self.frames.set(frame);
         let none = MultiValue::new();

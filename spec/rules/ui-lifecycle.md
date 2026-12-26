@@ -174,6 +174,21 @@ Exhaustive xref inspection of all string literals and all 80 builtin UI events (
 | **`"StanceChanged"`** | S2C [0x019F StanceChanged](../protocol/0x019F-StanceChanged.md) (`FUN_1403b9530`) **and** `CUnit::SetLevel` (`FUN_14045ffd0` at `0x140460026`, when `unit == local_player` and `world + 0x6D90 != NULL`) `[code]` | When `0x019F` / `0x0938(Level)` arrives | When `0x019F` arrives after `0x019B` | **No** | **No** |
 | *(Control handoff)* | S2C `0x0639` (`FUN_14057ab40`), `0x0638` (`FUN_14057a830`), `0x0636` (`FUN_14057a630`) `[code]` | *(None)* | *(None)* | *(None)* | **Fires zero character/UI Lua events** — **however**, `0x0639` sets `unit + 0xD58 = 1`, which causes `0x0636` (`FUN_14057a630`) on `local_player` to send **C2S [0x063A ZoneChanged](../protocol/0x063A-ZoneChanged.md)** (`§4.2`) `[code]`! |
 
+### 2.1 No UI frames while a world loads `[code]`
+
+`FUN_1400e74a0`, the UI manager's frame, advances the timers (`ui + 0x9c0`), fires `"NextFrame"` and `"FrameCount"` and works out the UI's
+size. For the in-game UI it has two callers:
+
+- `CWorld::InitUI` (`FUN_140538fd0`, `0x140539541`): one frame of no length, right after the addons are loaded. The `0 ms` `XmlDoc` timers
+  of §4 fire in it.
+- `FUN_14053a990` (`0x14053abb7`), which only `CWorld::Update` (`FUN_1403e85d0`, `0x1403e92cd`) calls, on the branch where
+  `world + 0x7b48 == 0x7f` (`0x1403e8750`).
+
+`0x00AD` clears `world + 0x7b48` (`FUN_1403e70d0`) and `0x0061` sets bit `0x20` of it (`FUN_1403c74d0`), so from the one to the other no
+addon sees `"NextFrame"`, `"FrameCount"` or a timer. `world + 0x78`, which `GameLib.GetPlayerUnit()` reads (`FUN_1406f6560`), is null from
+`0x00AD` (`FUN_1403b6de0`) to `0x019B`, inside that span. The stock addons rely on it: `ClassResources:OnEsperUpdateTimer`
+(`ClassResources.lua:142`), a `"NextFrame"` handler, uses the player's unit without asking whether there is one `[lua]`.
+
 ---
 
 ## 3. Complete `Apollo.LoadForm` (`FUN_14011cf30`) `nil`-Return Matrix `[code]`

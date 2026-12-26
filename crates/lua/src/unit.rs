@@ -354,6 +354,8 @@ pub struct Units {
     pub(crate) changed_reward_properties: RefCell<std::collections::BTreeSet<(u32, u32)>>,
     /// Whether 0x0061 WorldEntered came and the player has not logged out since (`crate::world_state`).
     pub(crate) in_world: Cell<bool>,
+    /// Whether a world is loading: from 0x00AD to 0x0061 (`world + 0x7b48` other than 0x7f, `crate::world_state`).
+    pub(crate) world_loading: Cell<bool>,
     /// The level-up `PlayerLevelChange` waits to announce: the level and when it was reached (`crate::xp`).
     pub(crate) level_change: Cell<Option<(u32, u32)>>,
     /// The vendors' stock and the buyback entries (`crate::vendor`).
@@ -1137,6 +1139,7 @@ impl Units {
             throttle: RefCell::default(),
             changed_reward_properties: RefCell::default(),
             in_world: Cell::new(false),
+            world_loading: Cell::new(false),
             level_change: Cell::new(None),
             vending: RefCell::default(),
             combat_log_filter: Cell::new(0),
