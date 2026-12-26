@@ -1930,15 +1930,31 @@ impl UserData for LuaUnit {
             Ok(Some(t))
         });
         // 0x140656be0: a table with an entry for each active slot of the unit's activation table (`unit + 0x1914`,
-        // `crate::activation`), under the row's name. PROVISIONAL: the entry's value was not read; the addons only
-        // test it for nil.
+        // `crate::activation`), under the row's name: a table of the row's flags (`+0x04..+0x0c`, without `+0x08`) and
+        // whether it has a handler (`+0x40`). A missing unit raises "invalid unit".
         m.add_method("GetActivationState", |lua, this, ()| {
-            let Some(u) = units(lua).filter(|u| u.get(this.0).is_some()) else { return Ok(None) };
+            let Some(u) = units(lua).filter(|u| u.get(this.0).is_some()) else {
+                return Err(mlua::Error::runtime("invalid unit"));
+            };
             let t = lua.create_table()?;
             for row in u.activation_rows(this.0) {
-                t.set(row.name, true)?;
+                let entry = lua.create_table()?;
+                entry.set("bIsActive", true)?;
+                entry.set("bCanInteract", row.handler != crate::activation::Handler::None)?;
+                for (key, offset) in [
+                    ("bUseableWhenDead", 0x05),
+                    ("bUseableWhenHostile", 0x06),
+                    ("bShowCallout", 0x07),
+                    ("bClickToMove", 0x09),
+                    ("bIsHighlightable", 0x0a),
+                    ("bShowOverhead", 0x0b),
+                ] {
+                    entry.set(key, row.flag(offset))?;
+                }
+                entry.set("bUsePlayerPath", u.row_uses_path(this.0, row))?;
+                t.set(row.name, entry)?;
             }
-            Ok(Some(t))
+            Ok(t)
         });
         crate::minimap_markers::add_marker_methods(m);
         // FUN_140661c40: for any unit the client knows (the unit itself is not read), the `player.moveSpeed`

@@ -543,7 +543,7 @@ Every `CUnit` maintains a 102-entry activation array at `unit + 0x1914` (`stride
   reads that slot's row `[code]`.
 - **Overhead icon (`FUN_140478fd0`)** `[code][table]`: with flag `+0x0b`, the row's model (`+0x18`, under `UI\Interface\Overheads\`), or the
   creature's affiliation's own (`Creature2Affiliation.overheadIconAssetPath`, `def + 0x100`), or for a row that a path's quest gave flag
-  `+0x0c` the path's (`0x140b03968` for a new one, `0x140b03988` in progress), plays its sequence 150 attached to `ModelAttachment` `1`
+  `+0x0c` the path's (`0x140b03988` for rows 51 to 53, 57 to 59 and 62, `0x140b03968` for the others), plays its sequence 150 attached to `ModelAttachment` `1`
   (`NAME`). An NPC a quest sends the player to has `TalkTo`'s orange speech bubble, `UI_CRB_Overhead_A_Chat.M3`.
   The orange "V" (`Art\FX\UI\V_OGE\V_OGE.m3`) is not one of these: over the tutorial's Primal Manifestations it is `Creature2Action` 9644 of the
   invisible creature 75134 "[DNT] Arrow" (§4.4) `[table]`. What puts it over an NPC that was just talked to was not found `[unproven]`.

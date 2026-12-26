@@ -10,7 +10,8 @@ use openstar_lua::keybinding::{CONTEXT_MOUSE_OVER_HOSTILE, CONTEXT_MOUSE_OVER_IN
 use openstar_lua::openstar_rules::Formulas;
 use openstar_lua::openstar_wire::*;
 use openstar_lua::path_episode::{PathData, WorldLocation};
-use openstar_lua::quest_log::{QuestData, QuestObjectiveRow, QuestRow};
+use openstar_lua::communicator::CommunicatorData;
+use openstar_lua::quest_log::{QuestData, QuestGates, QuestObjectiveRow, QuestRow};
 use openstar_lua::targeting::{PlayerMotion, GAME_COMMAND_ACTIVATE_TARGET, GAME_COMMAND_DEFAULT_ATTACK};
 use openstar_lua::taxi::TaxiNodeRow;
 use openstar_lua::ui_event::EventArg;
@@ -852,6 +853,50 @@ fn the_row_that_stands_for_a_unit_gives_the_mark_over_its_head() {
     assert_eq!(u.overhead_icon(NPC), None);
     quest(&u, TALK_QUEST, 1);
     assert_eq!(u.overhead_icon(NPC).as_deref(), Some("Own.m3"));
+}
+
+/// [`on_a_path`]'s Scientist and an NPC who gives quests 1 (the Scientist's, taken and handed in at once) and 2 (the
+/// Scientist's), and receives 1.
+fn path_quest_giver() -> Units {
+    let mut data = QuestData::default();
+    for (id, flags) in [(1, 1), (2, 0)] {
+        let gates = QuestGates { path: 2, faction: 2, ..Default::default() };
+        data.quests.insert(id, QuestRow { flags, gates, ..Default::default() });
+    }
+    let givers = HashMap::from([(1, vec![10]), (2, vec![10])]);
+    let calls = CommunicatorData::new(Vec::new(), givers, HashMap::from([(1, vec![10])]));
+    let tables = ActivationTables { creatures: HashMap::from([(10, creature(|_| {}))]), ..Default::default() };
+    let u = Units::new(Formulas::from_rows([]))
+        .with_activation_tables(tables)
+        .with_quest_data(data)
+        .with_communicator(calls);
+    u.insert(PLAYER, UnitState { kind: 20, level: 10, ..Default::default() });
+    u.insert(NPC, UnitState { creature_id: 10, ..Default::default() });
+    u.set_player(Some(PLAYER));
+    u.apply(&AnyMessage::PathInitialization(PathInitialization { active_path: 2, ..Default::default() }));
+    u
+}
+
+#[test]
+fn a_paths_quest_marks_its_giver_with_the_path() {
+    use openstar_lua::activation::Callout;
+    let u = Rc::new(path_quest_giver());
+    let icon = |u: &Units| u.overhead_icon(NPC).unwrap_or_default().replace("UI\\Interface\\Overheads\\", "");
+    // Quest 1 can be handed in at once: QuestReward (11) stands before QuestNew (16), but shows no tick.
+    assert_eq!(rows(&u), [11, 16]);
+    assert_eq!(icon(&u), "UI_CRB_Overhead_A_Scientist.M3");
+    assert_eq!(u.callout(NPC).map(|c| c.0), Some(Callout::Scientist));
+    let mut rt = LuaRuntime::new().unwrap();
+    rt.attach_units(Rc::clone(&u));
+    rt.register(GameLib::new(Rc::new(GameInfo::default()))).unwrap();
+    let state = "local t = GameLib.GetUnitById(2):GetActivationState().QuestNew \
+        return t.bIsActive, t.bCanInteract, t.bUsePlayerPath, t.bShowOverhead, t.bShowCallout, t.bUseableWhenDead";
+    assert_eq!(eval(&rt, state), "true true true true false false");
+    // One in progress has the path's other icon, and no callout.
+    quest(&u, 1, 3);
+    quest(&u, 2, 1);
+    assert_eq!(rows(&u), [51]);
+    assert_eq!((icon(&u).as_str(), u.callout(NPC)), ("UI_CRB_Overhead_AC_Scientist.M3", None));
 }
 
 #[test]
