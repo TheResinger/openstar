@@ -5,7 +5,8 @@
 //! (`spec/rules/text-layout.md` §2, §3):
 //! - an advance is the width the font's own instructions give the glyph at the pixel size, a whole number of pixels;
 //! - ascent and descent come from the `VDMX` table, else from `usWinAscent` / `usWinDescent` rounded;
-//! - a glyph is hinted, sampled six times across each pixel and once down it, and `ClearType`'s contrast is applied.
+//! - a glyph is hinted, sampled six times across each pixel and once down it, and `ClearType`'s contrast is applied;
+//! - an italic font whose face has no italic cut is slanted ([`SLANT`]).
 //!
 //! **PROVISIONAL**: a glyph with horizontal instructions is stretched to its whole-pixel advance, which is close to
 //! what GDI draws but not the same: a stem's edge can be up to a third of a pixel off.
@@ -38,6 +39,9 @@ pub struct Bitmap {
 
 /// Horizontal samples per pixel.
 const SAMPLES: i32 = 6;
+/// How far an italic made from an upright face leans, across per pixel of height above the baseline: the sine of 20
+/// degrees (measured on GDI's glyphs of the game's `ErasMediumBold.ttf` at 21 to 45 pixels, 0.338 to 0.344).
+const SLANT: f32 = 0.342;
 /// The coverage of a pixel with 0..=6 samples inside, at Windows' default `ClearType` contrast: `(n / 6) ^ (1 / 1.2)`.
 const CONTRAST: [u8; 7] = [0, 57, 102, 143, 182, 219, 255];
 
@@ -75,7 +79,8 @@ impl TrueType {
         Some(LineMetrics { ascent, descent })
     }
 
-    pub fn glyph(&mut self, px: u16, ch: char) -> Option<Bitmap> {
+    /// The glyph of `ch`, leaning over the same advance when `slanted`.
+    pub fn glyph(&mut self, px: u16, ch: char, slanted: bool) -> Option<Bitmap> {
         let font = FontRef::new(&self.data).ok()?;
         let outlines = font.outline_glyphs();
         let size = Size::new(f32::from(px));
@@ -113,6 +118,9 @@ impl TrueType {
         let moved = mono.is_some_and(|(m, _)| m.differs_across(&shape));
         if moved && linear > 0.0 && advance > 0.0 {
             shape.stretch(advance / linear);
+        }
+        if slanted {
+            shape.slant();
         }
         Some(shape.rasterize(advance))
     }
@@ -185,6 +193,13 @@ impl Shape {
     fn stretch(&mut self, factor: f32) {
         for p in self.contours.iter_mut().flatten() {
             p.0 *= factor;
+        }
+    }
+
+    /// Leans the outline to the right about the baseline.
+    fn slant(&mut self) {
+        for p in self.contours.iter_mut().flatten() {
+            p.0 += p.1 * SLANT;
         }
     }
 
@@ -369,6 +384,17 @@ pub(crate) mod tests {
         s.stretch(2.0);
         let b = s.rasterize(3.0);
         assert_eq!((b.left, b.coverage), (1, vec![0, 0, 0, 255, 255, 255]));
+    }
+
+    #[test]
+    fn a_slanted_outline_leans_about_the_baseline() {
+        let mut s = Shape::default();
+        s.move_to(1.0, -10.0);
+        s.line_to(1.0, 10.0);
+        s.slant();
+        let [foot, head] = s.contours[0][..] else { panic!() };
+        assert!((foot.0 + 2.42).abs() < 1e-4 && (head.0 - 4.42).abs() < 1e-4, "{foot:?} {head:?}");
+        assert_eq!((foot.1, head.1), (-10.0, 10.0));
     }
 
     #[test]

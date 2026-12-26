@@ -123,6 +123,22 @@ fn character_initialize_computes_every_episode() {
 }
 
 #[test]
+fn a_quest_without_objectives_is_told_of_as_accepted_first() {
+    let (rt, units) = runtime();
+    rt.eval(
+        "t",
+        "function Obj:OnQuestStateChanged(que, eState) Log[#Log + 1] = que:GetId() .. '=' .. eState end \
+         Apollo.RegisterEventHandler('QuestStateChanged', 'OnQuestStateChanged', Obj)",
+    )
+    .unwrap();
+    // Quest 105 is Achieved the moment it is taken; the event has the message's state.
+    for s in [1, 2, 3] {
+        state(&units, 105, s);
+    }
+    assert!(log(&rt).split(' ').filter(|l| l.starts_with("105=")).eq(["105=1", "105=2", "105=3"]));
+}
+
+#[test]
 fn a_tracked_quest_lists_its_episode() {
     let (rt, units) = runtime();
     assert_eq!(tracked(&rt), "");

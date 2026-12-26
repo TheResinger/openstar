@@ -249,7 +249,17 @@ For each quest it gives, with the check `FUN_140552550(quest, 0xffffdfff)`:
   an episode, else 92.
 
 A quest its giver also receives turns on both its rows. A quest with `subMissionPathType` below 4 sets the row's path flag
-`+0x0c`. Openstar has all these rows, but neither the test of flag 0x400 nor the path flag.
+`+0x0c`, but for 51 and 62: they keep it off, and their icon (`+0x18`) becomes the player's path's for a quest in progress
+(`0x140b03988`, `0x1405a924b`..`0x1405a9278`).
+
+So a path's quest that is taken and handed in at once (`Quest2.flags` 1, the Scientist's 10076) has 11 on beside 16, with the
+path flag on both: 11 stands for the giver, and shows the path's icon and callout instead of the tick and none (real-client
+capture of 2026-12-25).
+
+`Unit:GetActivationState` (`FUN_140656be0`) gives a table for each row that is on, by its name (`+0x38`), of booleans:
+`bIsActive` (`+0x04`), `bCanInteract` (a handler at `+0x40`), `bUseableWhenDead` (`+0x05`), `bUseableWhenHostile` (`+0x06`),
+`bShowCallout` (`+0x07`), `bClickToMove` (`+0x09`), `bIsHighlightable` (`+0x0a`), `bShowOverhead` (`+0x0b`) and
+`bUsePlayerPath` (`+0x0c`). A missing unit raises "invalid unit".
 
 ### 1.2 Prompt texts
 

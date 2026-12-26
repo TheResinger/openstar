@@ -266,7 +266,41 @@ const HEAL_EFFECTS: [u32; 2] = [10, 118];
 /// `DamageDescription.combat_result` 1: `bCritical`.
 const CRITICAL: u8 = 1;
 
+/// When the ready callbacks of the addons' documents run against the events of the messages that came with the UI.
+///
+/// The client's callbacks are a timer of 0 ms, which runs with the UI's next tick. The UI is built inside 0x00AD, and what
+/// the server sent with it, up to the quest log and the professions, is handled in the same frame (real-client capture
+/// of 2026-12-25: one clock value from 0x00AD to 0x084C, the answers to the client's 0x00F2 in later frames). So
+/// a handler registered in `OnDocumentReady` misses the login's `CharacterCreated` and `QuestInit`, and the stock addons
+/// look for the player and `QuestLib.IsInitialized` there themselves.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) enum DocumentsAt {
+    /// Before any event: nothing of a login is waiting.
+    #[default]
+    First,
+    /// After all there are: 0x035F came, and nothing yet of the frames after it.
+    Last,
+    /// Before the event with this index, the first of a later frame.
+    Event(usize),
+}
+
 impl Units {
+    /// A message that the client gets in a frame after the login's own ([`DocumentsAt`]): another unit's 0x0262 or 0x0061.
+    pub(crate) fn login_data_ends(&self) {
+        if self.documents_at.get() == DocumentsAt::Last {
+            self.documents_at.set(DocumentsAt::Event(self.ui_events.borrow().len()));
+        }
+    }
+
+    /// How many of `events` queued events are fired before the documents' ready callbacks run.
+    pub(crate) fn events_before_documents(&self, events: usize) -> usize {
+        match self.documents_at.take() {
+            DocumentsAt::First => 0,
+            DocumentsAt::Last => events,
+            DocumentsAt::Event(at) => at.min(events),
+        }
+    }
+
     /// The events queued since the last call, oldest first.
     pub fn drain_ui_events(&self) -> Vec<UiEvent> {
         std::mem::take(&mut *self.ui_events.borrow_mut())

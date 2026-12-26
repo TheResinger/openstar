@@ -14,6 +14,7 @@ use openstar_wire::{
     RegisterWorldUnit,
 };
 
+use crate::activation::UI_FLAG_UNTARGETABLE;
 use crate::cast::CombatEvent;
 use crate::ui_event::EventArg;
 use crate::unit::{stat, UnitState, Units};
@@ -45,7 +46,10 @@ impl Units {
     fn apply_message(&self, msg: &AnyMessage) -> bool {
         match msg {
             AnyMessage::CombatLog(m) => self.apply_combat_log(m),
-            AnyMessage::RegisterWorldUnit(m) => self.register(m),
+            AnyMessage::RegisterWorldUnit(m) => {
+                self.login_data_ends();
+                self.register(m);
+            }
             // FUN_1403d98f0: an unknown id is ignored.
             AnyMessage::UnitDestroy(m) => {
                 self.remove(m.unit_id);
@@ -76,17 +80,18 @@ impl Units {
             // FUN_1403da270: not for the local player, whose health comes in 0x092F.
             AnyMessage::UnitHealth(m) => {
                 if Some(m.unit_id) != self.player() {
-                    self.update(m.unit_id, |u| {
-                        u.health = m.health;
-                        if m.dead_at_zero && m.health == 0 {
-                            set_dead(u, true);
-                        }
-                    });
+                    self.update(m.unit_id, |u| u.health = m.health);
+                    if m.dead_at_zero && m.health == 0 {
+                        self.mark_dead(m.unit_id, true);
+                    }
                 }
             }
             // FUN_1403dede0.
             AnyMessage::UnitDisplayFlags(m) => {
                 self.update(m.unit_id, |u| set_ui_flags(u, m.flags_28));
+                if m.flags_28 & UI_FLAG_UNTARGETABLE != 0 && m.unit_id != 0 && self.player_target() == m.unit_id {
+                    self.target_unit(0);
+                }
             }
             // FUN_1403da0b0: only for the local player.
             AnyMessage::PlayerHealth(m) => {
@@ -425,28 +430,42 @@ impl Units {
         down.then(|| death_sequence(u.kind, u.posture, mode, u.cluster != 0))
     }
 
+    /// `FUN_14045ec90`: marks unit `id` dead or alive, which lets go of a target that died ([`Units::target_died`]).
+    /// Returns whether it changed.
+    fn mark_dead(&self, id: u32, dead: bool) -> bool {
+        let mut changed = false;
+        self.update(id, |u| {
+            let was = u.dead;
+            set_dead(u, dead);
+            changed = was != u.dead;
+        });
+        if changed && dead {
+            self.target_died(id);
+        }
+        changed
+    }
+
     /// 0x088C (`FUN_1403db870` -> `FUN_14045e740` -> `FUN_14045ec90`): the unit's dead flag. For the local player
-    /// dying is the combat-log record 0x16 and coming back 0x17 with the camera given back to the player, and a
-    /// non-zero `revive_health` (`unknown_c`) becomes its health (the controlled unit's vtable + 0x50,
+    /// dying is the combat-log record 0x16 and coming back 0x17 with the camera given back to the player and the target
+    /// let go, and a non-zero `revive_health` (`unknown_c`) becomes its health (the controlled unit's vtable + 0x50,
     /// `0x1404602e0`: `unit + 0x40`). PROVISIONAL: the handler tests `unit + 0xd50` there, taken to be the
     /// local-player mark; the setter's own guard (`unit + 0x28 & 0x100`) is not tracked. The records are pushed
     /// when the flag changes, as a repeated message has nothing to log.
     fn death_state_changed(&self, m: &openstar_wire::UnitDeathState) {
         let ours = Some(m.unit_id) == self.player();
-        let mut changed = false;
-        let known = self.update(m.unit_id, |u| {
-            let was = u.dead;
-            set_dead(u, m.dead);
-            changed = was != u.dead;
-            if ours && !m.dead && m.unknown_c != 0 {
-                u.health = m.unknown_c;
-            }
-        });
-        if !known || !ours {
+        if self.get(m.unit_id).is_none() {
+            return;
+        }
+        let changed = self.mark_dead(m.unit_id, m.dead);
+        if !ours {
             return;
         }
         if !m.dead {
+            if m.unknown_c != 0 {
+                self.update(m.unit_id, |u| u.health = m.unknown_c);
+            }
             self.death.borrow_mut().camera_unit = None;
+            self.target_unit(0);
         }
         if changed {
             let event = if m.dead {

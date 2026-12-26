@@ -18,7 +18,7 @@ use mlua::{Lua, Table, UserDataMethods, Value};
 
 use crate::item::{virtual_item_table, LuaItem};
 use crate::money::Money;
-use crate::unit::{units, LuaUnit, Units};
+use crate::unit::{units, LuaUnit, Units, UI_FLAG_HIDE_FACTION};
 
 /// Unit types (`unit + 0x80`).
 const KIND_HARVEST: u32 = 5;
@@ -178,8 +178,11 @@ fn reward_info(lua: &Lua, u: &Units, unit: u32) -> mlua::Result<Table> {
 }
 
 pub(crate) fn add_methods<M: UserDataMethods<LuaUnit>>(m: &mut M) {
-    // 0x1406533d0: the faction it was registered with.
-    m.add_method("GetFaction", |lua, this, ()| Ok(with(lua, |u| u.get(this.0).map(|s| s.initial_faction))));
+    // 0x1406533d0: the faction it was registered with, nil for a unit with `uiFlags` 0x8.
+    m.add_method("GetFaction", |lua, this, ()| {
+        let shown = |s: &crate::UnitState| (s.ui_flags & UI_FLAG_HIDE_FACTION == 0).then_some(s.initial_faction);
+        Ok(with(lua, |u| u.get(this.0).and_then(|s| shown(&s))))
+    });
     m.add_method("ShouldShowNamePlate", |lua, this, ()| Ok(with(lua, |u| u.shows_name_plate(this.0))));
     // 0x140654ff0: 1 to 3 by the creature's rank.
     m.add_method("GetCreatureRisk", |lua, this, ()| {

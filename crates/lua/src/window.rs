@@ -1096,11 +1096,8 @@ fn subclass_handler(lua: &Lua, id: WindowId, event: &str) -> mlua::Result<Option
 /// Runs the queued `XmlDoc:RegisterCallback` callbacks (and those they queue in turn); returns how many ran.
 ///
 /// The client's RegisterCallback (FUN_14012f270) asks the document whether it has loaded (FUN_14012a290) and, if
-/// it has, queues the callbacks as a job (FUN_140195960 with FUN_14012a180). Ours load synchronously, so the job
-/// is already due when the addons finish loading. **PROVISIONAL**: that the job runs before the world messages
-/// that arrived during the load are handed to the addons. The real client's chat shows ChatLog's
-/// "Joined player channel" lines at login, which it posts from a `ChatJoin` handler registered in its
-/// `OnDocumentReady`, so the handler must be in place by then.
+/// it has, queues the callbacks as a job (FUN_140195960 with FUN_14012a180), which the UI's next tick runs. When that is
+/// against the messages of a login is [`crate::ui_event::DocumentsAt`].
 pub fn run_doc_callbacks(lua: &Lua) -> mlua::Result<usize> {
     let ui = ui(lua)?;
     let h = host(lua);
@@ -1784,6 +1781,17 @@ fn pixie_from_table(lua: &Lua, t: &Table, mut p: Pixie) -> mlua::Result<Pixie> {
     if let Some(s) = t.get::<Option<String>>("strSprite")? {
         p.sprite = s;
     }
+    // `FUN_1400dbbb0`: a line has a width and no sprite or rotation, anything else those and no width.
+    if t.get::<Option<bool>>("bLine")?.unwrap_or(p.line.is_some()) {
+        let width = t.get::<Option<f32>>("fWidth")?.or(p.line).unwrap_or(1.0);
+        (p.line, p.rotation) = (Some(width), 0.0);
+        p.sprite.clear();
+    } else {
+        p.line = None;
+        if let Some(r) = t.get::<Option<f32>>("fRotation")? {
+            p.rotation = r;
+        }
+    }
     if let Some(c) = color_arg(lua, &t.get::<Value>("cr")?) {
         p.bg_color = c;
     }
@@ -1814,6 +1822,7 @@ fn pixie_table(lua: &Lua, p: &Pixie) -> mlua::Result<Table> {
     let t = lua.create_table()?;
     t.set("id", p.id)?;
     t.set("strSprite", p.sprite.as_str())?;
+    t.set("fRotation", p.rotation)?;
     t.set("cr", color_value(lua, p.bg_color)?)?;
     t.set("strText", p.text.as_str())?;
     t.set("strFont", p.font.as_str())?;
@@ -1837,6 +1846,7 @@ fn default_pixie() -> Pixie {
         sprite: String::new(),
         bg_color: Color::WHITE,
         rotation: 0.0,
+        line: None,
         text: String::new(),
         font: "Default".into(),
         text_color: Color::WHITE,
@@ -4421,6 +4431,44 @@ mod tests {
         units.apply(&AnyMessage::ChatChannelJoined(joined));
         assert_eq!(rt.fire_unit_events(), 1);
         assert!(eval_bool(&rt, "return A.joins == 1"));
+    }
+
+    #[test]
+    fn a_login_s_own_events_come_before_the_documents() {
+        use openstar_wire::{AnyMessage, ChatChannelId, ChatChannelJoined, QuestInit};
+        let (mut rt, _tree) = runtime();
+        let row = crate::chat::ChatChannelRow { id: 9, flags: 0x68c, name: "Zone".into(), ..Default::default() };
+        let units = Rc::new(crate::Units::new(openstar_rules::Formulas::from_rows([])).with_chat_channels(vec![row]));
+        rt.attach_units(Rc::clone(&units));
+        let info = Rc::new(crate::GameInfo::default());
+        rt.register(crate::GameLib::new(Rc::clone(&info))).unwrap();
+        rt.exec(
+            "Test",
+            "t.lua",
+            br#"
+            require "GameLib"
+            A = { log = "" }
+            function A:OnDocumentReady()
+                self.log = self.log .. "ready:" .. tostring(GameLib.IsCharacterLoaded()) .. " "
+                Apollo.RegisterEventHandler("QuestInit", "OnQuestInit", self)
+                Apollo.RegisterEventHandler("ChatJoin", "OnChatJoin", self)
+            end
+            function A:OnQuestInit() self.log = self.log .. "init " end
+            function A:OnChatJoin() self.log = self.log .. "join" end
+            A.xml = XmlDoc.CreateFromFile("UI/Test/Test.xml")
+            A.xml:RegisterCallback("OnDocumentReady", A)
+            "#,
+        )
+        .unwrap();
+        // All in one frame: the quest log that came with the 0x00AD, then what the server answers the client with.
+        units.apply(&AnyMessage::QuestInit(QuestInit::default()));
+        units.entered_world();
+        info.loaded.set(true);
+        let joined = ChatChannelJoined { channel: ChatChannelId { r#type: 9, id: 1 }, ..Default::default() };
+        units.apply(&AnyMessage::ChatChannelJoined(joined));
+        rt.fire_unit_events();
+        assert!(eval_bool(&rt, "return A.log == 'ready:false join'"));
+        assert!(info.loaded.get());
     }
 
     #[test]

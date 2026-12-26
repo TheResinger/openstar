@@ -269,14 +269,14 @@ Additional `Game.Quest` constants (`FUN_1406625d0`) `[code]`:
 | `mask` Bit | Return Code | Client Check (`Quest2` offset / helper) |
 |---:|---:|---|
 | — | `1` | Controlled local player `*(world + 0x78)` is `NULL` `[code]`. |
-| `bit 9` (`0x0200`) | `11` (`0x0b`) | `(Quest2.flags & 0x400) != 0` and `FUN_140552fd0() == 0` (special entitlement/unlock check) unless already completed & non-repeatable `[code]`. |
+| `bit 9` (`0x0200`) | `11` (`0x0b`) | `(Quest2.flags & 0x400) != 0` and `FUN_140552fd0() == 0` (the quest is not in the inactive tree, `mgr + 0x28`) unless completed and repeatable (`flags & 0x20`) or periodic `[code]`. |
 | `bit 0` (`0x0001`) | `2` | `FUN_140552490`: Quest already active (`state in {1, 2}`), or already `Completed (3)` and neither repeatable (`flags & 0x20`) nor periodic (`questRepeatPeriodEnum != 0`) `[code]`. |
 | `bit 12` (`0x1000`) | `14` (`0x0e`) | `FUN_1405529c0`: Player faction check via `Quest2 + 0x34` (`0` requires Exile `167` / `0xa7`; `1` requires Dominion `166` / `0xa6`; `2` = Both) `[code][table]`. |
 | `bit 2` (`0x0004`) | `4` | `Quest2.preq_race != 0` (`+0x2c`) and `player.raceId != preq_race` `[code]`. |
 | `bit 3` (`0x0008`) | `5` | `Quest2.preq_class != 0` (`+0xa8`) and `player.classId != preq_class` `[code]`. |
 | `bit 8` (`0x0100`) | `10` (`0x0a`) | `FUN_140552d80`: Quest belongs to `Episode.tbl` (`CQuest + 0x68 != 0`) and no parent episode unlocks this quest yet `[code]`. |
 | `bit 1` (`0x0002`) | `3` | `player.baseLevel < Quest2.reqLevel` (`+0x18`). *(Note: if `(Quest2.preq_flags & 0x02) != 0` (`+0x1c`), level and `preq_quests` form an **OR** condition: failing `reqLevel` only returns `3` if `preq_quests` also fails!)* `[code]`. |
-| `bit 6` (`0x0040`) | `8` | `FUN_140552a70`: `Quest2.preq_quests0..2` (`+0x20..0x28`) not satisfied. Requires `Completed (3)` (or `Achieved (2)` dynamically if active). If `(Quest2.preq_flags & 0x01) == 0` -> **AND** (all non-zero required); if `& 0x01 != 0` -> **OR** (any non-zero suffices) `[code]`. |
+| `bit 6` (`0x0040`) | `8` | `FUN_140552a70`: `Quest2.preq_quests0..2` (`+0x20..0x28`) not satisfied. Requires `Completed (3)`: a quest in the active list fails, with its objectives met too (`0x140552bca..0x140552c2e` works out `Achieved (2)` for it and compares that with 3), so a quest that follows another is not offered until that one is handed in (6296 and 8804 in the real-client capture of 2026-12-25). If `(Quest2.preq_flags & 0x01) == 0` -> **AND** (all non-zero required); if `& 0x01 != 0` -> **OR** (any non-zero suffices) `[code]`. |
 | `bit 7` (`0x0080`) | `9` | `FUN_140552c80`: `Quest2.excl_quests0..2` (`+0xd4..0xdc`) exclusion check (`preq_flags & 0x20` selects AND vs OR exclusion) `[code]`. |
 | `bit 4` (`0x0010`) | `6` | `FUN_140552eb0`: Reputation thresholds `Quest2 + 0xb0..0xd0` (3 faction slots, `<` or `>` comparison) `[code]`. |
 | `bit 5` (`0x0020`) | `7` | `Quest2 + 0x30 != 0` and player lacks world/housing permission `0x303` (`FUN_1403ac840`) `[code]`. |

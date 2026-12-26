@@ -140,6 +140,12 @@ pub fn face_file(face: &str, bold: bool, italic: bool) -> &'static str {
     }
 }
 
+/// Whether GDI has to slant `file`'s glyphs for an italic font, the file not being an italic cut itself. A bitmap font
+/// stays upright here (**PROVISIONAL**: no font of the game asks for an italic `Courier`).
+fn slanted(file: &str, italic: bool) -> bool {
+    italic && !matches!(file, "segoeuii.ttf" | "segoeuiz.ttf" | COURIER_FILE)
+}
+
 /// Where a glyph sits in the atlas, and how to place it.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct GlyphEntry {
@@ -160,6 +166,7 @@ struct GlyphKey {
     face: u16,
     px: u16,
     ch: char,
+    slanted: bool,
 }
 
 /// A single-channel coverage atlas, packed in shelves. When it fills up it is
@@ -302,11 +309,11 @@ impl Face {
         }
     }
 
-    fn glyph(&mut self, px: u16, ch: char) -> Option<Bitmap> {
+    fn glyph(&mut self, px: u16, ch: char, slanted: bool) -> Option<Bitmap> {
         match self {
-            Self::TrueType(f) => f.glyph(px, ch),
+            Self::TrueType(f) => f.glyph(px, ch, slanted),
             Self::Bitmap(file, sizes) => bitmap_font(file, sizes, px).map(|f| f.glyph(ch)),
-            Self::Cells(f) => f.glyph(px, ch).map(|mut g| {
+            Self::Cells(f) => f.glyph(px, ch, slanted).map(|mut g| {
                 let cell = cell_width(px);
                 g.left += ((cell - g.advance) / 2.0).round() as i32;
                 g.advance = cell;
@@ -382,12 +389,14 @@ impl Fonts {
         }
     }
 
-    fn glyph(&mut self, face: u16, px: u16, ch: char) -> Option<GlyphEntry> {
-        let key = GlyphKey { face, px, ch };
+    fn glyph(&mut self, face: u16, def: &FontDef, ch: char) -> Option<GlyphEntry> {
+        let px = def.pixel_size() as u16;
+        let slanted = slanted(face_file(&def.face, def.bold, def.italic), def.italic);
+        let key = GlyphKey { face, px, ch, slanted };
         if let Some(e) = self.atlas.entries.get(&key) {
             return Some(*e);
         }
-        let g = self.faces[face as usize].as_mut()?.glyph(px, ch)?;
+        let g = self.faces[face as usize].as_mut()?.glyph(px, ch, slanted)?;
         let (x, y) = if g.coverage.is_empty() {
             (0, 0)
         } else {
@@ -424,7 +433,6 @@ impl Fonts {
         let (mut chars, mut advances, mut glyphs) = (Vec::new(), Vec::new(), Vec::new());
         for (si, (text, style)) in runs.iter().enumerate() {
             let face = self.face(&style.font);
-            let px = style.font.pixel_size() as u16;
             styles.push((style.color, style.font.shadow, style.font.outline, self.line_metrics(&style.font)));
             let mut skipping = false;
             for ch in text.chars() {
@@ -434,7 +442,7 @@ impl Fonts {
                     continue;
                 }
                 // It gives control characters, tabs included, no width and draws nothing for them.
-                let glyph = face.filter(|_| !ch.is_control()).and_then(|f| self.glyph(f, px, ch));
+                let glyph = face.filter(|_| !ch.is_control()).and_then(|f| self.glyph(f, &style.font, ch));
                 chars.push(ch);
                 advances.push(glyph.map_or(0.0, |g| g.advance));
                 glyphs.push((glyph.filter(|g| g.w > 0), si));
@@ -500,8 +508,7 @@ impl Fonts {
 
     /// The width of a space, which at the end of a line has none.
     pub fn space_width(&mut self, def: &FontDef) -> f32 {
-        let px = def.pixel_size() as u16;
-        self.face(def).and_then(|f| self.glyph(f, px, ' ')).map_or(0.0, |g| g.advance)
+        self.face(def).and_then(|f| self.glyph(f, def, ' ')).map_or(0.0, |g| g.advance)
     }
 
     /// Width and height of `text` in `font` on one line. Blanks at the end take no width.

@@ -181,6 +181,15 @@ pub mod stat {
     pub const HEALING_ABSORPTION: u8 = 26;
 }
 
+/// `unit + 0x28` 0x1 (`Creature2.uiFlags`, 0x0889): the health, shield and absorption getters answer nil.
+pub(crate) const UI_FLAG_HIDE_VITALS: u32 = 0x1;
+/// `unit + 0x28` 0x2: so do `GetFocus` and `GetMaxFocus`, and `GetBasicStats` leaves out the resources.
+const UI_FLAG_HIDE_FOCUS: u32 = 0x2;
+/// `unit + 0x28` 0x4: so do `GetLevel` and `GetLevelString`, and `GetBasicStats` leaves out the levels.
+pub(crate) const UI_FLAG_HIDE_LEVEL: u32 = 0x4;
+/// `unit + 0x28` 0x8: so do `GetFaction` and `GetBaseFaction`.
+pub(crate) const UI_FLAG_HIDE_FACTION: u32 = 0x8;
+
 impl UnitState {
     /// A unit with these properties and nothing else known yet.
     pub fn with_props(props: UnitProperties) -> UnitState {
@@ -198,10 +207,12 @@ impl UnitState {
         self.stat_max.get(stat as usize).map_or(0.0, |&(_, v)| v)
     }
 
-    /// Whether the vitals getters answer for this unit (`0x14064a4e0` and its siblings): not a `Ghost` (23), and a
-    /// `DestructibleDoor` (30) only in posture 3. **PROVISIONAL**: the bindings also answer nil for a unit with flag
-    /// 0x1 at `unit + 0x28`, which this state does not model.
+    /// Whether the vitals getters answer for this unit (`0x14064a4e0` and its siblings): not one with
+    /// [`UI_FLAG_HIDE_VITALS`], not a `Ghost` (23), and a `DestructibleDoor` (30) only in posture 3.
     pub fn shows_vitals(&self) -> bool {
+        if self.ui_flags & UI_FLAG_HIDE_VITALS != 0 {
+            return false;
+        }
         match self.kind {
             30 => self.posture == 3,
             23 => false,
@@ -335,6 +346,8 @@ pub struct Units {
     requests: RefCell<Vec<ClientRequest>>,
     /// Apollo events to fire, until the host fires them (`crate::ui_event`).
     pub(crate) ui_events: RefCell<Vec<UiEvent>>,
+    /// Where among them the documents of a new UI are ready ([`Units::login_data_ends`]).
+    pub(crate) documents_at: Cell<crate::ui_event::DocumentsAt>,
     /// The UI manager's throttled events (`crate::ui_throttle`).
     pub(crate) throttle: RefCell<crate::ui_throttle::Throttle>,
     /// The reward properties 0x092C changed since the last `UpdateRewardProperties` (UI manager `+0x17b0`).
@@ -658,6 +671,8 @@ pub struct Units {
     pub(crate) disembark: RefCell<crate::vehicle::Disembark>,
     /// `player.moveSpeed` as the console variables last had it ([`Units::sync_console_variables`]).
     pub(crate) move_speed_setting: Cell<u32>,
+    /// `spell.disableAutoTargeting` as the console variables last had it ([`Units::sync_console_variables`]).
+    pub(crate) auto_targeting_off: Cell<bool>,
     pub(crate) action_slot_prerequisites: Vec<u32>,
     /// The local player's XP and Elder Points (`crate::xp`).
     pub(crate) xp: RefCell<crate::xp::XpTracker>,
@@ -1116,6 +1131,7 @@ impl Units {
             new_items: RefCell::default(),
             requests: RefCell::new(Vec::new()),
             ui_events: RefCell::new(Vec::new()),
+            documents_at: Cell::default(),
             throttle: RefCell::default(),
             changed_reward_properties: RefCell::default(),
             in_world: Cell::new(false),
@@ -1280,6 +1296,7 @@ impl Units {
             vehicles: Default::default(),
             disembark: RefCell::default(),
             move_speed_setting: Cell::new(2),
+            auto_targeting_off: Cell::new(false),
             xp: RefCell::default(),
             action_slot_prerequisites: Vec::new(),
             wall_clock: RefCell::new(None),
@@ -1537,7 +1554,7 @@ impl Units {
         self.vending.borrow_mut().stock.clear();
         self.loot.borrow_mut().clear();
         // 0x00AD wipes both ability containers (FUN_1403baba0, FUN_1403b7f50).
-        *self.abilities.borrow_mut() = Abilities::default();
+        self.abilities.borrow_mut().clear();
         self.cooldowns.borrow_mut().clear();
         self.threat.borrow_mut().clear();
         // PROVISIONAL: the focus target is kept on the world, whose units are gone.
@@ -1563,10 +1580,13 @@ impl Units {
         }
     }
 
-    /// Removes unit `id` (`FUN_1403d9590`), which announces it as destroyed ([`crate::unit_presence`]); Lua handles
-    /// on it then return nil.
+    /// Removes unit `id` (`FUN_1403d9590`), which announces it as destroyed ([`crate::unit_presence`]) and lets go of
+    /// it as the player's target; Lua handles on it then return nil.
     pub fn remove(&self, id: u32) {
         self.unit_destroyed(id);
+        if id != 0 && self.player_target() == id {
+            self.target_unit(0);
+        }
         self.leave_cluster(id);
         self.units.borrow_mut().remove(&id);
         self.buffs.borrow_mut().remove(&id);
@@ -1660,8 +1680,12 @@ fn add_vitals<M: UserDataMethods<LuaUnit>>(m: &mut M) {
     add_vital(m, "GetAbsorptionMax", |u| u.absorption_max() as i32);
     // 0x14064fc80: `unit + 0x50`.
     add_vital(m, "GetHealingAbsorptionValue", |u| u.healing_absorption as i32);
-    // 0x14064a770 / 0x14064a810: `unit + 0x218` and the `BaseFocusPool` property. PROVISIONAL: both answer nil
-    // for a unit with flag 0x2 at `unit + 0x28`, which this state does not model.
+    // 0x140653210: the effective level, nil for a unit with flag 0x4.
+    m.add_method("GetLevel", |lua, this, ()| {
+        with_unit(lua, this.0, |_, _, u| {
+            Ok((u.ui_flags & UI_FLAG_HIDE_LEVEL == 0).then(|| CombatUnit::effective_level(u) as f64))
+        })
+    });
     // FUN_140658f70: a player's (kind 20) path, nil for any other unit or a missing one.
     m.add_method("GetPlayerPathType", |lua, this, ()| {
         with_unit(lua, this.0, |_, _, u| Ok((u.kind == 20).then_some(u.path)))
@@ -1673,9 +1697,13 @@ fn add_vitals<M: UserDataMethods<LuaUnit>>(m: &mut M) {
     crate::disposition::add_disposition_methods(m);
     crate::cluster::add_cluster_methods(m);
     crate::vehicle::add_vehicle_methods(m);
-    m.add_method("GetFocus", |lua, this, ()| with_unit(lua, this.0, |_, _, u| Ok(u.focus as f64)));
-    m.add_method("GetMaxFocus", |lua, this, ()| {
-        with_unit(lua, this.0, |_, _, u| Ok(u.props.get(prop::MAX_FOCUS) as f64))
+    // 0x14064a770 / 0x14064a810: `unit + 0x218` and the `BaseFocusPool` property, nil for a unit with flag 0x2.
+    let shows_focus = |u: &UnitState| u.ui_flags & UI_FLAG_HIDE_FOCUS == 0;
+    m.add_method("GetFocus", move |lua, this, ()| {
+        with_unit(lua, this.0, |_, _, u| Ok(shows_focus(u).then_some(u.focus as f64)))
+    });
+    m.add_method("GetMaxFocus", move |lua, this, ()| {
+        with_unit(lua, this.0, |_, _, u| Ok(shows_focus(u).then(|| u.props.get(prop::MAX_FOCUS) as f64)))
     });
     // Class resources. The index argument is floored and cast to an int (`FUN_140056c40`); a missing one reads as
     // -1. 0x14064fdb0: `unit + 0x21c + i * 4` for 0..10, 0 otherwise.
@@ -1720,9 +1748,8 @@ fn add_vitals<M: UserDataMethods<LuaUnit>>(m: &mut M) {
 
 /// `Unit:GetBasicStats` (0x1406505d0): nil unless the unit is known and of kind 3, 7, 20 or 23 (the
 /// `0x900088` mask over `unit + 0x80`), else a table of its name, level, health, class resources and the
-/// player's death penalty. PROVISIONAL: the client leaves out the levels, the health or the resources for
-/// a unit with flag 0x4, 0x1 or 0x2 at `unit + 0x28`, which this state does not model, so they are always
-/// given.
+/// player's death penalty, without the levels, the health or the resources of a unit with flag 0x4, 0x1 or 0x2 at
+/// `unit + 0x28`.
 pub(crate) fn basic_stats(lua: &Lua, units: &Units, id: u32) -> mlua::Result<Value> {
     let Some(u) = units.get(id) else { return Ok(Value::Nil) };
     if !matches!(u.kind, 3 | 7 | 20 | 23) {
@@ -1730,11 +1757,12 @@ pub(crate) fn basic_stats(lua: &Lua, units: &Units, id: u32) -> mlua::Result<Val
     }
     let t = lua.create_table()?;
     t.set("strName", u.name.as_str())?;
-    t.set("nLevel", u.level)?;
-    t.set("nEffectiveLevel", u.scaled_level)?;
-    // Not for kind 23 (kind 30 would need `unit + 0x1b8 == 3`, but the mask above excludes it):
+    if u.ui_flags & UI_FLAG_HIDE_LEVEL == 0 {
+        t.set("nLevel", u.level)?;
+        t.set("nEffectiveLevel", u.scaled_level)?;
+    }
     // CUnit vtable + 0x40 / + 0x48.
-    if u.kind != 23 {
+    if u.shows_vitals() {
         t.set("nHealth", u.health)?;
         t.set("nMaxHealth", u.max_health())?;
     }
@@ -1747,6 +1775,9 @@ pub(crate) fn basic_stats(lua: &Lua, units: &Units, id: u32) -> mlua::Result<Val
     let shown = if percent != 0 { left } else { 0 };
     t.set("nDeathPenaltyMinutes", shown / 60)?;
     t.set("nDeathPenaltySeconds", shown % 60)?;
+    if u.ui_flags & UI_FLAG_HIDE_FOCUS != 0 {
+        return Ok(Value::Table(t));
+    }
     // `unit + 0x21c + 4 * i` and the `ResourceMax_i` properties, truncated; every minimum is 0.
     for (i, (&v, &p)) in u.resources.iter().zip(prop::RESOURCE_MAX.iter()).enumerate() {
         t.set(format!("nResource{i}"), v as i32)?;
@@ -1930,15 +1961,31 @@ impl UserData for LuaUnit {
             Ok(Some(t))
         });
         // 0x140656be0: a table with an entry for each active slot of the unit's activation table (`unit + 0x1914`,
-        // `crate::activation`), under the row's name. PROVISIONAL: the entry's value was not read; the addons only
-        // test it for nil.
+        // `crate::activation`), under the row's name: a table of the row's flags (`+0x04..+0x0c`, without `+0x08`) and
+        // whether it has a handler (`+0x40`). A missing unit raises "invalid unit".
         m.add_method("GetActivationState", |lua, this, ()| {
-            let Some(u) = units(lua).filter(|u| u.get(this.0).is_some()) else { return Ok(None) };
+            let Some(u) = units(lua).filter(|u| u.get(this.0).is_some()) else {
+                return Err(mlua::Error::runtime("invalid unit"));
+            };
             let t = lua.create_table()?;
             for row in u.activation_rows(this.0) {
-                t.set(row.name, true)?;
+                let entry = lua.create_table()?;
+                entry.set("bIsActive", true)?;
+                entry.set("bCanInteract", row.handler != crate::activation::Handler::None)?;
+                for (key, offset) in [
+                    ("bUseableWhenDead", 0x05),
+                    ("bUseableWhenHostile", 0x06),
+                    ("bShowCallout", 0x07),
+                    ("bClickToMove", 0x09),
+                    ("bIsHighlightable", 0x0a),
+                    ("bShowOverhead", 0x0b),
+                ] {
+                    entry.set(key, row.flag(offset))?;
+                }
+                entry.set("bUsePlayerPath", u.row_uses_path(this.0, row))?;
+                t.set(row.name, entry)?;
             }
-            Ok(Some(t))
+            Ok(t)
         });
         crate::minimap_markers::add_marker_methods(m);
         // FUN_140661c40: for any unit the client knows (the unit itself is not read), the `player.moveSpeed`

@@ -175,9 +175,6 @@ pub(crate) const NUMBERS: &[(&str, NumberFn)] = &[
     ("GetShieldRebootTime", |_, u| (u.prop(prop::SHIELD_REBOOT_TIME) * 0.001) as f64),
     ("GetShieldTickTime", |_, u| (u.prop(prop::SHIELD_TICK_TIME) * 0.001) as f64),
     ("GetShieldMitigationPct", |_, u| pc(u.prop(prop::SHIELD_MITIGATION_MAX))),
-    // 0x140653210: the effective level. PROVISIONAL: the binding also answers nil for a unit with flag 0x4 at
-    // `+0x28`, which this state does not model.
-    ("GetLevel", |_, u| u.effective_level() as f64),
 ];
 
 pub(crate) const BOOLS: &[(&str, BoolFn)] = &[("IsHeroismUnlocked", |_, u| combat::is_heroism_unlocked(u))];

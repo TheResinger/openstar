@@ -319,8 +319,7 @@ pub fn run(cfg: &ServerConfig, data_cfg: &DataConfig, opts: Options) -> anyhow::
     cvars.borrow_mut().take_changed();
     session.cvars = Rc::clone(&cvars);
     // The client builds the in-game UI as the first 0x00AD creates the world (`FUN_1403e68f0` -> `FUN_140538fd0`),
-    // before the player's unit is known. **PROVISIONAL**: the documents' ready callbacks run with the next pump, once
-    // the messages that came with it have made the player's unit (see `main.rs`).
+    // before the player's unit is known. The documents' ready callbacks run with the next pump (see `main.rs`).
     let mut ui_parts = ui_parts;
     let mut ui = None;
     session.wait_in_world(&mut || {
