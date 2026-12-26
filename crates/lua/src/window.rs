@@ -1096,11 +1096,8 @@ fn subclass_handler(lua: &Lua, id: WindowId, event: &str) -> mlua::Result<Option
 /// Runs the queued `XmlDoc:RegisterCallback` callbacks (and those they queue in turn); returns how many ran.
 ///
 /// The client's RegisterCallback (FUN_14012f270) asks the document whether it has loaded (FUN_14012a290) and, if
-/// it has, queues the callbacks as a job (FUN_140195960 with FUN_14012a180). Ours load synchronously, so the job
-/// is already due when the addons finish loading. **PROVISIONAL**: that the job runs before the world messages
-/// that arrived during the load are handed to the addons. The real client's chat shows ChatLog's
-/// "Joined player channel" lines at login, which it posts from a `ChatJoin` handler registered in its
-/// `OnDocumentReady`, so the handler must be in place by then.
+/// it has, queues the callbacks as a job (FUN_140195960 with FUN_14012a180), which the UI's next tick runs. When that is
+/// against the messages of a login is [`crate::ui_event::DocumentsAt`].
 pub fn run_doc_callbacks(lua: &Lua) -> mlua::Result<usize> {
     let ui = ui(lua)?;
     let h = host(lua);
@@ -1131,6 +1128,7 @@ pub fn dispatch(lua: &Lua) -> mlua::Result<usize> {
         crate::action_bar::run_mouse_signals(lua)?;
         run_zone_map_wheels(lua)?;
         run_zone_map_presses(lua)?;
+        calls += ability_actions(lua)?;
         calls += drag_update(lua)?;
         calls += tooltip_update(lua)?;
         let callbacks = std::mem::take(&mut *ui.doc_callbacks.borrow_mut());
@@ -1149,6 +1147,7 @@ pub fn dispatch(lua: &Lua) -> mlua::Result<usize> {
             calls += n;
             match ev.name.as_str() {
                 "SliderBarChanging" => slider_changing_done(lua, &ev, out)?,
+                "MouseButtonDown" if !returned_true(&out) => ui.tree.borrow_mut().press_through(ev.target),
                 "MouseButtonUp" => {
                     if let Some(EventArg::Int(button)) = ev.args.first() {
                         crate::buff_window::mouse_up(lua, ev.target, *button);
@@ -1533,11 +1532,33 @@ pub(crate) fn drag_end_or_keep(lua: &Lua, d: &openstar_ui::DragDrop) -> mlua::Re
     Ok(calls + if returned_true(&out) { 0 } else { end_drag(lua)? })
 }
 
+/// What the mouse did to the abilities' windows: `AbilitySelected`, or a drag of type `DDSpellbookItem` with the ability's icon
+/// and its index in the ability list (`FUN_1406da4c0`, `FUN_1406da7b0`, `FUN_1406da570`). One not in the list does nothing.
+fn ability_actions(lua: &Lua) -> mlua::Result<usize> {
+    use openstar_ui::AbilityAction;
+    let ui = ui(lua)?;
+    let mut calls = 0;
+    let actions = ui.tree.borrow_mut().take_ability_actions();
+    for action in actions {
+        let (AbilityAction::Selected(id) | AbilityAction::Drag(id) | AbilityAction::Stick(id)) = action;
+        let Some((ability, icon)) = ui.tree.borrow().get(id).map(|w| (w.ability_id, w.shortcut_icon.clone())) else { continue };
+        let Some(index) = crate::unit::units(lua).and_then(|u| u.ability_index(ability)) else { continue };
+        match action {
+            AbilityAction::Selected(_) => calls += deliver(lua, id, "AbilitySelected", Vec::new())?.0,
+            AbilityAction::Drag(_) => start_drag(lua, id, "DDSpellbookItem", &icon, index.into(), "", false)?,
+            AbilityAction::Stick(_) => start_drag(lua, id, "DDSpellbookItem", &icon, index.into(), "", true)?,
+        }
+    }
+    Ok(calls)
+}
+
 /// The drag's target (`FUN_1400d0f30`, when the mouse or the hovered window changed), then the drops and
 /// cancels the mouse queued (`FUN_1400e67a0`).
 fn drag_update(lua: &Lua) -> mlua::Result<usize> {
     let ui = ui(lua)?;
     let mut calls = 0;
+    let target = |ui: &UiHost| ui.tree.borrow().drag().map(|d| d.target);
+    let before = target(&ui);
     let chain = ui.tree.borrow_mut().drag_query_chain();
     let mut decided = chain.is_empty();
     for id in chain {
@@ -1572,6 +1593,14 @@ fn drag_update(lua: &Lua) -> mlua::Result<usize> {
     }
     if !decided {
         ui.tree.borrow_mut().set_drag_target(None, DragResult::Invalid);
+    }
+    // `0x1400e7040`: the window the drag left and the one it came to get `DragDropTargetNotify(bIsTarget)`.
+    if let (Some(old), Some(new)) = (before, target(&ui)) {
+        for (id, is_target) in [(old, false), (new, true)] {
+            if let Some(id) = id.filter(|_| old != new) {
+                calls += deliver(lua, id, "DragDropTargetNotify", vec![Value::Boolean(is_target)])?.0;
+            }
+        }
     }
     let actions = ui.tree.borrow_mut().take_drag_actions();
     for action in actions {
@@ -1784,6 +1813,17 @@ fn pixie_from_table(lua: &Lua, t: &Table, mut p: Pixie) -> mlua::Result<Pixie> {
     if let Some(s) = t.get::<Option<String>>("strSprite")? {
         p.sprite = s;
     }
+    // `FUN_1400dbbb0`: a line has a width and no sprite or rotation, anything else those and no width.
+    if t.get::<Option<bool>>("bLine")?.unwrap_or(p.line.is_some()) {
+        let width = t.get::<Option<f32>>("fWidth")?.or(p.line).unwrap_or(1.0);
+        (p.line, p.rotation) = (Some(width), 0.0);
+        p.sprite.clear();
+    } else {
+        p.line = None;
+        if let Some(r) = t.get::<Option<f32>>("fRotation")? {
+            p.rotation = r;
+        }
+    }
     if let Some(c) = color_arg(lua, &t.get::<Value>("cr")?) {
         p.bg_color = c;
     }
@@ -1814,6 +1854,7 @@ fn pixie_table(lua: &Lua, p: &Pixie) -> mlua::Result<Table> {
     let t = lua.create_table()?;
     t.set("id", p.id)?;
     t.set("strSprite", p.sprite.as_str())?;
+    t.set("fRotation", p.rotation)?;
     t.set("cr", color_value(lua, p.bg_color)?)?;
     t.set("strText", p.text.as_str())?;
     t.set("strFont", p.font.as_str())?;
@@ -1837,6 +1878,7 @@ fn default_pixie() -> Pixie {
         sprite: String::new(),
         bg_color: Color::WHITE,
         rotation: 0.0,
+        line: None,
         text: String::new(),
         font: "Default".into(),
         text_color: Color::WHITE,
@@ -2215,16 +2257,19 @@ fn add_base_methods<M: UserDataMethods<Wnd>>(m: &mut M) {
                 if let Some(w) = t.get_mut(this.0) {
                     w.shown = false;
                 }
+                t.sound(this.0, |s| &s.close);
                 t.push_event("WindowClosed", this.0, Vec::new());
             }
         })
     });
-    // PROVISIONAL: Invoke shows the window and brings it to the front.
+    // `Invoke` (0x1400d7ab0 -> FUN_1400ca060): PROVISIONAL that it shows the window and brings it to the front; the
+    // window makes its sound even if it was there.
     m.add_method("Invoke", |lua, this, ()| {
         with_tree(lua, |t, _| {
             if let Some(w) = t.get_mut(this.0) {
                 w.shown = true;
             }
+            t.sound(this.0, |s| &s.invoke);
             let root = t.root_of(this.0);
             t.bring_to_top(root);
         })
@@ -2348,10 +2393,10 @@ fn add_base_methods<M: UserDataMethods<Wnd>>(m: &mut M) {
     // --- geometry ---
     m.add_method("GetHeight", |lua, this, ()| laid_out(lua, this.0, |_, w| w.rect.height()));
     m.add_method("GetWidth", |lua, this, ()| laid_out(lua, this.0, |_, w| w.rect.width()));
-    // PROVISIONAL: GetRect/GetPos are relative to the rect the window anchors to.
+    // FUN_1400cb3d0: relative to the parent's whole rect, its template's border included.
     m.add_method("GetRect", |lua, this, ()| {
         let r = laid_out(lua, this.0, |t, w| {
-            let base = t.parent_client(this.0);
+            let base = t.parent_rect(this.0);
             w.rect.translate(-base.left, -base.top)
         })?
         .unwrap_or_default();
@@ -2359,7 +2404,7 @@ fn add_base_methods<M: UserDataMethods<Wnd>>(m: &mut M) {
     });
     m.add_method("GetPos", |lua, this, ()| {
         let r = laid_out(lua, this.0, |t, w| {
-            let base = t.parent_client(this.0);
+            let base = t.parent_rect(this.0);
             w.rect.translate(-base.left, -base.top)
         })?
         .unwrap_or_default();
@@ -2843,21 +2888,24 @@ fn add_button_methods<M: UserDataMethods<Wnd>>(m: &mut M) {
 }
 
 /// `Apollo.AbilityItemWindow` (methods table `0x140c5e830`): an ability's icon in the ability builder.
-/// **PROVISIONAL**: `SetSelected` and its highlight (`+0x440`), the `AbilitySelected` event a click on a `ListItem`
-/// one raises, and dragging an ability out of one (`DDSpellbookItem`) are not built.
+/// What the mouse does to one is [`ability_actions`]. **PROVISIONAL**: `SetSelected` and its highlight (`+0x440`) are not
+/// built.
 fn add_ability_methods<M: UserDataMethods<Wnd>>(m: &mut M) {
-    // FUN_1406daa20 (FUN_1406da200): 0 empties the window. Without `ListItem` the tier becomes its text.
+    // FUN_1406daa20 (FUN_1406da200): 0 empties the window. Only an ability in the player's list (`world + 0xA90`) shows its
+    // icon, and without `ListItem` its tier as text.
     m.add_method("SetAbilityId", |lua, this, id: Option<f64>| {
         let id = id.unwrap_or(-1.0) as i64 as u32;
         let found = crate::unit::units(lua).and_then(|u| {
             let s = ability_spell(&u, id)?;
-            Some((u.spells.get(s)?.base_id, u.spells.icon(s).to_string(), u.spells.get(s)?.tier))
+            let (base, tier) = u.spells.get(s).map(|s| (s.base_id, s.tier))?;
+            Some((base, u.ability_index(base).map(|_| (u.spells.icon(s).to_string(), tier))))
         });
         write(lua, this.0, |w| {
             w.ability_id = 0;
             match found {
-                Some((base, icon, tier)) => {
+                Some((base, shown)) => {
                     w.ability_id = base;
+                    let Some((icon, tier)) = shown else { return };
                     w.shortcut_icon = icon;
                     if w.attrs.get("ListItem").map(|v| v.trim()) != Some("1") {
                         set_text(w, tier.to_string());
@@ -4421,6 +4469,44 @@ mod tests {
         units.apply(&AnyMessage::ChatChannelJoined(joined));
         assert_eq!(rt.fire_unit_events(), 1);
         assert!(eval_bool(&rt, "return A.joins == 1"));
+    }
+
+    #[test]
+    fn a_login_s_own_events_come_before_the_documents() {
+        use openstar_wire::{AnyMessage, ChatChannelId, ChatChannelJoined, QuestInit};
+        let (mut rt, _tree) = runtime();
+        let row = crate::chat::ChatChannelRow { id: 9, flags: 0x68c, name: "Zone".into(), ..Default::default() };
+        let units = Rc::new(crate::Units::new(openstar_rules::Formulas::from_rows([])).with_chat_channels(vec![row]));
+        rt.attach_units(Rc::clone(&units));
+        let info = Rc::new(crate::GameInfo::default());
+        rt.register(crate::GameLib::new(Rc::clone(&info))).unwrap();
+        rt.exec(
+            "Test",
+            "t.lua",
+            br#"
+            require "GameLib"
+            A = { log = "" }
+            function A:OnDocumentReady()
+                self.log = self.log .. "ready:" .. tostring(GameLib.IsCharacterLoaded()) .. " "
+                Apollo.RegisterEventHandler("QuestInit", "OnQuestInit", self)
+                Apollo.RegisterEventHandler("ChatJoin", "OnChatJoin", self)
+            end
+            function A:OnQuestInit() self.log = self.log .. "init " end
+            function A:OnChatJoin() self.log = self.log .. "join" end
+            A.xml = XmlDoc.CreateFromFile("UI/Test/Test.xml")
+            A.xml:RegisterCallback("OnDocumentReady", A)
+            "#,
+        )
+        .unwrap();
+        // All in one frame: the quest log that came with the 0x00AD, then what the server answers the client with.
+        units.apply(&AnyMessage::QuestInit(QuestInit::default()));
+        units.entered_world();
+        info.loaded.set(true);
+        let joined = ChatChannelJoined { channel: ChatChannelId { r#type: 9, id: 1 }, ..Default::default() };
+        units.apply(&AnyMessage::ChatChannelJoined(joined));
+        rt.fire_unit_events();
+        assert!(eval_bool(&rt, "return A.log == 'ready:false join'"));
+        assert!(info.loaded.get());
     }
 
     #[test]

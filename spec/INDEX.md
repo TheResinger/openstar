@@ -1,6 +1,6 @@
 # WildStar Client Specification Index (Build 16042)
 
-Generated 2026-12-13, updated by hand since (last recount 2026-12-22), from `spec/protocol/`, `spec/rules/` and the client's message registry (`FUN_14006c290` / `FUN_1400a8190`, `WildStar64.exe` build `16042`).
+Generated 2026-12-13, updated by hand since (last recount 2026-12-25), from `spec/protocol/`, `spec/rules/` and the client's message registry (`FUN_14006c290` / `FUN_1400a8190`, `WildStar64.exe` build `16042`).
 
 > Derived only from the client binary, its `.tbl` tables, its stock UI Lua/XML and real-client captures (see [`README.md`](README.md)).
 
@@ -9,11 +9,11 @@ Generated 2026-12-13, updated by hand since (last recount 2026-12-22), from `spe
 | Metric | Count | Detail |
 |---|---|---|
 | Registered + transport opcodes | **1135** | 1132 registered by the client + transport (`0x0000`–`0x0002`) |
-| Specified (`spec/protocol/0x*.md`) | **971** | **85.6%** (`verified`: 260, `derived`: 706, `complete`: 4, `partial`: 1) |
-| Specified, by direction | | `C2S`: 339, `S2C`: 632 |
-| Specs with **0** `[unproven]` / `unknown_` fields | **875** | 90.1% of specs fully named |
-| Specs with remaining `[unproven]` / `unknown_` fields | **96** | listed below |
-| **Not yet specified** | **164** | **70** with a known world handler, sender or Lua binding; 94 other |
+| Specified (`spec/protocol/0x*.md`) | **977** | **86.1%** (`verified`: 261, `derived`: 711, `complete`: 4, `partial`: 1) |
+| Specified, by direction | | `C2S`: 339, `S2C`: 638 |
+| Specs with **0** `[unproven]` / `unknown_` fields | **879** | 90.0% of specs fully named |
+| Specs with remaining `[unproven]` / `unknown_` fields | **98** | listed below |
+| **Not yet specified** | **158** | **64** with a known world handler, sender or Lua binding; 94 other |
 | Topic docs (`spec/protocol/_*.md`) | **20** | |
 | Game rule specs (`spec/rules/`) | **70** | |
 
@@ -41,6 +41,7 @@ Full machine-readable tables: [`INDEX-opcodes.tsv`](INDEX-opcodes.tsv) · [`INDE
 | [`rules/experience.md`](rules/experience.md) | Experience, Con Differentials, Quest XP, Elder Points, and Path XP | `derived` | 245 | 13 | XpPerLevel.tbl, LevelDifferentialAttribute.tbl, Quest2.tbl ... | `0x01A4`, `0x01AC`, `0x091B`, `0x092C` |
 | [`rules/forced-movement.md`](rules/forced-movement.md) | Forced Movement, Leaps, Dashes, Knockbacks & Pulls | `derived` | 456 | 46 | CCStates.tbl, Creature2DisplayInfo.tbl, GameFormula.tbl ... | `0x0002`, `0x0096`, `0x00DE`, `0x0100`, `0x0102`, `0x015C` ... |
 | [`rules/group-finder.md`](rules/group-finder.md) | Content Finder, Bot-Assisted Group Queueing, Dungeon Instance Lifecycle, Medals, and Loot Roll Ordering (Phase 1) | `derived` | 797 | 143 | Class.tbl, Creature2.tbl, GameFormula.tbl ... | `0x0001`, `0x0002`, `0x0061`, `0x00AD`, `0x00B5`, `0x00D2` ... |
+| [`rules/ability-windows.md`](rules/ability-windows.md) | The Action Set Builder and its AMPs page (what the client answers the stock windows) | `derived` | 110 | 22 | Spell4TierRequirements.tbl, SpellLevel.tbl, EldanAugmentation.tbl | `0x00B1`, `0x00B2`, `0x0152`, `0x0175`, `0x019D`, `0x01A3` ... |
 | [`rules/housing.md`](rules/housing.md) | Player Housing, Skyplots, FABkits, Decor, Rested XP, Visiting & Communities (Level 1–20) | `derived` | 566 | 102 | ColorShift.tbl, GameFormula.tbl, HousingBuild.tbl ... | `0x00C9`, `0x00D8`, `0x00D9`, `0x010E`, `0x0148`, `0x017F` ... |
 | [`rules/interaction-windows.md`](rules/interaction-windows.md) | Interaction Windows and the Event_Cancel* Globals | `derived` | 100 | 7 | | `0x07EA` |
 | [`rules/item-data.md`](rules/item-data.md) | The Item library, Game.ItemData and the item record | `derived` | 142 | 28 | Item2.tbl, Item2Type.tbl, Item2Category.tbl ... | `0x00CA`, `0x0111`, `0x0148`, `0x017F`, `0x01A7`, `0x025E` ... |
@@ -137,7 +138,7 @@ Full machine-readable tables: [`INDEX-opcodes.tsv`](INDEX-opcodes.tsv) · [`INDE
 
 ## Specs with `[unproven]` / `unknown_` Fields
 
-Total: **97** specified opcodes still have unproven or unknown fields.
+Total: **99** specified opcodes still have unproven or unknown fields.
 
 | Opcode | Name | Dir | Status | Unknowns | Next Step |
 |---|---|---|---|---:|---|
@@ -184,6 +185,8 @@ Total: **97** specified opcodes still have unproven or unknown fields.
 | `0x01BB` | [ChatChannelJoinResult](protocol/0x01BB-ChatChannelJoinResult.md) | `S2C` | `derived` | 1 | Resolve 1 unproven/unknown field(s) via FUN_1400ea3e0 |
 | `0x01C0` | [ChatChannelMemberList](protocol/0x01C0-ChatChannelMemberList.md) | `S2C` | `derived` | 1 | Resolve 1 unproven/unknown field(s) via FUN_140403d70 |
 | `0x0355` | [UnitDestroy](protocol/0x0355-UnitDestroy.md) | `S2C` | `derived` | 1 | Resolve 1 unproven/unknown field(s) via FUN_1403d98f0 |
+| `0x0261` | [UnitVisualEffects](protocol/0x0261-UnitVisualEffects.md) | `S2C` | `verified` | 1 | Resolve 1 unproven/unknown field(s) |
+| `0x0264` | [UnitVisualGroup](protocol/0x0264-UnitVisualGroup.md) | `S2C` | `derived` | 1 | Resolve 1 unproven/unknown field(s) |
 | `0x0357` | [DialogStart](protocol/0x0357-DialogStart.md) | `S2C` | `derived` | 1 | Resolve 1 unproven/unknown field(s) via FUN_140554510 |
 | `0x0358` | [DialogEnd](protocol/0x0358-DialogEnd.md) | `S2C` | `derived` | 1 | Resolve 1 unproven/unknown field(s) via FUN_14050f770 |
 | `0x0362` | [QuestPeriodicReset](protocol/0x0362-QuestPeriodicReset.md) | `S2C` | `derived` | 1 | Resolve 1 unproven/unknown field(s) via FUN_140611e30 |
@@ -240,7 +243,7 @@ Total: **97** specified opcodes still have unproven or unknown fields.
 
 ## Unspecified Opcodes Roadmap
 
-### A. With a Known World Handler, Sender or Lua Binding (70)
+### A. With a Known World Handler, Sender or Lua Binding (64)
 
 The easiest to specify next: the client's world dispatcher case, sender call site and/or Lua API name is already known.
 
@@ -265,9 +268,6 @@ The easiest to specify next: the client's world dispatcher case, sender call sit
 | `0x01EF` | `S2C` | 16 | `FUN_1400a0890` | `FUN_1405ef270` | - | - |
 | `0x025F` | `S2C` | 44 | `FUN_140095c20` | `FUN_140600e10` | - | - |
 | `0x0260` | `S2C` | 16 | `FUN_140095ce0` | `FUN_140600e10` | - | - |
-| `0x0261` | `S2C` | 16 | `FUN_140095a80` | `FUN_140577920` | - | - |
-| `0x0263` | `S2C` | 36 | `FUN_1400959c0` | `FUN_140577660` | - | - |
-| `0x0264` | `S2C` | 24 | `FUN_140095b40` | `FUN_140577d20` | - | - |
 | `0x026A` | `S2C` | 80 | `FUN_14009ff80` | `FUN_14042b9a0` | - | - |
 | `0x026B` | `C2S` | 32 | `FUN_14009fb50` | - | `FUN_1405194b0` | - |
 | `0x034E` | `S2C` | 40 | `FUN_1400a4260` | `FUN_1406424a0` | - | - |
@@ -302,9 +302,6 @@ The easiest to specify next: the client's world dispatcher case, sender call sit
 | `0x076E` | `C2S` | 16 | `FUN_1400867f0` | - | `FUN_140584840` | - |
 | `0x076F` | `C2S` | 4 | `FUN_14007e610` | - | `FUN_1405847a0`, `FUN_14075dab0`, `FUN_14075db20` | `RecruitmentSubscribe(0)`, `RecruitmentUnsubscribe(0)` |
 | `0x077D` | `S2C` | 4 | `FUN_14007ab50` | `FUN_1406011c0` | - | - |
-| `0x077E` | `S2C` | 16 | `FUN_14008eaa0` | `FUN_1405781d0` | - | - |
-| `0x0784` | `S2C` | 4 | `FUN_14007ab50` | `FUN_140578050` | - | - |
-| `0x0785` | `S2C` | 4 | `FUN_14007ab50` | `FUN_140578350` | - | - |
 | `0x078C` | `S2C` | 16 | `FUN_14007fef0` | `FUN_1403f42e0` | - | - |
 | `0x07B6` | `C2S` | 32 | `FUN_140080220` | - | `FUN_1403f42e0` | - |
 | `0x07D0` | `S2C` | 4 | `FUN_14007a530` | `FUN_1404d1a40` | - | - |

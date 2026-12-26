@@ -1454,6 +1454,7 @@ impl Units {
         self.withdraw_unoffered_callbacks();
         self.fire("QuestInit", Vec::new());
         self.quest_log.borrow_mut().initialized = true;
+        self.documents_at.set(crate::ui_event::DocumentsAt::Last);
     }
 
     /// 0x0176 ContextSpellShortcut (`FUN_1403b9fb0`): adds the shortcut unless the same one is there, or removes it.
@@ -1473,7 +1474,7 @@ impl Units {
             }
         }
         match m.owner_type {
-            1 => self.fire_quest_state(m.owner_id),
+            1 => self.fire_quest_state(m.owner_id, self.quest_state(m.owner_id)),
             2 => {
                 if let Some((quest, index)) = self.active_objective(m.owner_id) {
                     self.fire_quest_event("QuestObjectiveUpdated", quest, index);
@@ -1545,14 +1546,14 @@ impl Units {
             self.communicator_quest_changed(id);
             self.dialog_quest_changed(id, m.state);
         }
-        self.fire_quest_state(id);
+        // The message's own state (`0x1405fb80b`): a quest without objectives is Achieved as soon as it is accepted, but
+        // is told of as Accepted first.
+        self.fire_quest_state(id, m.state);
     }
 
-    /// `QuestStateChanged(queQuest, eState, bFromPath)` (`FUN_1404261e0`, `"Qib"`). **PROVISIONAL**: the last argument
-    /// is taken to be `QuestTrackedChanged`'s, and a contract's `ContractStateChanged` is not fired, as there is no
-    /// contract object.
-    fn fire_quest_state(&self, quest: u32) {
-        let state = self.quest_state(quest);
+    /// `QuestStateChanged(queQuest, eState, bFromPath)` (`FUN_1404261e0`, `"Qib"`), the last whether `subMissionPathType` is
+    /// below 4. **PROVISIONAL**: a contract's `ContractStateChanged` is not fired, as there is no contract object.
+    fn fire_quest_state(&self, quest: u32, state: u32) {
         self.fire_quest_event("QuestStateChanged", quest, state);
     }
 

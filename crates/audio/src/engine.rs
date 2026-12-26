@@ -12,6 +12,7 @@
 //! music changes over with, and sounds a plug-in makes.
 
 use std::collections::{HashMap, HashSet, VecDeque};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
 use crate::bank::{Bank, StateTimes};
@@ -801,12 +802,23 @@ struct Pending {
 
 /// What tells one posting of an event from the others: whoever posted it keeps one, and so does everything it started.
 #[derive(Debug, Clone, Default)]
-pub struct Handle(Arc<()>);
+pub struct Handle(Arc<AtomicBool>);
 
 impl Handle {
+    /// The handle of an event with nothing to play ([`Self::is_empty`]).
+    pub fn empty() -> Handle {
+        Handle(Arc::new(AtomicBool::new(true)))
+    }
+
     /// Whether all the event started is over, for one who holds the only copy outside the engine.
     pub fn is_over(&self) -> bool {
         Arc::strong_count(&self.0) == 1
+    }
+
+    /// Whether the banks lack what the event would play: there is no such event, or all it plays is missing. The client
+    /// cannot get such an event ready to be posted (`FUN_140345e50`).
+    pub fn is_empty(&self) -> bool {
+        self.0.load(Ordering::Relaxed)
     }
 
     fn is(&self, other: &Handle) -> bool {
@@ -866,8 +878,18 @@ impl Engine {
     pub fn post_as(&mut self, handle: &Handle, event: u32, object: u64) -> bool {
         let Some(Object::Event(actions)) = self.world.objects.get(&event) else {
             log::debug!("no event {event}");
+            handle.0.store(true, Ordering::Relaxed);
             return false;
         };
+        let mut played = actions.iter().filter_map(|id| match self.world.objects.get(id) {
+            Some(Object::Action(a)) if a.kind >> 8 == 0x04 => Some(self.world.objects.contains_key(&a.target)),
+            _ => None,
+        });
+        if let Some(first) = played.next() {
+            if !first && !played.any(|there| there) {
+                handle.0.store(true, Ordering::Relaxed);
+            }
+        }
         for id in actions.clone() {
             let Some(Object::Action(action)) = self.world.objects.get(&id) else { continue };
             let action = action.clone();
@@ -1532,6 +1554,20 @@ mod tests {
         e.post_as(&again, 1, 0);
         e.stop(&again, 500);
         assert!(again.is_over());
+    }
+
+    #[test]
+    fn an_event_with_nothing_to_play_leaves_its_handle_empty() {
+        let mut objects = event(1, 0x403, 2, &[]);
+        objects.extend(event(3, 0x403, 40, &[]));
+        objects.push(sound(2, Node::default()));
+        let mut e = engine(objects);
+        let empty = [1, 3, 77].map(|event| {
+            let handle = Handle::default();
+            e.post_as(&handle, event, 0);
+            handle.is_empty()
+        });
+        assert_eq!(empty, [false, true, true]);
     }
 
     #[test]

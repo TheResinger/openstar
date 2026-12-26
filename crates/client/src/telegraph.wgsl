@@ -1,6 +1,7 @@
 // The ground telegraphs, as the client draws them (see `scene/telegraphs.rs`): `TelegraphPS` draws each volume's
 // box into a mask, rebuilding the ground's position from the depth, and `TelegraphColorPS` colours the mask and
-// outlines it. Comments name the two shaders' steps.
+// outlines it. Comments name the two shaders' steps. The rest is ours: `fs_keep` and `fs_cut` take the units out of the
+// picture that makes, where the client has them in its stencil, and `fs_lay` lays it over the frame.
 
 struct Telegraph {
     // Box corners (-1..1) to clip space.
@@ -48,6 +49,9 @@ struct Params {
 @group(0) @binding(9) var ramp: texture_2d<f32>;
 @group(0) @binding(10) var reversed_ramp: texture_2d<f32>;
 @group(0) @binding(11) var gray_ramp: texture_2d<f32>;
+// The telegraphs in colour, and the ground's depth where they are.
+@group(0) @binding(12) var picture: texture_2d<f32>;
+@group(0) @binding(13) var ground: texture_2d<f32>;
 
 fn linear_depth(p: vec2<i32>) -> f32 {
     let size = vec2<i32>(textureDimensions(depth));
@@ -212,4 +216,45 @@ fn fs_colour(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32> {
     let fill = shade(level * params.fill * n, is_high, sum, 0.5);
     let line = shade(edge * params.outline * n, is_high, sum, 1.5);
     return mix(fill, line, line.a);
+}
+
+// ---- The units, and the frame -----------------------------------------------
+
+@fragment
+fn fs_keep(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32> {
+    let p = vec2<i32>(position.xy);
+    if (all(mask_at(p) == vec4<f32>(0.0))) {
+        discard;
+    }
+    return vec4<f32>(textureLoad(depth, p, 0), 0.0, 0.0, 0.0);
+}
+
+// Clears the telegraphs where something was drawn in front of the ground since.
+@fragment
+fn fs_cut(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32> {
+    let p = vec2<i32>(position.xy);
+    if (textureLoad(depth, p, 0) >= textureLoad(ground, p, 0).x) {
+        discard;
+    }
+    return vec4<f32>(0.0);
+}
+
+struct ScreenOut {
+    @builtin(position) position: vec4<f32>,
+    @location(0) uv: vec2<f32>,
+};
+
+@vertex
+fn vs_lay(@builtin(vertex_index) v: u32) -> ScreenOut {
+    let p = vec2<f32>(f32((v << 1u) & 2u), f32(v & 2u));
+    var out: ScreenOut;
+    out.position = vec4<f32>(p * 2.0 - 1.0, 0.0, 1.0);
+    out.uv = vec2<f32>(p.x, 1.0 - p.y);
+    return out;
+}
+
+// Premultiplied.
+@fragment
+fn fs_lay(in: ScreenOut) -> @location(0) vec4<f32> {
+    return textureSampleLevel(picture, clamp_sampler, in.uv, 0.0);
 }

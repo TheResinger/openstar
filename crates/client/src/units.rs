@@ -41,6 +41,7 @@ const CC_STATE_DATA: &str = "ClientData://DB/CCStateAdditionalData.tbl";
 const SPELL4_MODIFICATION: &str = "ClientData://DB/Spell4Modification.tbl";
 const SPELL4_EFFECT_MODIFICATION: &str = "ClientData://DB/Spell4EffectModification.tbl";
 const SPELL_LEVEL: &str = "ClientData://DB/SpellLevel.tbl";
+const SPELL4_TIER_REQUIREMENTS: &str = "ClientData://DB/Spell4TierRequirements.tbl";
 const XP_PER_LEVEL: &str = "ClientData://DB/XpPerLevel.tbl";
 const SPELL4_SERVICE_TOKEN_COST: &str = "ClientData://DB/Spell4ServiceTokenCost.tbl";
 const CREATURE2: &str = "ClientData://DB/Creature2.tbl";
@@ -176,7 +177,7 @@ const TUTORIAL_LAYOUT: &str = "ClientData://DB/TutorialLayout.tbl";
 const TUTORIAL_ANCHOR: &str = "ClientData://DB/TutorialAnchor.tbl";
 const TUTORIAL: &str = "ClientData://DB/Tutorial.tbl";
 const TUTORIAL_PAGE: &str = "ClientData://DB/TutorialPage.tbl";
-const EMOTES: &str = "ClientData://DB/Emotes.tbl";
+pub const EMOTES: &str = "ClientData://DB/Emotes.tbl";
 const CHAT_CHANNEL: &str = "ClientData://DB/ChatChannel.tbl";
 const WORD_FILTER: &str = "ClientData://DB/WordFilter.tbl";
 const REWARD_PROPERTY: &str = "ClientData://DB/RewardProperty.tbl";
@@ -296,6 +297,9 @@ pub fn load(fs: Option<&FileSystem>) -> Units {
         if let Some(t) = table(fs, SPELL_LEVEL) {
             spells.read_spell_levels(&t).unwrap_or_else(|e| log::warn!("{SPELL_LEVEL}: {e}"));
         }
+        if let Some(t) = table(fs, SPELL4_TIER_REQUIREMENTS) {
+            spells.read_tier_requirements(&t).unwrap_or_else(|e| log::warn!("{SPELL4_TIER_REQUIREMENTS}: {e}"));
+        }
         if let Some(t) = table(fs, SPELL4_SERVICE_TOKEN_COST) {
             spells.read_service_token_costs(&t).unwrap_or_else(|e| log::warn!("{SPELL4_SERVICE_TOKEN_COST}: {e}"));
         }
@@ -396,7 +400,7 @@ pub fn load(fs: Option<&FileSystem>) -> Units {
                 account_items = account_item_tables(fs, &text);
                 key_bindings = input_map(fs, &text);
                 map_zones = map_zone_tables(fs, &text);
-                path_data = path_tables(fs, &text);
+                path_data = path_tables(fs, &text, &dialog.vo);
                 pet_flairs = pet_flair_rows(fs, &text);
                 bug_categories = bug_category_tables(fs, &text);
                 ticket_tables = ticket_category_tables(fs, &text);
@@ -475,6 +479,9 @@ pub fn load(fs: Option<&FileSystem>) -> Units {
                     ui_texts.insert(id, text(id));
                 }
                 for id in openstar_lua::map_zone::ZONE_COMPLETION_TYPE_TEXTS {
+                    ui_texts.insert(id, text(id));
+                }
+                for id in openstar_lua::challenge::CHALLENGE_TEXTS {
                     ui_texts.insert(id, text(id));
                 }
                 for id in openstar_lua::generic_unlock::RESULT_TEXTS {
@@ -3150,7 +3157,7 @@ fn challenge_tables(fs: &FileSystem, text: &dyn Fn(u32) -> String) -> openstar_l
         })
         .unwrap_or_default();
     let Some(t) = table(fs, CHALLENGE) else { return out };
-    let Some([id, kind, flags, completion, tier0, tier1, tier2, name, restriction, zone, location, progress, trigger, start, indicator, qd_active, qd_inactive, reward_track]) = columns(
+    let Some([id, kind, flags, completion, tier0, tier1, tier2, name, restriction, zone, location, area, progress, trigger, start, indicator, qd_active, qd_inactive, reward_track]) = columns(
         &t,
         CHALLENGE,
         [
@@ -3165,6 +3172,7 @@ fn challenge_tables(fs: &FileSystem, text: &dyn Fn(u32) -> String) -> openstar_l
             "worldZoneIdRestriction",
             "worldZoneId",
             "localizedTextIdLocation",
+            "localizedTextIdAreaRestriction",
             "localizedTextIdProgress",
             "triggerVolume2IdRestriction",
             "worldLocation2IdStartLocation",
@@ -3196,6 +3204,7 @@ fn challenge_tables(fs: &FileSystem, text: &dyn Fn(u32) -> String) -> openstar_l
             tier_counts,
             name: text(t.u32(r, name)),
             description: text(t.u32(r, progress)),
+            area_restriction: text(t.u32(r, area)),
             location_name: text(t.u32(r, location)),
         };
         out.defs.insert(t.u32(r, id), def);
@@ -3610,11 +3619,19 @@ fn dialog_tables(fs: &FileSystem, creature2: Option<&Tbl>) -> openstar_lua::dial
         }
     }
     if let Some(c) = creature2 {
-        let cols = ["ID", "localizedTextIdDefaultGreeting", "randomTextLineIdIntro", "localizedTextIdReturnGreeting"];
+        let cols = [
+            "ID",
+            "localizedTextIdDefaultGreeting",
+            "randomTextLineIdIntro",
+            "localizedTextIdReturnGreeting",
+            "randomTextLineIdCompleted",
+            "localizedTextIdCompletedGreeting",
+        ];
+        let hellos: Option<[usize; 10]> = numbered_columns(c, CREATURE2, "randomTextLineIdHello");
         let returns: Option<[usize; 10]> = numbered_columns(c, CREATURE2, "randomTextLineIdReturn");
         let goodbyes: Option<[usize; 10]> = numbered_columns(c, CREATURE2, "randomTextLineIdGoodbye");
-        if let (Some([id, greeting, intro, back]), Some(returns), Some(goodbyes)) =
-            (columns(c, CREATURE2, cols), returns, goodbyes)
+        if let (Some([id, greeting, intro, back, line, completed]), Some(returns), Some(goodbyes), Some(hellos)) =
+            (columns(c, CREATURE2, cols), returns, goodbyes, hellos)
         {
             for r in 0..c.row_count {
                 let row = CreatureDialogText {
@@ -3622,7 +3639,10 @@ fn dialog_tables(fs: &FileSystem, creature2: Option<&Tbl>) -> openstar_lua::dial
                     intro_line: c.u32(r, intro),
                     return_greeting: c.u32(r, back),
                     return_lines: returns.map(|col| c.u32(r, col)),
+                    completed_line: c.u32(r, line),
+                    completed_greeting: c.u32(r, completed),
                     goodbye_lines: goodbyes.map(|col| c.u32(r, col)),
+                    hello_lines: hellos.map(|col| c.u32(r, col)),
                 };
                 if row != CreatureDialogText::default() {
                     data.creatures.insert(c.u32(r, id), row);
@@ -3747,16 +3767,20 @@ fn pet_flair_rows(fs: &FileSystem, text: &dyn Fn(u32) -> String) -> openstar_lua
 }
 
 /// `PathEpisode.tbl` and `PathMission.tbl`, the static path data (`openstar_lua::path_episode`).
-fn path_tables(fs: &FileSystem, text: &dyn Fn(u32) -> String) -> openstar_lua::path_episode::PathData {
+fn path_tables(
+    fs: &FileSystem,
+    text: &dyn Fn(u32) -> String,
+    voices: &HashMap<u32, u32>,
+) -> openstar_lua::path_episode::PathData {
     use openstar_lua::path_episode::{PathData, PathEpisodeRow, PathMissionRow};
     let mut data = PathData::default();
     if let Some(t) = table(fs, PATH_EPISODE) {
-        if let Some([id, name, world, zone, path]) =
-            columns(&t, PATH_EPISODE, ["ID", "localizedTextIdName", "worldId", "worldZoneId", "pathTypeEnum"])
-        {
+        let cols = ["ID", "localizedTextIdName", "localizedTextIdSummary", "worldId", "worldZoneId", "pathTypeEnum"];
+        if let Some([id, name, summary, world, zone, path]) = columns(&t, PATH_EPISODE, cols) {
             for r in 0..t.row_count {
                 let row = PathEpisodeRow {
                     name: text(t.u32(r, name)),
+                    summary: text(t.u32(r, summary)),
                     world: t.u32(r, world),
                     world_zone: t.u32(r, zone),
                     path_type: t.u32(r, path),
@@ -3782,11 +3806,13 @@ fn path_tables(fs: &FileSystem, text: &dyn Fn(u32) -> String) -> openstar_lua::p
         let places = ["worldLocation2Id00", "worldLocation2Id01", "worldLocation2Id02", "worldLocation2Id03", "questDirectionId"];
         let places = columns(&t, PATH_MISSION, places);
         let path_type = columns(&t, PATH_MISSION, ["pathTypeEnum"]);
+        let call = columns(&t, PATH_MISSION, ["localizedTextIdCommunicator", "creature2IdContactOverride"]);
         if let Some([id, kind, display, object, name, summary, episode, flags, faction, prereq, unlock]) =
             columns(&t, PATH_MISSION, cols)
         {
             for r in 0..t.row_count {
                 let [l0, l1, l2, l3, qd] = places.map_or([0; 5], |c| c.map(|c| t.u32(r, c)));
+                let [completed, contact] = call.map_or([0; 2], |c| c.map(|c| t.u32(r, c)));
                 let row = PathMissionRow {
                     path_type: path_type.map_or(0, |[c]| t.u32(r, c)),
                     mission_type: t.u32(r, kind),
@@ -3795,6 +3821,9 @@ fn path_tables(fs: &FileSystem, text: &dyn Fn(u32) -> String) -> openstar_lua::p
                     name: text(t.u32(r, name)),
                     summary: text(t.u32(r, summary)),
                     unlock: text(t.u32(r, unlock)),
+                    completed: text(completed),
+                    voices: [t.u32(r, unlock), completed].map(|id| voices.get(&id).copied().unwrap_or(0)),
+                    contact,
                     episode: t.u32(r, episode),
                     flags: t.u32(r, flags),
                     faction: t.u32(r, faction),
@@ -3906,10 +3935,33 @@ fn path_tables(fs: &FileSystem, text: &dyn Fn(u32) -> String) -> openstar_lua::p
             }
         }
     }
+    settler_boards(fs, text, &mut data);
     path_locations(fs, &mut data);
     explorer_areas(fs, text, &mut data);
     settler_tables(fs, text, &mut data);
     data
+}
+
+/// `PathSettlerMayor.tbl` and `PathSettlerSheriff.tbl`: their missions' slots and the title they give.
+fn settler_boards(fs: &FileSystem, text: &dyn Fn(u32) -> String, data: &mut openstar_lua::path_episode::PathData) {
+    use openstar_lua::path_episode::SettlerBoardRow;
+    for (kind, path, texts, quests) in [
+        (0x19, "ClientData://DB/PathSettlerMayor.tbl", "localizedTextId", None),
+        (0x1a, "ClientData://DB/PathSettlerSheriff.tbl", "localizedTextIdDescription", Some("quest2IdSheriff")),
+    ] {
+        let Some(t) = table(fs, path) else { continue };
+        let Some([id, title]) = columns(&t, path, ["ID", "characterTitleIdReward"]) else { continue };
+        let Some(texts) = numbered_columns::<8>(&t, path, texts) else { continue };
+        let quests = quests.and_then(|q| numbered_columns::<8>(&t, path, q));
+        for r in 0..t.row_count {
+            let row = SettlerBoardRow {
+                texts: texts.map(|c| text(t.u32(r, c))),
+                quests: quests.map_or([0; 8], |q| q.map(|c| t.u32(r, c))),
+                title: t.u32(r, title),
+            };
+            data.settler_boards.insert((kind, t.u32(r, id)), row);
+        }
+    }
 }
 
 /// `PathSettlerHub.tbl`, `PathSettlerInfrastructure.tbl` and `PathSettlerImprovementGroup.tbl`: the settler hub

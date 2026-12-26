@@ -46,6 +46,7 @@ use crate::config::DataConfig;
 use crate::lua_host::{load_ui_resources, VfsFiles};
 use crate::nav_worker::{Planner, Told, Way};
 use crate::play::cutscene;
+use crate::server_reports::{option_flags, ZoneReport};
 
 /// Walking speed, kept low so the test server accepts every step.
 /// **PROVISIONAL**: the real client's run speed is a unit property.
@@ -319,8 +320,7 @@ pub fn run(cfg: &ServerConfig, data_cfg: &DataConfig, opts: Options) -> anyhow::
     cvars.borrow_mut().take_changed();
     session.cvars = Rc::clone(&cvars);
     // The client builds the in-game UI as the first 0x00AD creates the world (`FUN_1403e68f0` -> `FUN_140538fd0`),
-    // before the player's unit is known. **PROVISIONAL**: the documents' ready callbacks run with the next pump, once
-    // the messages that came with it have made the player's unit (see `main.rs`).
+    // before the player's unit is known. The documents' ready callbacks run with the next pump (see `main.rs`).
     let mut ui_parts = ui_parts;
     let mut ui = None;
     session.wait_in_world(&mut || {
@@ -369,6 +369,8 @@ struct Session {
     cvars: openstar_lua::ConsoleVariables,
     /// The `player.moveSpeed` the server was last told (0x063B), `None` before the first 0x00F1.
     move_speed_sent: Option<u32>,
+    /// The zone told to the server.
+    zone_report: ZoneReport,
     /// Our unit (ServerPlayerChanged).
     unit: Option<u32>,
     /// The units the server has registered, kept from its unit messages.
@@ -475,6 +477,7 @@ impl Session {
             cast_target: 0,
             cvars: openstar_lua::new_console_variables(),
             move_speed_sent: None,
+            zone_report: ZoneReport::default(),
             combat_log: CombatLog::Mine,
             control: false,
             world_id: 0,
@@ -577,6 +580,7 @@ impl Session {
                 self.drop_way();
                 // A new world registers its units afresh.
                 self.units.change_world(cw.world_id);
+                self.zone_report = ZoneReport::default();
                 self.positions.clear();
                 self.cast_target = 0;
             }
@@ -589,6 +593,7 @@ impl Session {
                 // `FUN_1403b67e0`: every 0x00F1 is answered with `player.moveSpeed` (0x063B), which the server's
                 // out-of-combat sprint hangs on.
                 let speed = crate::play::move_speed_cvar(&self.cvars);
+                self.net.send(&option_flags(&self.cvars));
                 self.net.send(&crate::play::move_speed_option(speed));
                 self.move_speed_sent = Some(speed);
                 if s.movement_send_interval_ms > 0 {
@@ -604,6 +609,9 @@ impl Session {
                     );
                 }
                 self.control = ours;
+                if let Some(m) = ours.then(|| self.zone_report.given()).flatten() {
+                    self.net.send(&m);
+                }
             }
             NetEvent::EntityCommand(c) => {
                 // The server moving our own unit: a correction or a forced move.
@@ -626,6 +634,7 @@ impl Session {
                     AnyMessage::CharacterSelectFail(f) => {
                         anyhow::bail!("character select refused by the server (0x0162 result {})", f.result)
                     }
+                    AnyMessage::ControlRevoked(_) => self.zone_report.revoked(),
                     AnyMessage::RegisterWorldUnit(r) => {
                         if let Some(p) = last_position(&r.entries_98) {
                             self.positions.insert(r.unit_id, p);
@@ -767,6 +776,9 @@ impl Session {
                 let dt = self.last_step.elapsed().as_secs_f32();
                 self.last_step = Instant::now();
                 self.step(dt);
+                if let Some(m) = self.control.then(|| self.zone_report.step(self.units.zone_state().current)).flatten() {
+                    self.net.send(&m);
+                }
             }
             if let Some(ui) = ui_slot.as_mut() {
                 let dt = last_frame.elapsed().as_secs_f64();

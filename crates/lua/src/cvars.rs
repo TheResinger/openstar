@@ -147,6 +147,9 @@ pub const WINDOW_SIZE: &str = "video.windowSize";
 /// `player.moveSpeed`.
 pub(crate) const PLAYER_MOVE_SPEED: &str = "player.moveSpeed";
 
+/// `spell.disableAutoTargeting` (`DAT_140c45ed0`): the hits of a fight give no target.
+pub(crate) const DISABLE_AUTO_TARGETING: &str = "spell.disableAutoTargeting";
+
 /// `path.scientistScanbotProfile`.
 pub(crate) const SCANBOT_PROFILE: &str = "path.scientistScanbotProfile";
 

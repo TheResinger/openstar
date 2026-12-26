@@ -6,11 +6,14 @@ use std::rc::Rc;
 
 use openstar_lua::activation::{ActivationTables, CreatureActivation, Harvest, ACTIVATION_TABLE, NONE};
 use openstar_lua::auto_walk::{WalkInput, WalkSettings};
+use openstar_lua::communicator::CommunicatorData;
+use openstar_lua::dialog::{CreatureDialogText, DialogData};
 use openstar_lua::keybinding::{CONTEXT_MOUSE_OVER_HOSTILE, CONTEXT_MOUSE_OVER_INTERACTIVE, CONTEXT_NO_SOFT_TARGET};
 use openstar_lua::openstar_rules::Formulas;
 use openstar_lua::openstar_wire::*;
 use openstar_lua::path_episode::{PathData, WorldLocation};
-use openstar_lua::quest_log::{QuestData, QuestObjectiveRow, QuestRow};
+use openstar_lua::sound::{SoundRequest, Speaker};
+use openstar_lua::quest_log::{QuestData, QuestGates, QuestObjectiveRow, QuestRow};
 use openstar_lua::targeting::{PlayerMotion, GAME_COMMAND_ACTIVATE_TARGET, GAME_COMMAND_DEFAULT_ATTACK};
 use openstar_lua::taxi::TaxiNodeRow;
 use openstar_lua::ui_event::EventArg;
@@ -610,6 +613,47 @@ fn talking_opens_the_dialog_whose_vendor_topic_opens_the_vendor() {
     assert_eq!((u.dialog_npc(), u.interaction()), (0, (NPC, 0x31)));
 }
 
+/// The voices asked for since the last call.
+fn voices(u: &Units) -> Vec<SoundRequest> {
+    u.drain_context_sounds().into_iter().filter(|s| matches!(s, SoundRequest::Voice { .. })).collect()
+}
+
+#[test]
+fn a_vendor_greets_who_opens_it_by_the_quests_it_has() {
+    // Lines 1 and 2 are a hello and a return line, 3 the one after its quests.
+    let creature = CreatureDialogText {
+        hello_lines: [1, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+        return_lines: [2, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+        completed_line: 3,
+        ..Default::default()
+    };
+    let dialog = DialogData {
+        line_texts: HashMap::from([(1, 101), (2, 102), (3, 103)]),
+        creatures: HashMap::from([(10, creature)]),
+        vo: HashMap::from([(101, 7001), (102, 7002), (103, 7003)]),
+        text: Some(std::sync::Arc::new(|id| Some(format!("Line {id}.")))),
+        ..Default::default()
+    };
+    let says = |event| [SoundRequest::Voice { speaker: Speaker::Unit(NPC), event }];
+    let u = store(CreatureActivation::default()).with_dialog_data(dialog.clone());
+    u.update(NPC, |n| n.vendor = Some(0));
+    u.activations_changed();
+    assert!(u.act_on(NPC));
+    assert_eq!(voices(&u), says(7001));
+    // One that gives a quest: not started, under way, then done.
+    let givers = HashMap::from([(TALK_QUEST.into(), vec![10])]);
+    let communicator = CommunicatorData::new([], givers, HashMap::new());
+    let u = store(CreatureActivation::default()).with_dialog_data(dialog).with_communicator(communicator);
+    u.greet(NPC);
+    assert_eq!(voices(&u), says(7001));
+    quest(&u, TALK_QUEST, 1);
+    u.greet(NPC);
+    assert_eq!(voices(&u), says(7002));
+    quest(&u, TALK_QUEST, 3);
+    u.greet(NPC);
+    assert_eq!(voices(&u), says(7003));
+}
+
 #[test]
 fn ending_the_dialog_ends_its_interaction() {
     let u = talker(|_| {});
@@ -852,6 +896,50 @@ fn the_row_that_stands_for_a_unit_gives_the_mark_over_its_head() {
     assert_eq!(u.overhead_icon(NPC), None);
     quest(&u, TALK_QUEST, 1);
     assert_eq!(u.overhead_icon(NPC).as_deref(), Some("Own.m3"));
+}
+
+/// [`on_a_path`]'s Scientist and an NPC who gives quests 1 (the Scientist's, taken and handed in at once) and 2 (the
+/// Scientist's), and receives 1.
+fn path_quest_giver() -> Units {
+    let mut data = QuestData::default();
+    for (id, flags) in [(1, 1), (2, 0)] {
+        let gates = QuestGates { path: 2, faction: 2, ..Default::default() };
+        data.quests.insert(id, QuestRow { flags, gates, ..Default::default() });
+    }
+    let givers = HashMap::from([(1, vec![10]), (2, vec![10])]);
+    let calls = CommunicatorData::new(Vec::new(), givers, HashMap::from([(1, vec![10])]));
+    let tables = ActivationTables { creatures: HashMap::from([(10, creature(|_| {}))]), ..Default::default() };
+    let u = Units::new(Formulas::from_rows([]))
+        .with_activation_tables(tables)
+        .with_quest_data(data)
+        .with_communicator(calls);
+    u.insert(PLAYER, UnitState { kind: 20, level: 10, ..Default::default() });
+    u.insert(NPC, UnitState { creature_id: 10, ..Default::default() });
+    u.set_player(Some(PLAYER));
+    u.apply(&AnyMessage::PathInitialization(PathInitialization { active_path: 2, ..Default::default() }));
+    u
+}
+
+#[test]
+fn a_paths_quest_marks_its_giver_with_the_path() {
+    use openstar_lua::activation::Callout;
+    let u = Rc::new(path_quest_giver());
+    let icon = |u: &Units| u.overhead_icon(NPC).unwrap_or_default().replace("UI\\Interface\\Overheads\\", "");
+    // Quest 1 can be handed in at once: QuestReward (11) stands before QuestNew (16), but shows no tick.
+    assert_eq!(rows(&u), [11, 16]);
+    assert_eq!(icon(&u), "UI_CRB_Overhead_A_Scientist.M3");
+    assert_eq!(u.callout(NPC).map(|c| c.0), Some(Callout::Scientist));
+    let mut rt = LuaRuntime::new().unwrap();
+    rt.attach_units(Rc::clone(&u));
+    rt.register(GameLib::new(Rc::new(GameInfo::default()))).unwrap();
+    let state = "local t = GameLib.GetUnitById(2):GetActivationState().QuestNew \
+        return t.bIsActive, t.bCanInteract, t.bUsePlayerPath, t.bShowOverhead, t.bShowCallout, t.bUseableWhenDead";
+    assert_eq!(eval(&rt, state), "true true true true false false");
+    // One in progress has the path's other icon, and no callout.
+    quest(&u, 1, 3);
+    quest(&u, 2, 1);
+    assert_eq!(rows(&u), [51]);
+    assert_eq!((icon(&u).as_str(), u.callout(NPC)), ("UI_CRB_Overhead_AC_Scientist.M3", None));
 }
 
 #[test]

@@ -54,10 +54,10 @@ fn abilities_by_tag() {
     let (rt, _units) = runtime(true);
     // Tag 0 keeps every combat-listable ability; the laser is kept off.
     assert_eq!(ask(&rt, "#A.GetAbilitiesList(0), A.GetAbilitiesList(0)[1].nId"), "MultiValue([Integer(2), Integer(500)])");
-    // Assault: the combat entry, with nMaxTier and the raw tier.
+    // Assault: the combat entry, with the raw tier.
     rt.eval("t", "S = A.GetAbilitiesList(1)[1]").unwrap();
     assert_eq!(
-        ask(&rt, "S.nId, S.nMaxTier, S.nCurrentTier, S.bIsActive, S.bCanUseOnSecondaryBars, #S.tTiers"),
+        ask(&rt, "S.nId, S.nMaxTiers, S.nCurrentTier, S.bIsActive, S.bCanUseOnSecondaryBars, #S.tTiers"),
         "MultiValue([Integer(500), Integer(2), Integer(2), Boolean(true), Boolean(false), Integer(2)])"
     );
     assert_eq!(
@@ -74,6 +74,36 @@ fn abilities_by_tag() {
     assert_eq!(ask(&rt, "M[1].tTiers[1].nTierSpellId, M[1].tTiers[1].bIsActive"), "MultiValue([Integer(6001), Boolean(false)])");
     // Path: none.
     assert_eq!(ask(&rt, "#A.GetAbilitiesList(3)"), "MultiValue([Integer(0)])");
+}
+
+#[test]
+fn an_entry_tells_the_levels_and_the_prerequisite() {
+    use openstar_lua::openstar_wire::RegisterWorldUnit;
+    let mut spells = SpellCasts::from_spells([(5001, spell(STRIKE, 1, 1, 0)), (5002, spell(STRIKE, 2, 1, 3))]);
+    spells.add_tier(STRIKE, 1, 5001);
+    spells.add_tier(STRIKE, 2, 5002);
+    spells.add_spell_level_with_prerequisite(3, 5001, 8, 77);
+    spells.set_tier_level(2, 10);
+    let failures = HashMap::from([(77, "(Unlocked through AMPs)".to_owned())]);
+    let units = Units::new(Formulas::from_rows([])).with_spells(spells).with_prerequisite_failure_texts(failures);
+    units.apply(&AnyMessage::RegisterWorldUnit(RegisterWorldUnit { unit_id: 1, ..Default::default() }));
+    units.set_player(Some(1));
+    units.update(1, |u| (u.class_id, u.level) = (3, 10));
+    let entry = AbilityBookEntry { spell4_base_id: STRIKE, tier: 0, spec_index: 4 };
+    units.apply(&AnyMessage::AbilityBook(AbilityBook { entries: vec![entry] }));
+    let units = Rc::new(units);
+    let mut rt = LuaRuntime::new().unwrap();
+    rt.attach_units(Rc::clone(&units));
+    rt.register(AbilityBookLib).unwrap();
+    rt.eval("t", "A = require 'AbilityBook' T = A.GetAbilitiesList(1)[1].tTiers").unwrap();
+    // The first tier has the class's level and prerequisite, which locks the whole ability; the second its tier's level.
+    assert_eq!(
+        ask(&rt, "T[1].nLevelReq, T[1].bCanPurchase, T[1].bPrereqLocked, T[1].strPrereqFailure"),
+        "MultiValue([Integer(8), Boolean(false), Boolean(true), String(\"(Unlocked through AMPs)\")])"
+    );
+    assert_eq!(ask(&rt, "T[2].nLevelReq, T[2].bCanPurchase, T[2].bPrereqLocked"), "MultiValue([Integer(10), Boolean(true), Boolean(true)])");
+    units.update(1, |u| u.level = 9);
+    assert_eq!(ask(&rt, "A.GetAbilitiesList(1)[1].tTiers[2].bCanPurchase"), "MultiValue([Boolean(false)])");
 }
 
 #[test]
@@ -117,6 +147,22 @@ fn amp_power() {
     units.apply(&AnyMessage::AmpList(AmpList { spec_index: 0, amp_ids: vec![10, 11] }));
     // (15 - 10) * 1.0 + 4 + 2 = 11, less 2 + 3.
     assert_eq!(ask(&rt, "A.GetTotalPower(), A.GetAvailablePower()"), "MultiValue([Integer(11), Integer(6)])");
+}
+
+#[test]
+fn the_amp_tables_outlive_a_world_change() {
+    let (rt, units) = respec_runtime(20);
+    let amps = "local t = A.GetEldanAugmentationData(1) \
+        return t.tCategories[2].nId, t.tCategories[2].tUnlockedCategories[1].nUnlockCategoryId, #t.tAugments";
+    let before = format!("{:?}", rt.eval("t", amps).unwrap());
+    units.change_world(1);
+    units.apply(&AnyMessage::RegisterWorldUnit(openstar_lua::openstar_wire::RegisterWorldUnit {
+        unit_id: 1,
+        ..Default::default()
+    }));
+    units.set_player(Some(1));
+    assert_eq!(format!("{:?}", rt.eval("t", amps).unwrap()), before);
+    assert_eq!(before, "MultiValue([Integer(2), Integer(2), Integer(4)])");
 }
 
 #[test]
@@ -241,6 +287,7 @@ fn free_respec_undoes_pending_amps() {
     let (rt, units) = respec_runtime(50);
     // Spec 1 has nothing committed, so every respec there is free.
     units.apply(&AnyMessage::SpecChanged(SpecChanged { spec_index: 1, result: 0 }));
+    units.drain_ui_events();
     let fired = |units: &Units| units.drain_ui_events().iter().map(|e| e.name).collect::<Vec<_>>();
     units.set_pending_amps(vec![10, 11, 12, 13]);
     assert_eq!(ask(&rt, "A.RespecEldanAugmentations(1, 1)"), "MultiValue([Boolean(true)])");

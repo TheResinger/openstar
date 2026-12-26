@@ -317,7 +317,7 @@ When `ShouldDisplayPercentProgress()` is `true` and `!IsTimeTiered()`:
 
 ### 5.2 Server-to-Client Events (`0x00C6 ChallengeEventNotify`, `FUN_14048e2b0`) `[code]`
 
-Every handled `0x00C6` case (except `13` and `16`) finishes by firing `ChallengeUpdated(challengeId)`:
+Every handled `0x00C6` case (except `13` without a definition; `16` does too, `0x14048f799`) finishes by firing `ChallengeUpdated(challengeId)`:
 
 | `event_type` | `value` (`u32`) | Client Side Effects & Apollo Events (`FUN_14048e2b0`) |
 |---|---|---|

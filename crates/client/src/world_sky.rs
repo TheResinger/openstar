@@ -1,7 +1,7 @@
 //! Which skies the world is under: those of the map's cell around the player, each by its weight there
 //! ([`crate::world::skies_at`]), and one that a client event sets over them
 //! ([`openstar_rules::client_event`], `spec/rules/phasing.md` §6), as `Sky\Death.sky` over the dead. The other sky comes
-//! in and goes at the rate the skies' files give (`spec/rules/weather.md` §4). The scene adds them all up
+//! in and goes at the rate the skies' files give, and one of them fades into the next ([`Over`], `spec/rules/weather.md` §4). The scene adds them all up
 //! ([`openstar_vfs::sky::blend`]) and draws their models; their clouds drift in a field of their own
 //! ([`crate::clouds`]). The skies are read on threads of their own.
 //!
@@ -68,27 +68,86 @@ pub struct WorldSkies {
     clouds: CloudField,
 }
 
-/// A sky over the place's own (groups 1 and 2 of the sky manager's weights).
+/// A sky over the place's own (groups 1 and 2 of the sky manager's weights), and the one it takes the place of: the
+/// scene's `+0xA60` (an event's) and `+0xA40` (a room's), with the group's share (`+0x3B8`, `+0x3B4`).
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 struct Over {
-    /// 0 for none.
+    /// The one coming in or there (`+0x08`), 0 for none.
     id: u32,
-    /// 0 none of it, 1 nothing else.
+    /// The one going (`+0x10`), 0 for none.
+    old: u32,
+    /// How far the one has taken the other's place (`+0x18`).
+    turned: f32,
+    /// How much of the group there is: 0 none of it, 1 nothing under it.
     share: f32,
 }
 
 impl Over {
-    /// `dt` seconds on toward `wanted`, whose light is there, or without one away; `rate` gives a sky's blend rate and
-    /// `under` is that of the place's together, `None` without any.
-    fn advance(&mut self, dt: f32, wanted: Option<u32>, under: Option<f32>, rate: impl Fn(u32) -> f32) {
-        if let Some(id) = wanted.filter(|&id| id != self.id) {
-            // PROVISIONAL: one sky over another takes its place at once; the client fades between the two.
-            self.id = id;
+    /// `dt` seconds on toward `wanted`, 0 for none (`FUN_1403724f0`): the one coming in at its own blend rate, one
+    /// that only goes at `total`, that of all the skies in effect. `rate` gives a sky's.
+    fn turn(&mut self, dt: f32, wanted: u32, total: f32, rate: impl Fn(u32) -> f32) {
+        if wanted == self.id {
+            let rate = if self.id != 0 { rate(self.id) } else { total };
+            self.turned = (self.turned + rate * dt).min(1.0);
+            if self.turned >= 1.0 {
+                self.old = 0;
+            }
+        } else if wanted == self.old {
+            // Back to the one that was going.
+            std::mem::swap(&mut self.id, &mut self.old);
+            self.turned = 1.0 - self.turned;
+        } else {
+            (self.old, self.id, self.turned) = (self.id, wanted, 0.0);
         }
-        let under = under.unwrap_or_else(|| rate(self.id));
-        let step = (under + (rate(self.id) - under) * self.share) * dt;
-        self.share = (self.share + if wanted.is_some() { step } else { -step }).clamp(0.0, 1.0);
-        if self.share <= 0.0 && wanted.is_none() {
+    }
+
+    /// The two skies' weights in their group, which count by their shares of the sum (`FUN_1403726d0`).
+    fn weights(&self) -> [(u32, f32); 2] {
+        match (self.id, self.old) {
+            (id, 0) => [(id, 1.0), (0, 0.0)],
+            (0, old) => [(old, 1.0), (0, 0.0)],
+            (id, old) => [(id, self.turned), (old, 1.0 - self.turned)],
+        }
+    }
+
+    /// How much of the group these two make up (`FUN_1403726d0`).
+    fn most(&self) -> f32 {
+        match (self.id, self.old) {
+            (0, 0) => 0.0,
+            (_, 0) => self.turned,
+            (0, _) => 1.0 - self.turned,
+            _ => 1.0,
+        }
+    }
+
+    /// The blend rate of all the skies in effect with these over others whose rate together is `under`, `None` without
+    /// any (`0x1407c7631`).
+    fn total(&self, under: Option<f32>, rate: impl Fn(u32) -> f32) -> f32 {
+        let own: f32 = self.weights().iter().filter(|w| w.0 != 0).map(|&(id, w)| rate(id) * w).sum();
+        under.map_or(own, |under| under * (1.0 - self.share) + own * self.share)
+    }
+
+    /// An event's sky for a frame: it comes no faster than the skies there let it (`0x140356689`).
+    fn advance(&mut self, dt: f32, wanted: Option<u32>, under: Option<f32>, rate: impl Fn(u32) -> f32) {
+        let total = self.total(under, &rate);
+        self.turn(dt, wanted.unwrap_or(0), total, &rate);
+        self.share = self.most().min(self.share + total * dt);
+        self.forget();
+    }
+
+    /// The sky of the room the camera is in, `None` for the open air: there it goes at the rate of all the skies in
+    /// effect (`0x1403568C1`), and is let go of once it is away (`0x14036E900`).
+    fn advance_room(&mut self, dt: f32, wanted: Option<u32>, under: Option<f32>, rate: impl Fn(u32) -> f32) {
+        let total = self.total(under, &rate);
+        self.turn(dt, wanted.unwrap_or(self.id), total, &rate);
+        self.share = if wanted.is_some() { self.most() } else { (self.share - total * dt).max(0.0) };
+        if wanted.is_none() && self.share <= 0.0 {
+            *self = Over::default();
+        }
+    }
+
+    fn forget(&mut self) {
+        if (self.id, self.old) == (0, 0) {
             *self = Over::default();
         }
     }
@@ -136,11 +195,13 @@ impl WorldSkies {
     pub fn in_effect(&self) -> (Vec<(u32, Weights)>, [f32; 2]) {
         let mut skies: Vec<(u32, Weights)> = self.place.iter().map(|&(id, w)| (id, [w, 0.0, 0.0])).collect();
         for (group, over) in [(1, self.room), (2, self.over)].into_iter().filter(|o| o.1.share > 0.0) {
-            let at = skies.iter().position(|s| s.0 == over.id).unwrap_or_else(|| {
-                skies.push((over.id, [0.0; 3]));
-                skies.len() - 1
-            });
-            skies[at].1[group] = 1.0;
+            for (id, weight) in over.weights().into_iter().filter(|w| w.0 != 0) {
+                let at = skies.iter().position(|s| s.0 == id).unwrap_or_else(|| {
+                    skies.push((id, [0.0; 3]));
+                    skies.len() - 1
+                });
+                skies[at].1[group] = weight;
+            }
         }
         (skies, [self.room.share, self.over.share])
     }
@@ -154,7 +215,8 @@ impl WorldSkies {
         let [room, over] = [self.room.share * (1.0 - self.over.share), self.over.share];
         let mut skies: Vec<(u32, Arc<Sky>, f32)> =
             known().map(|(id, sky, w)| (id, sky.clone(), w / total * (1.0 - room - over))).collect();
-        for (id, share) in [(self.room.id, room), (self.over.id, over)] {
+        let of = |over: Over, share: f32| over.weights().map(|(id, w)| (id, w * share));
+        for (id, share) in of(self.room, room).into_iter().chain(of(self.over, over)) {
             match skies.iter_mut().find(|s| s.0 == id) {
                 Some(s) => s.2 += share,
                 None => skies.extend(self.skies.get(&id).map(|s| (id, s.0.clone(), share))),
@@ -186,8 +248,16 @@ impl WorldSkies {
             self.place.iter().filter(|s| self.skies.contains_key(&s.0)).map(|&(id, w)| (w, rate(id))).collect();
         let total: f32 = known.iter().map(|k| k.0).sum();
         let under = (total > 1e-5).then(|| known.iter().map(|(w, r)| w * r).sum::<f32>() / total);
-        self.room.advance(dt, room.filter(|id| self.skies.contains_key(id)), under, rate);
-        self.over.advance(dt, wanted.filter(|id| self.skies.contains_key(id)), under, rate);
+        // One whose light is not there yet leaves the one before it.
+        let there = |id: Option<u32>, now: Over| match id {
+            Some(id) if self.skies.contains_key(&id) => Some(id),
+            Some(id) if !self.missing.contains(&id) => Some(now.id).filter(|id| *id != 0),
+            _ => None,
+        };
+        let (room, wanted) = (there(room, self.room), there(wanted, self.over));
+        self.room.advance_room(dt, room, under, rate);
+        let under = (under.is_some() || self.room.share > 0.0).then(|| self.room.total(under, rate));
+        self.over.advance(dt, wanted, under, rate);
 
         let (skies, over) = self.in_effect();
         scene.world_weigh_skies(&skies, over);
@@ -296,22 +366,66 @@ impl WorldSkies {
 mod tests {
     use super::*;
 
+    const DT: f32 = 0.1;
+
+    /// The place's skies turn over at once, as Everstar's do, those over it at 0.5.
+    fn rate(id: u32) -> f32 {
+        if id == 1 { 1e7 } else { 0.5 }
+    }
+
+    fn frames(over: &mut Over, n: usize, wanted: Option<u32>) {
+        (0..n).for_each(|_| over.advance(DT, wanted, Some(rate(1)), rate));
+    }
+
     #[test]
-    fn a_sky_comes_over_and_goes_at_its_rate() {
-        let rate = |id: u32| if id == 97 { 0.5 } else { 1.0 };
+    fn a_sky_comes_over_at_its_own_rate() {
         let mut over = Over::default();
-        over.advance(1.0, None, Some(1.0), rate);
+        frames(&mut over, 1, None);
         assert_eq!(over, Over::default());
-        // From the place's rate to its own.
-        over.advance(0.5, Some(97), Some(1.0), rate);
-        assert_eq!(over, Over { id: 97, share: 0.5 });
-        over.advance(0.4, Some(97), Some(1.0), rate);
-        assert!((over.share - 0.8).abs() < 1e-6);
-        over.advance(5.0, Some(97), Some(1.0), rate);
-        assert_eq!(over.share, 1.0);
-        over.advance(1.0, None, Some(1.0), rate);
-        assert_eq!(over, Over { id: 97, share: 0.5 });
-        over.advance(1.0, None, Some(1.0), rate);
-        assert_eq!(over, Over::default());
+        // The frame it is set, then half of it a second, however fast the place's skies are.
+        frames(&mut over, 11, Some(97));
+        assert_eq!(over.id, 97);
+        assert!((over.share - 0.5).abs() < 1e-5, "{}", over.share);
+        frames(&mut over, 10, Some(97));
+        assert!((over.share - 1.0).abs() < 1e-5);
+        // It goes at the rate of all there is, which is its own until the place shows again.
+        frames(&mut over, 1, None);
+        assert!(over.share < 1.0 + 1e-5 && over.share > 0.9);
+        frames(&mut over, 3, None);
+        assert_eq!(over.share, 0.0);
+    }
+
+    #[test]
+    fn a_slow_place_holds_a_sky_back() {
+        let mut over = Over::default();
+        (0..11).for_each(|_| over.advance(DT, Some(97), Some(0.25), |_| 2.0));
+        assert!(over.share < 0.9 && over.turned == 1.0, "{over:?}");
+    }
+
+    #[test]
+    fn one_sky_fades_into_another() {
+        let mut over = Over::default();
+        frames(&mut over, 30, Some(97));
+        frames(&mut over, 6, Some(98));
+        let [(new, came), (old, left)] = over.weights();
+        assert_eq!((new, old, over.share), (98, 97, 1.0));
+        assert!((came - 0.25).abs() < 1e-5 && (came + left - 1.0).abs() < 1e-5);
+        // Turned back on the way it goes on from there.
+        frames(&mut over, 1, Some(97));
+        assert!(over.id == 97 && (over.weights()[0].1 - 0.75).abs() < 1e-5);
+        frames(&mut over, 10, Some(97));
+        assert_eq!((over.id, over.old, over.share), (97, 0, 1.0));
+    }
+
+    #[test]
+    fn a_rooms_sky_goes_as_the_camera_leaves() {
+        let mut room = Over::default();
+        let mut on = |n: usize, wanted| {
+            (0..n).for_each(|_| room.advance_room(DT, wanted, Some(0.5), rate));
+            room
+        };
+        assert!((on(11, Some(97)).share - 0.5).abs() < 1e-5);
+        assert!((on(5, None).share - 0.25).abs() < 1e-5);
+        assert_eq!(on(6, None), Over::default());
     }
 }

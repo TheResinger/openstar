@@ -2481,6 +2481,126 @@ impl Message for CostumeItemUnlockBatchResult {
     const DIRECTION: Direction = Direction::S2c;
 }
 
+/// 0x0261 UnitVisualEffects (S2C).
+///
+/// Spec: `spec/protocol/0x0261-UnitVisualEffects.md` (status verified).
+///
+/// Client functions: read `FUN_140095a80`; handler `FUN_140577920 (world dispatcher case 0x1403ee54d)`.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct UnitVisualEffects {
+    /// the effects (`*(+0x08)`, `0x24` bytes each, `FUN_1400959c0`)
+    /// Wire: a 32-bit count (`count`), then the elements.
+    pub effects: Vec<VisualEffectInstance>,
+}
+
+impl Wire for UnitVisualEffects {
+    const MIN_BITS: usize = 32;
+
+    fn encode(&self, w: &mut BitWriter) -> Result<(), EncodeError> {
+        w.write_count(self.effects.len(), 32, "UnitVisualEffects.count")?;
+        for e in self.effects.iter() {
+            (*e).encode(w)?;
+        }
+        Ok(())
+    }
+
+    fn decode(r: &mut BitReader<'_>) -> Result<Self, DecodeError> {
+        let n_count = r.read_count(32, <VisualEffectInstance as Wire>::MIN_BITS, "UnitVisualEffects.count")?;
+        let mut f_effects = Vec::with_capacity(n_count);
+        for _ in 0..n_count { f_effects.push(VisualEffectInstance::decode(r)?); }
+        Ok(Self { effects: f_effects })
+    }
+}
+
+impl Message for UnitVisualEffects {
+    const OPCODE: u16 = 0x0261;
+    const NAME: &'static str = "UnitVisualEffects";
+    const DIRECTION: Direction = Direction::S2c;
+}
+
+/// 0x0263 UnitVisualEffect (S2C).
+///
+/// Spec: `spec/protocol/0x0263-UnitVisualEffect.md` (status derived).
+///
+/// Client functions: read `FUN_1400959c0`; handler `FUN_140577660 (world dispatcher case 0x1403ee51f)`.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct UnitVisualEffect {
+    /// the effect (`+0x00..+0x24`, `FUN_1400959c0`)
+    pub effect: VisualEffectInstance,
+}
+
+impl Wire for UnitVisualEffect {
+    const MIN_BITS: usize = <VisualEffectInstance as Wire>::MIN_BITS;
+
+    fn encode(&self, w: &mut BitWriter) -> Result<(), EncodeError> {
+        self.effect.encode(w)?;
+        Ok(())
+    }
+
+    fn decode(r: &mut BitReader<'_>) -> Result<Self, DecodeError> {
+        let f_effect = VisualEffectInstance::decode(r)?;
+        Ok(Self { effect: f_effect })
+    }
+}
+
+impl Message for UnitVisualEffect {
+    const OPCODE: u16 = 0x0263;
+    const NAME: &'static str = "UnitVisualEffect";
+    const DIRECTION: Direction = Direction::S2c;
+}
+
+/// 0x0264 UnitVisualGroup (S2C).
+///
+/// Spec: `spec/protocol/0x0264-UnitVisualGroup.md` (status derived).
+///
+/// Client functions: read `FUN_140095b40`; handler `FUN_140577d20 (world dispatcher case 0x1403ee57a)`.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct UnitVisualGroup {
+    /// the unit (`+0x00`)
+    /// Wire: 32 bits.
+    pub unit_id: u32,
+    /// `Spell4VisualGroup.tbl` row (`+0x04`, `FUN_14023d840`) ``
+    /// Wire: 16 bits.
+    pub spell4_visual_group_id: u16,
+    /// goes where an entry of 0x0261 has its `unknown_14` (`+0x08`)
+    /// Wire: 32 bits.
+    pub unknown_08: u32,
+    /// the effects' ids, in the order of the group's visuals (`*(+0x10)`, `FUN_140337160`)
+    /// Wire: a 32-bit count (`count`), then the elements.
+    pub instance_ids: Vec<u32>,
+}
+
+impl Wire for UnitVisualGroup {
+    const MIN_BITS: usize = 32 + 16 + 32 + 32;
+
+    fn encode(&self, w: &mut BitWriter) -> Result<(), EncodeError> {
+        w.put(self.unit_id as u64, 32);
+        w.put(self.spell4_visual_group_id as u64, 16);
+        w.put(self.unknown_08 as u64, 32);
+        w.write_count(self.instance_ids.len(), 32, "UnitVisualGroup.count")?;
+        for e in self.instance_ids.iter() {
+            w.write_uint(*e as u64, 32, "UnitVisualGroup.instance_ids")?;
+        }
+        Ok(())
+    }
+
+    fn decode(r: &mut BitReader<'_>) -> Result<Self, DecodeError> {
+        let f_unit_id = r.read_bits(32)? as u32;
+        let f_spell4_visual_group_id = r.read_bits(16)? as u16;
+        let f_unknown_08 = r.read_bits(32)? as u32;
+        let n_count = r.read_count(32, 32, "UnitVisualGroup.count")?;
+        let mut f_instance_ids = Vec::with_capacity(n_count);
+        for _ in 0..n_count { f_instance_ids.push(r.read_bits(32)? as u32); }
+        Ok(Self { unit_id: f_unit_id, spell4_visual_group_id: f_spell4_visual_group_id, unknown_08: f_unknown_08, instance_ids: f_instance_ids })
+    }
+}
+
+impl Message for UnitVisualGroup {
+    const OPCODE: u16 = 0x0264;
+    const NAME: &'static str = "UnitVisualGroup";
+    const DIRECTION: Direction = Direction::S2c;
+}
+
 /// 0x0267 CancelCREDDOrder (C2S).
 ///
 /// Spec: `spec/protocol/0x0267-CancelCREDDOrder.md` (status derived).
@@ -9537,6 +9657,107 @@ impl Message for RedeemCREDD {
     const OPCODE: u16 = 0x0770;
     const NAME: &'static str = "RedeemCREDD";
     const DIRECTION: Direction = Direction::C2s;
+}
+
+/// 0x077E VisualEffectsEnd (S2C).
+///
+/// Spec: `spec/protocol/0x077E-VisualEffectsEnd.md` (status derived).
+///
+/// Client functions: read `FUN_14008eaa0`; handler `FUN_1405781d0 (world dispatcher case 0x1403ee55c)`.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct VisualEffectsEnd {
+    /// the effects' ids (`*(+0x08)`, `FUN_140337160`)
+    /// Wire: a 32-bit count (`count`), then the elements.
+    pub instance_ids: Vec<u32>,
+}
+
+impl Wire for VisualEffectsEnd {
+    const MIN_BITS: usize = 32;
+
+    fn encode(&self, w: &mut BitWriter) -> Result<(), EncodeError> {
+        w.write_count(self.instance_ids.len(), 32, "VisualEffectsEnd.count")?;
+        for e in self.instance_ids.iter() {
+            w.write_uint(*e as u64, 32, "VisualEffectsEnd.instance_ids")?;
+        }
+        Ok(())
+    }
+
+    fn decode(r: &mut BitReader<'_>) -> Result<Self, DecodeError> {
+        let n_count = r.read_count(32, 32, "VisualEffectsEnd.count")?;
+        let mut f_instance_ids = Vec::with_capacity(n_count);
+        for _ in 0..n_count { f_instance_ids.push(r.read_bits(32)? as u32); }
+        Ok(Self { instance_ids: f_instance_ids })
+    }
+}
+
+impl Message for VisualEffectsEnd {
+    const OPCODE: u16 = 0x077E;
+    const NAME: &'static str = "VisualEffectsEnd";
+    const DIRECTION: Direction = Direction::S2c;
+}
+
+/// 0x0784 VisualEffectEnd (S2C).
+///
+/// Spec: `spec/protocol/0x0784-VisualEffectEnd.md` (status derived).
+///
+/// Client functions: read `FUN_14007ab50`; handler `FUN_140578050 (world dispatcher case 0x1403ee535)`.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct VisualEffectEnd {
+    /// the effect's id (`+0x00`)
+    /// Wire: 32 bits.
+    pub instance_id: u32,
+}
+
+impl Wire for VisualEffectEnd {
+    const MIN_BITS: usize = 32;
+
+    fn encode(&self, w: &mut BitWriter) -> Result<(), EncodeError> {
+        w.put(self.instance_id as u64, 32);
+        Ok(())
+    }
+
+    fn decode(r: &mut BitReader<'_>) -> Result<Self, DecodeError> {
+        let f_instance_id = r.read_bits(32)? as u32;
+        Ok(Self { instance_id: f_instance_id })
+    }
+}
+
+impl Message for VisualEffectEnd {
+    const OPCODE: u16 = 0x0784;
+    const NAME: &'static str = "VisualEffectEnd";
+    const DIRECTION: Direction = Direction::S2c;
+}
+
+/// 0x0785 UnitVisualEffectsEnd (S2C).
+///
+/// Spec: `spec/protocol/0x0785-UnitVisualEffectsEnd.md` (status derived).
+///
+/// Client functions: read `FUN_14007ab50`; handler `FUN_140578350 (world dispatcher case 0x1403ee56b)`.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct UnitVisualEffectsEnd {
+    /// the unit (`+0x00`)
+    /// Wire: 32 bits.
+    pub unit_id: u32,
+}
+
+impl Wire for UnitVisualEffectsEnd {
+    const MIN_BITS: usize = 32;
+
+    fn encode(&self, w: &mut BitWriter) -> Result<(), EncodeError> {
+        w.put(self.unit_id as u64, 32);
+        Ok(())
+    }
+
+    fn decode(r: &mut BitReader<'_>) -> Result<Self, DecodeError> {
+        let f_unit_id = r.read_bits(32)? as u32;
+        Ok(Self { unit_id: f_unit_id })
+    }
+}
+
+impl Message for UnitVisualEffectsEnd {
+    const OPCODE: u16 = 0x0785;
+    const NAME: &'static str = "UnitVisualEffectsEnd";
+    const DIRECTION: Direction = Direction::S2c;
 }
 
 /// 0x0788 RenameCommunity (C2S).

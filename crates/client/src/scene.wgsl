@@ -739,18 +739,19 @@ fn layer_texture(t: texture_2d<f32>, uv: vec2<f32>, address: f32) -> vec4<f32> {
     return c * inside(uv.x, size.x, u) * inside(uv.y, size.y, v);
 }
 
-// Layer i's glow colour: the material's, or for a submesh of a unit whose glow
-// changes over its sequences, the one at the unit's own time, in the block that
-// many after its render state (`scene.rs` `effect_state_block`).
-fn glow_colour(i: i32) -> vec3<f32> {
+// Layer i's glow colour, and in w what its glow is multiplied by: the
+// material's and 1, or for a submesh of a unit or a stage's model whose glow
+// changes over its sequences, those at its own time, in the block that many
+// after its render state (`scene.rs` `effect_state_block`).
+fn glow_colour(i: i32) -> vec4<f32> {
     if (pc.glow.w > 0.5) {
         let state = u32(pc.glow.w + 0.5) - 1u;
         let after = u32(lighting.items[state].world[2].w + 0.5);
         if (after > 0u) {
-            return lighting.items[state + after].world[i].xyz;
+            return lighting.items[state + after].world[i];
         }
     }
-    return mat.glow_colour[i].rgb;
+    return vec4<f32>(mat.glow_colour[i].rgb, 1.0);
 }
 
 // Layer i's channels: each is its selector dotted with (colour.a, mask.b,
@@ -767,9 +768,10 @@ fn shade_layer(i: i32, colour: vec4<f32>, mask: vec4<f32>) -> Layer {
     l.opacity = dot(mat.channels[4 + i], src);
     l.gloss = dot(mat.channels[8 + i], src);
     l.shader = dot(mat.channels[16 + i], src);
-    let glow = dot(mat.channels[12 + i], src);
+    let tint = glow_colour(i);
+    let glow = dot(mat.channels[12 + i], src) * tint.w;
     l.diffuse = colour.rgb * (1.0 - glow);
-    l.emissive = colour.rgb * glow * glow_colour(i);
+    l.emissive = colour.rgb * glow * tint.rgb;
     return l;
 }
 
@@ -1286,8 +1288,9 @@ fn shade(in: VsOut) -> vec4<f32> {
         glow = sampled.a * pc.glow.y;
     }
     glow = clamp(glow, 0.0, 1.0);
-    let texel = vec4<f32>(sampled.rgb, a) * pc.tint;
-    // The item's added colour, as in `layered`.
+    var texel = vec4<f32>(sampled.rgb, a) * pc.tint;
+    // The item's colour and its added colour, as in `layered`.
+    texel = vec4<f32>(texel.rgb * lighting.items[u32(pc.params.w + 0.5)].light.yzw, texel.a);
     var lit_rgb = texel.rgb * mix(shade, 1.0, glow) + lighting.items[u32(pc.params.w + 0.5)].added.rgb;
     var emissive = texel.rgb * (glow * GLOW_BOOST);
     if (pc.light_dir.w < 0.5) {

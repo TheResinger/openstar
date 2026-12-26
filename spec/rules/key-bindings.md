@@ -651,6 +651,24 @@ Nothing without a controlled unit (`world + 0x6490`). A target of kind 7 (a moun
 - When `player.stickyTargeting` (`DAT_140c45140`, default false) is off, the drop range is set from GameFormula
   1009 (`dataint` by the target's kind and disposition) at `world + 0x6404` / `+0x6408`.
 
+**Who lets go of a target**, by `SetTarget(world, 0)` unless said otherwise `[code]`:
+
+- **Its death** (`FUN_14055afc0`, from `FUN_14045ec90` as the dead flag goes on: 0x088C, or 0x0937 at no health). Only
+  when it is the player's target, and not when it is a player (kind 20) of the player's own faction
+  (`+0x110`, vtable `+0x18`). A cast of the controlled unit aimed at it (`cast + 0x158`) is cancelled with reason 6
+  (0x0801), or released for cast methods 2 and 7 (`FUN_1403bef30`). The new target is the first unit of its cluster
+  still alive (`FUN_1403dec00`, `FUN_140625d30`), else 0. Real-client capture of 2026-12-25: 0x0185 with 0 right after
+  0x088C at each of four kills.
+- Its removal (`FUN_1403d9590`), and 0x0889 setting `+0x28 & 0x4000` on it (`FUN_1403dede0`).
+- The player's own return to life (0x088C, `FUN_14045e740`).
+- Stealth, 0x0636 and 0x08F4 (their specs), the dialog's end, Escape, and `FUN_14055b960`, each frame, past the drop
+  range.
+
+**What gives a player without a target one**, unless `spell.disableAutoTargeting` (`DAT_140c45ed0`) is on `[code]`: in
+0x07F4 the caster of a spell that hits the player, when `Spell:IsBeneficial` (descriptor `+0x10c` 0x4000000) is off, else, for the
+player's own cast with `Spell4TargetMechanics.targetType` 2, 3, 4, 7 or 8, the nearest unit it hit
+(`0x14053ecc4..0x14053ee08`); in 0x07FB the caster of one that missed the player (`0x14053f293`).
+
 #### 6.10.2 The context (`FUN_1404d7600`, each frame)
 
 Stored at `world + 0x75d0` and handed to the input manager (`vtable + 0x178`, `mgr + 0x6a7a8`) `[code]`:
@@ -738,7 +756,7 @@ The sort is `FUN_1401d3110`; whether it is stable is not known.
 - Which keyset `world + 0x7590` holds before 0x025E CharacterInitialize sets it, and whether keysets 0..2 match
   actions by name or by position.
 - The `EventType` parser of the `+0x1b0` loader, and whether the wheel's buttons press with `can_hold` 0.
-- What `FUN_140466b90`, `FUN_14039e1a0`, the unit flags `+0x24 & 1` and `+0x28 & 0x4000`, `+0x54` and the actor's
+- What `FUN_140466b90`, `FUN_14039e1a0`, the unit flag `+0x24 & 1`, `+0x54` and the actor's
   vtable `+0x108` test in the targeting (§6.10), and what automatic mouse mode (`FUN_14055a260`) depends on beyond
   `DAT_140c635f0 + 0x40 & 0x2000`.
 - What the held-flag timers of §6.6 (GameFormula 493) change in §6.7's directions, and the name of the bool

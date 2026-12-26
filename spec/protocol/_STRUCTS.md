@@ -3225,3 +3225,17 @@ Inline loop in `read FUN_14007a8d0`, in-memory size 0x10. Element of [0x08B6 Pat
 | 2 | struct | Quaternion | `facing` | node orientation quaternion (`+0x10..+0x1f`, `FUN_14008f650`; matches `Spline2Node.facing0..3` `+0x18..+0x27`) `[code][table]` |
 | 3 | 32 | f32 | `fovy` | node camera FOV / scalar (`+0x20`, `FUN_14006c1c0` / `FUN_14006bd80`; matches `Spline2Node.fovy` `+0x34`) `[code][table]` |
 | 4 | 32 | u32 | `event_id` | spline node event ID (`+0x24`, `FUN_14006c090(..., 0x20)` / `FUN_1400a7110(..., 0x20)`; matches `Spline2Node.eventId` `+0x28`) `[code][table]` |
+
+## VisualEffectInstance
+
+`read FUN_1400959c0`, in-memory size 0x24. One visual effect the server starts, of [0x0261](0x0261-UnitVisualEffects.md) and [0x0263](0x0263-UnitVisualEffect.md). Added 2026-12-25.
+
+| # | bits | type | name | meaning |
+|---|---|---|---|---|
+| 0 | 32 | u32 | `instance_id` | the effect's id, which ends it ([0x0784](0x0784-VisualEffectEnd.md)) (`+0x00`) `[code]` |
+| 1 | 32 | u32 | `unit_id` | the unit it is on, 0 for one at `position` (`+0x04`) `[code]` |
+| 2 | 17 | u32 | `visual_effect_id` | `VisualEffect.tbl` row (`+0x08`) `[code][table]` |
+| 3 | 17 | u32 | `visual_effect_id_2` | a second `VisualEffect.tbl` row, as `Spell4Visual.visualEffectIdSound` gives a spell's: whose sounds play (`+0x0c`) `[code][table]` |
+| 4 | 17 | u32 | `spell4_visual_id` | `Spell4Visual.tbl` row whose `modelOffsetX/Y/Z` place the model (`+0x10`) `[code][table]` |
+| 5 | 32 | u32 | `unknown_14` | not read by anything traced (`+0x14`) `[unproven]` |
+| 6 | struct | Vector3 | `position` | where, with `unit_id` 0 (`+0x18..+0x20`, `FUN_1400a8a30`) `[code]` |

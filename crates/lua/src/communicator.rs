@@ -60,11 +60,11 @@
 //! - A prerequisite with a condition `crate::prerequisite` does not build fails.
 //! - No player unit fails every row that needs the player (level, faction, race, class, prerequisite).
 //! - `FUN_140552550` (the accept checks the inactive-quest delivery check runs with mask `0xfffffdff`) is built for
-//!   the player (code 1), already active / completed (bit 0, code 2), faction (bit 12, code 14), race and class (bits
+//!   the player (code 1), a quest with flag 0x400 that is not in the inactive list (bit 9, code 11), already active /
+//!   completed (bit 0, code 2), faction (bit 12, code 14), race and class (bits
 //!   2 and 3, codes 4 and 5), `preq_level` and `preq_quest0..02` with `preq_flags` (bits 1 and 6, codes 3 and 8), the
 //!   prerequisite (bit 10, code 12), the path (bit 11, code 13) and the active-quest cap (bit 13, `GameFormula` 655,
-//!   code 15); its other checks (episode unlock, exclusions, reputation, housing, the daily and contract pools and the
-//!   entitlement) pass.
+//!   code 15); its other checks (episode unlock, exclusions, reputation, housing, the daily and contract pools) pass.
 //! - The scan indexes (`FUN_14043add0`, flag-1 rows left out): `worldZoneId` (`DAT_140c7ccb0`, the zone hook walks
 //!   the zone and its parents), `minLevel` (`DAT_140c7ccd0`, the level hook looks up the new level),
 //!   `factionIdReputation` (`DAT_140c7ccf0`, the reputation hook in 0x01A5's `FUN_1403cae70`,
@@ -78,8 +78,8 @@
 //!   0x073A text is its `LocalizedMessage` formatted with each argument under `self` / `target`, its name and its
 //!   index ([`Units::format_text`]); how the client builds those arguments (`FUN_1406416d0`) is not reproduced in
 //!   full.
-//! - The VO id (record `+0x38`) is not resolved: no VO plays, so `PlaySpamVO` is false and
-//!   `Communicator_SpamVOEnded` never fires.
+//! - The VO id (record `+0x38`) is the text's `soundEventId` ([`crate::dialog`] on the female one). `PlaySpamVO` is false
+//!   where the host plays no voices; a 0x073A text's VO is not kept.
 //! - Sounds (call 0x3e, ring 0x38, end 0x92, ignore 0xb1) are logged, not played.
 //! - The ring timer counts down from the host clock ([`Units::set_clock`]): `dt` is the clock step in seconds. As in
 //!   the client, a timer that lands on exactly 0 ends without `Communicator_EndIncoming`.
@@ -92,7 +92,6 @@
 //!   rows (flag 1) left out; `CallContact` has it only ask that a row delivers the quest and that the delivery is allowed.
 //! - `QueueMessage` fires `Communicator_ShowQueuedMsg` at once when idle and queues it behind a running one
 //!   otherwise; the notification queue's type timeout and gap (`DAT_140c65a28`) are not modelled.
-//! - Path mission calls have no hook yet: no message the path manager handles changes a mission's state to 1 or 6.
 
 use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap, VecDeque};
@@ -131,6 +130,8 @@ const PATH_CONTACT_FORMULA: u32 = 454;
 const QUEST_OFFER: u32 = 0x4;
 const QUEST_COMM_RECEIVED: u32 = 0x8;
 const QUEST_REPEATABLE: u32 = 0x20;
+/// Offered only once the server has put it in the inactive list (quest manager `+0x28`).
+const QUEST_WHEN_MENTIONED: u32 = 0x400;
 const QUEST_COMM_RECEIVED_FROM_REC: u32 = 0x1_0000;
 const QUEST_CONTRACT: u32 = 0x8_0000;
 /// Either flag lets `FUN_14043c700` call an Achieved quest's receiver.
@@ -266,7 +267,7 @@ pub struct CallRecord {
     pub quest: u32,
     /// `+0x34`: the path mission, 0 for none.
     pub mission: u32,
-    /// `+0x38`: the VO sound event (not resolved, module docs).
+    /// `+0x38`: the VO sound event, 0 for none.
     pub vo: u32,
     /// `+0x3c`.
     pub priority: bool,
@@ -453,6 +454,15 @@ impl Units {
         let Some((level, faction, race, class)) = self.player_traits() else { return 1 };
         let Some(row) = self.quest_data.quests.get(&quest).copied() else { return 1 };
         let state = self.quest_state(quest);
+        // Bit 9: a quest the server has to bring up first, unless it was completed and comes again.
+        let again = state == 3 && (row.flags & QUEST_REPEATABLE != 0 || row.repeat_period != 0);
+        if mask & 0x200 != 0
+            && row.flags & QUEST_WHEN_MENTIONED != 0
+            && self.quest_inactive_state(quest).is_none()
+            && !again
+        {
+            return 11;
+        }
         // Bit 0 (FUN_140552490): already active, or completed and neither repeatable nor periodic.
         if mask & 0x1 != 0
             && (matches!(state, 1 | 2) || (state == 3 && row.flags & QUEST_REPEATABLE == 0 && row.repeat_period == 0))
@@ -477,9 +487,10 @@ impl Units {
             return 5;
         }
         // Bits 1 and 6 (FUN_140552a70): the level and the quests to have done first, all of them or any with
-        // `preq_flags` 0x1. With 0x2 either of the two checks is enough.
+        // `preq_flags` 0x1. With 0x2 either of the two checks is enough. Only a completed quest is done: one in the
+        // active list fails even with its objectives met (`0x140552bca`..`0x140552c2e`).
         let mut needed = gates.quests.into_iter().filter(|&q| q != 0).peekable();
-        let done = |q: u32| matches!(self.quest_state(q), 2 | 3);
+        let done = |q: u32| self.quest_state(q) == 3;
         let quests_ok =
             needed.peek().is_none() || if gates.flags & 0x1 != 0 { needed.any(done) } else { needed.all(done) };
         let level_ok = level >= row.min_level;
@@ -559,6 +570,7 @@ impl Units {
             creature: row.creature,
             text: self.format_text(&row.text, &[("target", self.player_name())]),
             quest: row.quest_delivered,
+            vo: self.text_vo(row.text_id),
             duration: row.display_duration,
             background: row.background,
             portrait: row.portrait,
@@ -859,8 +871,8 @@ impl Units {
     }
 
     /// `FUN_14043bbc0`: a path mission's rowless spam call (mission unlock or completion, `FUN_14056f210`).
-    pub fn communicator_path_call(&self, creature: u32, text: String, mission: u32) -> bool {
-        self.show_call(CallRecord { creature, text, mission, ..CallRecord::default() })
+    pub fn communicator_path_call(&self, creature: u32, text: String, vo: u32, mission: u32) -> bool {
+        self.show_call(CallRecord { creature, text, vo, mission, ..CallRecord::default() })
     }
 
     /// `FUN_14043b1b0` and the delayed calls (`FUN_14043c3f0`), from [`Units::set_clock`].
@@ -1127,8 +1139,16 @@ impl ApiModule for CommunicatorLib {
                 Ok(())
             })?,
         )?;
-        // FUN_140757a40 -> FUN_14043ca00: true only when a VO plays, which none does (module docs).
-        t.set("PlaySpamVO", lua.create_function(|_, _: MultiValue| Ok(false))?)?;
+        // FUN_140757a40 -> FUN_14043ca00: plays the spam entry's VO, false when it has none.
+        t.set(
+            "PlaySpamVO",
+            lua.create_function(|lua, v: Value| {
+                let Some(u) = units(lua).filter(|u| u.voices.get()) else { return Ok(false) };
+                let vo = u.spam_entry(int_arg(&v)).map_or(0, |e| e.vo);
+                u.speak(crate::sound::Speaker::Communicator { spam: true }, vo);
+                Ok(vo != 0)
+            })?,
+        )?;
         // FUN_1407579a0.
         t.set(
             "QueueNextCall",

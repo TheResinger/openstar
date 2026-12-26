@@ -171,10 +171,16 @@ impl WindowTree {
         for p in &w.pixies {
             out.raise(1);
             let pr = anchor_rect(rect, p.points, p.offsets);
-            if !p.sprite.is_empty() && p.rotation != 0.0 {
+            if let Some(width) = p.line {
+                // From a corner to the other, whichever way they lie.
+                let (dx, dy) = (pr.right - pr.left, pr.bottom - pr.top);
+                let line = Rect::new(pr.left, pr.top - width * 0.5, pr.left + dx.hypot(dy), pr.top + width * 0.5);
+                let outer = out.push_transform(Transform::about((pr.left, pr.top), dy.atan2(dx)));
+                out.fill(line, p.bg_color.with_alpha(p.bg_color.a * bg_alpha).to_array(), &own_clip);
+                out.set_transform(outer);
+            } else if !p.sprite.is_empty() && p.rotation != 0.0 {
                 let centre = ((pr.left + pr.right) * 0.5, (pr.top + pr.bottom) * 0.5);
-                let angle = p.rotation.to_radians();
-                draw_turned(res, &p.sprite, pr, p.bg_color, bg_alpha, t, centre, angle, &own_clip, out);
+                draw_turned(res, &p.sprite, pr, p.bg_color, bg_alpha, t, centre, p.rotation, &own_clip, out);
             } else if !p.sprite.is_empty() {
                 draw_sprite(res, &p.sprite, pr, p.bg_color, bg_alpha, t, None, &own_clip, out);
             }
@@ -1842,6 +1848,21 @@ mod tests {
         let corners = list.corners(0).unwrap();
         let (at, texel) = (corners[0].pos, corners[0].texel);
         assert!((at.0 - 75.0).abs() < 0.01 && (at.1 - 100.0).abs() < 0.01 && texel == (0.0, 0.0), "{corners:?}");
+    }
+
+    #[test]
+    fn a_line_pixie_goes_from_corner_to_corner() {
+        let mut res = UiResources::empty();
+        let xml = r#"<Forms><Form Name="P" RAnchorOffset="200" BAnchorOffset="100"><Pixie/></Form></Forms>"#;
+        let mut tree = WindowTree::default();
+        let id = tree.create_form(&FormDoc::parse(xml).unwrap().forms[0], Parent::Default, None, &res);
+        // Up and to the left, 30 by 40.
+        let pixie = &mut tree.get_mut(id).unwrap().pixies[0];
+        (pixie.offsets, pixie.line) = ([50.0, 60.0, 20.0, 20.0], Some(2.0));
+        let mut list = DrawList::default();
+        tree.draw(&mut res, &mut list);
+        let corners: Vec<_> = list.corners(0).unwrap().iter().map(|c| (c.pos.0.round(), c.pos.1.round())).collect();
+        assert_eq!(corners, [(49.0, 61.0), (19.0, 21.0), (21.0, 19.0), (51.0, 59.0)]);
     }
 
     #[test]

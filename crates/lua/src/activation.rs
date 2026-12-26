@@ -22,8 +22,6 @@
 //!   at `world + 0x7f68` that turn 75 and 76 off.
 //! - 1 `MTXChest` for a lockbox another player has tagged, 40 and 41 for a conversion group for Settlers only, and the
 //!   state at `unit + 0x1e4` that makes a unit `Busy` out of combat.
-//! - A new quest with flag 0x400 is offered whether or not it is in the inactive list (quest manager `+0x28`).
-//! - The path flag `+0x0c` that a quest with a `subMissionPathType` sets on its row.
 //! - A prerequisite the store cannot check ([`Units::check_prerequisite`] `None`) counts as passed for an activation
 //!   spell and a vendor, and leaves an animation state unknown.
 
@@ -332,7 +330,7 @@ const FLAG_NO_SPELL_ROW: u32 = 0x800;
 /// `Creature2.uiFlags` 0x100000 and 0x200000: 100 `InstanceLockbox`.
 const UI_FLAG_INSTANCE_LOCKBOX: u32 = 0x30_0000;
 /// `Creature2.uiFlags` 0x4000: cannot be a target, and offers nothing but the quests' marks and row 100.
-const UI_FLAG_UNTARGETABLE: u32 = 0x4000;
+pub(crate) const UI_FLAG_UNTARGETABLE: u32 = 0x4000;
 /// `Creature2.uiFlags` 0x20000: 65 `Mannequin`.
 const UI_FLAG_MANNEQUIN: u32 = 0x2_0000;
 /// `Creature2.uiFlags` 0x80: held back unless one of [`GATE_ROWS`] is on (`FUN_14046c6a0`).
@@ -361,6 +359,8 @@ const QUEST_TYPE_TRADESKILL: u32 = 5;
 /// `Quest2.flags`: 0x20 repeatable, 0x800 taken with a spell instead of a talk.
 const QUEST_REPEATABLE: u32 = 0x20;
 const QUEST_INSTANT: u32 = 0x800;
+/// `Quest2.flags` 0x400: its givers have no mark for it until it is in the inactive list (quest manager `+0x28`).
+const QUEST_UNANNOUNCED: u32 = 0x400;
 /// `Quest2.flags` 0x40000: goes on in a raid.
 const QUEST_IN_RAIDS: u32 = 0x4_0000;
 /// The episode id that stands for none (`FUN_1405533c0`).
@@ -483,6 +483,11 @@ pub struct ActivationTables {
     pub affiliation_icons: HashMap<u32, String>,
 }
 
+/// The paths' part of the icons' names (`0x140b03968`, `0x140b03988`), by path.
+const PATH_ICONS: [&str; 4] = ["Soldier", "Colonist", "Scientist", "Explorer"];
+/// The rows whose path icon is the one of a quest in progress (the mask 0x4e38000000000000 in `FUN_140478fd0`).
+const PATH_GIVING_ROWS: [u32; 7] = [51, 52, 53, 57, 58, 59, 62];
+
 /// The folder of the rows' icon models.
 const OVERHEAD_FOLDER: &str = "UI\\Interface\\Overheads\\";
 
@@ -554,13 +559,29 @@ pub static PROMPT_TEXTS: [u32; 102] = [
     0, 164997, 0, 0,
 ];
 
+/// A unit's rows, bit `n` for row `n`.
+#[derive(Debug, Default, Clone, Copy)]
+struct UnitRows {
+    on: u128,
+    /// Those a path's quest gave the path flag (`+0x0c`).
+    path: u128,
+    /// Those a path's quest gave the path's icon alone: 51 and 62.
+    path_icon: u128,
+}
+
 /// The units' rows as last built.
 #[derive(Debug, Default)]
 pub(crate) struct Activations {
-    /// Each unit's rows that are on, bit `n` for row `n`.
-    rows: HashMap<u32, u128>,
+    rows: HashMap<u32, UnitRows>,
     /// Something changed since they were built.
     stale: bool,
+}
+
+/// The rows of a unit that are a path's quests' ([`UnitRows::path`], [`UnitRows::path_icon`]).
+#[derive(Default)]
+struct PathRows {
+    rows: BTreeSet<u32>,
+    icons: BTreeSet<u32>,
 }
 
 /// The lowest row in a mask.
@@ -589,19 +610,28 @@ impl Units {
         let mut ids: Vec<u32> = self.units.borrow().keys().copied().collect();
         ids.sort_unstable();
         let wants = self.quest_wants();
-        let built: HashMap<u32, u128> = ids.iter().map(|&id| (id, self.build_rows(id, &wants))).collect();
+        let built: HashMap<u32, UnitRows> = ids.iter().map(|&id| (id, self.build_rows(id, &wants))).collect();
         let before = std::mem::replace(&mut self.activations.borrow_mut().rows, built.clone());
         for id in ids {
-            if before.get(&id).is_some_and(|&old| primary(old) != primary(built[&id])) {
+            if before.get(&id).is_some_and(|old| primary(old.on) != primary(built[&id].on)) {
                 self.fire("UnitActivationTypeChanged", vec![EventArg::Unit(id)]);
             }
         }
     }
 
+    fn unit_rows(&self, unit: u32) -> UnitRows {
+        self.refresh_activations();
+        self.activations.borrow().rows.get(&unit).copied().unwrap_or_default()
+    }
+
     /// The rows on for `unit`, bit `n` for row `n`.
     fn activation_mask(&self, unit: u32) -> u128 {
-        self.refresh_activations();
-        self.activations.borrow().rows.get(&unit).copied().unwrap_or(0)
+        self.unit_rows(unit).on
+    }
+
+    /// Whether `row` of `unit` is the player's path's (`+0x0c`): by itself, or by a path's quest.
+    pub(crate) fn row_uses_path(&self, unit: u32, row: &ActivationRow) -> bool {
+        row.flag(0x0c) || self.unit_rows(unit).path >> row.id & 1 != 0
     }
 
     /// The rows on for `unit`, lowest first.
@@ -626,17 +656,29 @@ impl Units {
     }
 
     /// `FUN_140478fd0`: the model over `unit`'s head (at attachment 1, `NAME`), as a data path: when the row that stands for
-    /// it has flag `+0x0b`, its creature's affiliation's own icon, else the row's. **PROVISIONAL**: the path icons of a quest
-    /// or row with flag `+0x0c` on (`0x140b03968`, `0x140b03988`) are not chosen, as nothing sets it here.
+    /// it has flag `+0x0b`, its creature's affiliation's own icon, else the player's path's for a row that is the path's
+    /// (`0x140b03988` for one of [`PATH_GIVING_ROWS`], `0x140b03968` for the others), else the row's.
     pub fn overhead_icon(&self, unit: u32) -> Option<String> {
-        self.paths().filter(|p| p.active <= PATH_EXPLORER)?;
+        let path = self.paths().map(|p| p.active).filter(|&p| p <= PATH_EXPLORER)?;
         let row = self.primary_activation(unit);
         if row.id == NONE || !row.flag(0x0b) {
             return None;
         }
         let affiliation = self.creature_activation(unit).affiliation;
         let own = self.activation_tables.affiliation_icons.get(&affiliation).cloned();
-        own.or_else(|| (!row.icon.is_empty()).then(|| format!("{OVERHEAD_FOLDER}{}", row.icon)))
+        let rows = self.unit_rows(unit);
+        let of_path = |giving: bool| {
+            let way = if giving { "AC" } else { "A" };
+            format!("UI_CRB_Overhead_{way}_{}.M3", PATH_ICONS[path as usize])
+        };
+        let icon = if self.row_uses_path(unit, row) {
+            of_path(PATH_GIVING_ROWS.contains(&row.id))
+        } else if rows.path_icon >> row.id & 1 != 0 {
+            of_path(true)
+        } else {
+            row.icon.to_owned()
+        };
+        own.or_else(|| (!icon.is_empty()).then(|| format!("{OVERHEAD_FOLDER}{icon}")))
     }
 
     /// `FUN_1404792b0`: the callout `unit` has and how far off it shows, `None` for none or one that is hidden
@@ -659,7 +701,7 @@ impl Units {
         if !self.held_back(unit) {
             if c.flags & FLAG_REPAIR == 0 {
                 callout = row.flag(0x07).then_some(Callout::Interact);
-                if row.flag(0x0c) || c.flags & FLAG_PATH_CALLOUT != 0 {
+                if self.row_uses_path(unit, row) || c.flags & FLAG_PATH_CALLOUT != 0 {
                     callout = Some(match path {
                         PATH_SOLDIER => Callout::Soldier,
                         PATH_SETTLER if c.flags & FLAG_SETTLER_MINFRASTRUCTURE != 0 => Callout::SettlerMinfrastructure,
@@ -810,10 +852,12 @@ impl Units {
 
     /// `FUN_14046c300`: the rows on for `unit`: `FUN_140479560`'s, less those that do not go with its state
     /// ([`Self::settle_rows`]).
-    fn build_rows(&self, unit: u32, wants: &OpenObjectives) -> u128 {
-        let Some(player) = self.player().filter(|&p| p != unit) else { return 0 };
-        let mask = self.offered_rows(unit, player, wants).iter().fold(0u128, |m, r| m | 1 << r);
-        self.settle_rows(unit, player, mask)
+    fn build_rows(&self, unit: u32, wants: &OpenObjectives) -> UnitRows {
+        let Some(player) = self.player().filter(|&p| p != unit) else { return UnitRows::default() };
+        let mask = |rows: &BTreeSet<u32>| rows.iter().fold(0u128, |m, r| m | 1 << r);
+        let mut path = PathRows::default();
+        let on = mask(&self.offered_rows(unit, player, wants, &mut path));
+        UnitRows { on: self.settle_rows(unit, player, on), path: mask(&path.rows), path_icon: mask(&path.icons) }
     }
 
     /// `FUN_14047a060`: goes through the rows that are on, lowest first, and turns off those without flag `+0x05` on a
@@ -833,8 +877,8 @@ impl Units {
     }
 
     /// `FUN_140479560`: the rows `unit` offers the player (module docs), with what the player's quests want
-    /// ([`Units::quest_wants`]).
-    fn offered_rows(&self, unit: u32, player: u32, wants: &OpenObjectives) -> BTreeSet<u32> {
+    /// ([`Units::quest_wants`]). `path_rows` takes those of a path's quests.
+    fn offered_rows(&self, unit: u32, player: u32, wants: &OpenObjectives, path_rows: &mut PathRows) -> BTreeSet<u32> {
         let mut rows = BTreeSet::new();
         let (kind, creature, dead, ui_flags, vendor, checklist, seated) = {
             let Some(u) = self.get(unit) else { return rows };
@@ -882,7 +926,7 @@ impl Units {
         if self.gate_holds(unit, anim_state, rows.iter().fold(0u128, |m, r| m | 1 << r)) {
             return rows;
         }
-        self.quest_rows(unit, &mut rows);
+        self.quest_rows(unit, &mut rows, path_rows);
         let event = self.event_marks(unit);
         if self.quest_talks_to(wants, unit) || event.talk {
             rows.insert(rows::TALK_TO);
@@ -1034,34 +1078,45 @@ impl Units {
     }
 
     /// The quest rows of `unit`'s creature (`FUN_1405a8d40`): a quest to turn in or on its way here, then for each it
-    /// gives the offer, the quest in progress, or one the player is a few levels short of.
-    fn quest_rows(&self, unit: u32, rows: &mut BTreeSet<u32>) {
+    /// gives the offer, the quest in progress, or one the player is a few levels short of. A quest with a
+    /// `subMissionPathType` below 4 makes its row the path's.
+    fn quest_rows(&self, unit: u32, rows: &mut BTreeSet<u32>, path: &mut PathRows) {
         let creature = self.get(unit).map_or(0, |u| u.creature_id);
         let level = self.player().and_then(|p| self.get(p).map(|u| u.level)).unwrap_or(0);
         let row = |q: u32| self.quest_data.quests.get(&q);
         let (gives, receives) = self.creature_quests(creature);
+        let mut turn_on = |q: u32, r: u32| {
+            rows.insert(r);
+            if row(q).is_some_and(|q| q.gates.path < 4) {
+                let icon_only = matches!(r, rows::QUEST_GIVING | rows::QUEST_GIVING_TRADESKILL);
+                if icon_only { path.icons.insert(r) } else { path.rows.insert(r) };
+            }
+        };
         for &q in &receives {
             if self.can_turn_in(q, false) {
-                rows.insert(rows::QUEST_REWARD);
+                turn_on(q, rows::QUEST_REWARD);
             } else if self.quest_state(q) == 1 {
                 let tradeskill = row(q).is_some_and(|r| r.kind == QUEST_TYPE_TRADESKILL);
-                rows.insert(if tradeskill { rows::QUEST_RECEIVING_TRADESKILL } else { rows::QUEST_RECEIVING });
+                turn_on(q, if tradeskill { rows::QUEST_RECEIVING_TRADESKILL } else { rows::QUEST_RECEIVING });
             }
         }
         for &q in &gives {
             let refused = self.quest_accept_check(q, NPC_CHECK_MASK) != 0;
-            if self.quest_flags(q) & QUEST_INSTANT != 0 {
+            let flags = self.quest_flags(q);
+            if flags & QUEST_INSTANT != 0 {
                 if !refused {
-                    rows.insert(rows::QUEST_INSTANT);
+                    turn_on(q, rows::QUEST_INSTANT);
                 }
+            } else if flags & QUEST_UNANNOUNCED != 0 && !refused && self.quest_inactive_state(q).is_none() {
+                continue;
             } else if matches!(self.quest_state(q), 1 | 2) {
-                rows.insert(self.quest_kind_row(q, true));
+                turn_on(q, self.quest_kind_row(q, true));
             } else if !refused {
-                rows.insert(self.quest_kind_row(q, false));
+                turn_on(q, self.quest_kind_row(q, false));
             } else if row(q).is_some_and(|r| level + SOON_LEVELS >= r.min_level)
                 && self.quest_accept_check(q, SOON_CHECK_MASK) == 0
             {
-                rows.insert(match row(q).map_or(0, |r| r.kind) {
+                turn_on(q, match row(q).map_or(0, |r| r.kind) {
                     QUEST_TYPE_TRADESKILL => rows::QUEST_NEW_TRADESKILL_SOON,
                     _ if self.story_episode(q).is_some() => rows::QUEST_NEW_EPISODE_SOON,
                     _ => rows::QUEST_NEW_SOON,

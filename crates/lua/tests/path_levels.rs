@@ -8,7 +8,7 @@ use std::rc::Rc;
 use openstar_lua::openstar_rules::{FormulaRow, Formulas};
 use openstar_lua::openstar_wire::{
     AccountEntitlementUpdate, AnyMessage, PathEpisodeSnapshot, PathInitialization, PathMissionRecord,
-    RegisterUnitKind20, RegisterUnitKindBody, RegisterWorldUnit, ScanBotState, UnitPath,
+    PathSetCurrentEpisode, RegisterUnitKind20, RegisterUnitKindBody, RegisterWorldUnit, ScanBotState, UnitPath,
 };
 use openstar_lua::path::{PathRewardRow, ScanBotProfileRow};
 use openstar_lua::path_episode::{PathData, PathEpisodeRow, PathMissionRow};
@@ -49,10 +49,10 @@ fn runtime() -> (LuaRuntime, Rc<Units>) {
         (0x93d, FormulaRow { ints: [600, 0, 0, 0, 0], ..Default::default() }),
     ]);
     let mut d = PathData::default();
-    d.episodes.insert(302, PathEpisodeRow { name: "Lab".into(), world: WORLD, world_zone: 50, path_type: 2 });
-    d.episodes.insert(303, PathEpisodeRow { name: "Elsewhere".into(), world: WORLD + 1, world_zone: 40, path_type: 2 });
-    d.episodes.insert(304, PathEpisodeRow { name: "Outer".into(), world: WORLD, world_zone: 40, path_type: 2 });
-    d.episodes.insert(305, PathEpisodeRow { name: "Soldiering".into(), world: WORLD, world_zone: 40, path_type: 0 });
+    d.episodes.insert(302, PathEpisodeRow { name: "Lab".into(), world: WORLD, world_zone: 50, path_type: 2, ..Default::default() });
+    d.episodes.insert(303, PathEpisodeRow { name: "Elsewhere".into(), world: WORLD + 1, world_zone: 40, path_type: 2, ..Default::default() });
+    d.episodes.insert(304, PathEpisodeRow { name: "Outer".into(), world: WORLD, world_zone: 40, path_type: 2, ..Default::default() });
+    d.episodes.insert(305, PathEpisodeRow { name: "Soldiering".into(), world: WORLD, world_zone: 40, path_type: 0, ..Default::default() });
     let mission = |path_type, mission_type, flags, object_id| PathMissionRow {
         path_type,
         mission_type,
@@ -294,4 +294,16 @@ fn the_zones_episode_is_found_up_the_parent_chain() {
     // A zone without a row ends the walk.
     units.set_player_zone(61);
     assert_eq!(eval(&rt, get), ["String(\"none\")"]);
+}
+
+#[test]
+fn an_episode_lists_its_rewards_and_the_paths_their_levels() {
+    let (rt, units) = runtime();
+    player(&units);
+    scientist(&units, 130);
+    units.apply(&AnyMessage::PathSetCurrentEpisode(PathSetCurrentEpisode { zone_id: 0, episode_id: 302 }));
+    let code = "local r = PlayerPathLib.GetCurrentEpisode():GetRewards() return #r, r[1].eType, r[1].sbpReward ~= nil";
+    assert_eq!(eval(&rt, code), ["Integer(1)", "Integer(4)", "Boolean(true)"]);
+    let code = "local p = PlayerPathLib.GetPathStatuses().tPaths return p[2].nLevel, p[2].nXp, p[0].nLevel, p[0].nXp";
+    assert_eq!(eval(&rt, code), ["Integer(3)", "Integer(130)", "Integer(1)", "Integer(5)"]);
 }

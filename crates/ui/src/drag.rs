@@ -17,6 +17,10 @@
 //!   drops; on a stuck drag it is processed as usual;
 //! - right down on a stuck drag cancels it (`ClickedOnNothing`, 2).
 //!
+//! An AbilityItemWindow starts its own drag (`FUN_1406da4c0`, `FUN_1406da7b0`, `FUN_1406da570`): a left press held on it
+//! and moved [`ABILITY_DRAG_DISTANCE`] away, or held longer than [`ABILITY_DRAG_DELAY`] when it moves, drags its ability;
+//! let go before that, one without `ListItem` has it stick to the mouse. It gets no `MouseButtonDown` or `MouseButtonUp`.
+//!
 //! **PROVISIONAL**:
 //! - The client cancels only when the UI's own processing of the click took
 //!   it, and otherwise makes the drag stick; here it always cancels.
@@ -67,6 +71,29 @@ impl DragResult {
             DragResult::Accept => "DragDropValid",
         }
     }
+}
+
+/// How far (its square, `FUN_1406da7b0`) or how long the mouse is held on an AbilityItemWindow before its ability is dragged.
+const ABILITY_DRAG_DISTANCE: f32 = 49.0;
+const ABILITY_DRAG_DELAY: f64 = 0.125;
+
+/// A left press on an AbilityItemWindow (`+0x401`).
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct AbilityPress {
+    window: WindowId,
+    at: (f32, f32),
+    time: f64,
+}
+
+/// What the mouse did to an AbilityItemWindow's ability, for the script host to deliver.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AbilityAction {
+    /// A press on a `ListItem` one: its `AbilitySelected` event.
+    Selected(WindowId),
+    /// `FUN_1400e9500`.
+    Drag(WindowId),
+    /// `FUN_1400e9780`.
+    Stick(WindowId),
 }
 
 /// The drag in progress.
@@ -162,8 +189,45 @@ impl WindowTree {
         }
     }
 
-    /// The windows a drag asks, deepest first: the hovered window and its ancestors. Empty when the target was
-    /// already asked at this mouse position and hover (it is then marked asked).
+    /// A left press on AbilityItemWindow `id`.
+    pub(crate) fn ability_press(&mut self, id: WindowId) {
+        let Some(w) = self.get(id) else { return };
+        if w.attrs.get("ListItem").is_some_and(|v| v.trim() == "1") && w.ability_id != 0 {
+            self.ability_actions.push(AbilityAction::Selected(id));
+        }
+        self.ability_pressed = Some(AbilityPress { window: id, at: self.mouse, time: self.time });
+    }
+
+    /// `FUN_1406da7b0`: the mouse moves with the left button held on an ability.
+    pub(crate) fn ability_drag(&mut self) {
+        let Some(p) = self.ability_pressed else { return };
+        let (dx, dy) = (self.mouse.0 - p.at.0, self.mouse.1 - p.at.1);
+        let far = dx * dx + dy * dy >= ABILITY_DRAG_DISTANCE || self.time - p.time > ABILITY_DRAG_DELAY;
+        if far && self.drag.is_none() && self.get(p.window).is_some_and(|w| w.ability_id != 0) {
+            self.ability_pressed = None;
+            self.ability_actions.push(AbilityAction::Drag(p.window));
+        }
+    }
+
+    /// `FUN_1406da570`: the left button goes up.
+    pub(crate) fn ability_release(&mut self) {
+        // A drag not begun yet has nothing left to drop.
+        self.ability_actions.retain(|a| !matches!(a, AbilityAction::Drag(_)));
+        let Some(p) = self.ability_pressed.take().filter(|p| self.mouse_over(p.window)) else { return };
+        let sticks = |w: &crate::tree::Window| w.ability_id != 0 && w.attrs.get("ListItem").is_none_or(|v| v.trim() != "1");
+        if self.get(p.window).is_some_and(sticks) {
+            self.ability_actions.push(AbilityAction::Stick(p.window));
+        }
+    }
+
+    /// The ability actions queued since the last call.
+    pub fn take_ability_actions(&mut self) -> Vec<AbilityAction> {
+        std::mem::take(&mut self.ability_actions)
+    }
+
+    /// The windows a drag asks: every one under the mouse, topmost first and children before their parent
+    /// (`FUN_1400d0f30`), also those that let the mouse through. Empty when the target was already asked at this mouse
+    /// position and hover (it is then marked asked).
     pub fn drag_query_chain(&mut self) -> Vec<WindowId> {
         let key = (self.mouse, self.hover);
         let Some(d) = self.drag.as_mut() else { return Vec::new() };
@@ -171,12 +235,8 @@ impl WindowTree {
             return Vec::new();
         }
         d.queried = Some(key);
-        let mut out = Vec::new();
-        let mut cur = self.hover.filter(|h| self.contains(*h));
-        while let Some(id) = cur {
-            out.push(id);
-            cur = self.get(id).and_then(|w| w.parent());
-        }
+        let mut out = self.hovered_windows();
+        out.retain(|&id| self.get(id).is_some_and(|w| self.solid_at(id, w, key.0 .0, key.0 .1)));
         if out.is_empty() {
             // Nothing hovered: no target.
             if let Some(d) = self.drag.as_mut() {

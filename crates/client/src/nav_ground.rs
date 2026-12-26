@@ -123,7 +123,7 @@ impl Ground {
         for (key, read) in missing.iter().zip(read) {
             match read {
                 Read::Sector(solid) => self.props.add_sector(key, solid),
-                Read::Model(model) => self.props.add_model(key, model.as_deref()),
+                Read::Model(model) => self.props.add_model(key, model.as_deref(), None),
             }
         }
     }

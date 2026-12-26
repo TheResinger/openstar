@@ -38,19 +38,24 @@ use openstar_lua::openstar_ui::draw::{DrawList, Quad, TexRef};
 use openstar_lua::openstar_ui::geom::Rect;
 use openstar_net::{NetEvent, NetHandle, Status};
 use openstar_protocol::commands::{last_position, movement_batch, Movement};
-use openstar_protocol::wire::{AnyMessage, ClientUnitCommands, LootList};
+use openstar_protocol::wire::{
+    AnyMessage, ClientUnitCommands, LootList, RegisterUnitEntries88, RegisterUnitEntries88Body, RegisterUnitEntries88Tag0,
+    UnitVisualEffect, VisualEffectInstance,
+};
 use openstar_vfs::area::{self, Area};
 
-use crate::collision::{Body, CollisionWorld, Mover, ViewTriangles, WorldTriangles};
+use crate::collision::{floor_under, Body, CollisionWorld, LandTriangles, Mover, ViewTriangles, WorldTriangles};
 use crate::cast_anim::{self, CastAnimations};
 use crate::world_camera::{CameraSettings, Steer, Surroundings, WorldCamera};
 use crate::telegraph::{GroundTelegraphs, TelegraphSettings};
 use crate::outline::{Marked, Outline};
-use crate::unit_sound::{UnitAudio, UnitHere, UnitSounds};
-use crate::entities::{self, Entities, BODY_TURN_RATE};
+use crate::unit_sound::{NO_STEPS, UnitAudio, UnitHere, UnitSounds};
+use crate::entities::{self, EmoteCue, Entities, BODY_TURN_RATE};
 use crate::highlight::Highlights;
+use crate::particles::StateValue;
 use crate::stealth::Stealths;
 use crate::loot::GroundLoot;
+use crate::server_reports::ZoneReport;
 use crate::unit_track::ease_angle;
 use openstar_vfs::tbl::Tbl;
 use openstar_vfs::FileSystem;
@@ -551,6 +556,11 @@ pub struct WorldSession {
     /// `OPENSTAR_WORLD_TIME`: the time of day the sky is shown at, in seconds from midnight, whatever the clock.
     fixed_time: Option<u32>,
     move_speed_sent: MoveSpeedSent,
+    /// The zone told to the server, and what 0x0636 has it told next.
+    zone_report: ZoneReport,
+    zone_due: Option<openstar_protocol::wire::ZoneChanged>,
+    /// When the zone was last looked at, once a movement interval.
+    zone_checked: Instant,
     /// Whether the server was last told the player sprints (world `+0x6820`).
     sprinting: bool,
     /// The other units the server registers, drawn with their creature models.
@@ -563,6 +573,10 @@ pub struct WorldSession {
     /// The effect models those spells hold at the units' attachment points or put in the world.
     spell_fx: crate::spell_fx::SpellEffects,
     marks: crate::unit_marks::UnitMarks,
+    /// The effects the server keeps on units.
+    unit_effects: crate::unit_effects::UnitEffects,
+    /// The effects of the emotes units stand in ([`CastAnimations::start_effect_on`]).
+    emote_effects: HashMap<u32, u32>,
     /// The units whose carried visuals were started ([`CastAnimations::start_attached`]).
     carriers: std::collections::HashSet<u32>,
     /// The missiles those spells launch.
@@ -582,8 +596,8 @@ pub struct WorldSession {
     /// The units' sounds, and this frame's for the sound system.
     sounds: UnitSounds,
     audio: Option<UnitAudio>,
-    /// `WorldLayer.materialType` by id, what the units step on.
-    materials: HashMap<u32, u32>,
+    /// What the ground's layers are made of, for the units' steps.
+    materials: HashMap<u32, world::LayerMaterial>,
     /// Whether the player's figure was last drawn dead; `None` before the first time.
     was_dead: Option<bool>,
     offline: bool,
@@ -744,12 +758,24 @@ impl crate::spell_fx::FxUnits for FxStage<'_> {
     }
 }
 
-impl crate::unit_marks::MarkStage for FxStage<'_> {
+/// The units as their marks see them, with the effects on them.
+struct MarkedUnits<'a>(&'a FxStage<'a>, &'a crate::spell_fx::SpellEffects);
+
+impl crate::unit_marks::MarkStage for MarkedUnits<'_> {
     fn point(&self, unit: u32, id: u16) -> Option<glam::Mat4> {
-        self.scene.unit_attachment(unit, self.stage.player, id, (0, 0))
+        self.0.scene.unit_attachment(unit, self.0.stage.player, id, (0, 0))
     }
     fn place(&self, unit: u32) -> Option<Vec3> {
-        self.scene.unit_place(unit)
+        self.0.scene.unit_place(unit)
+    }
+    fn extent(&self, unit: u32) -> (f32, f32) {
+        let size = crate::spell_fx::FxUnits::size(self.0, unit);
+        // The player's figure is drawn from its race, at its own size.
+        let other = (Some(unit) != self.0.stage.player).then(|| self.0.stage.entities.radius(unit)).flatten();
+        (other.unwrap_or(crate::telegraph::HIT_RADIUS), size)
+    }
+    fn overlay(&self, unit: u32) -> StateValue {
+        self.1.overlay(unit)
     }
 }
 
@@ -922,6 +948,9 @@ impl WorldSession {
             fixed_time: std::env::var("OPENSTAR_WORLD_TIME").ok().and_then(|v| v.parse().ok()),
             stance: Stance::default(),
             move_speed_sent: MoveSpeedSent::NotYet,
+            zone_report: ZoneReport::default(),
+            zone_due: None,
+            zone_checked: now,
             sprinting: false,
             casts: CastAnimations::new(fs_for_tables.clone(), offline),
             highlights: Highlights::new(),
@@ -931,6 +960,8 @@ impl WorldSession {
             materials: world::layer_materials(&fs_for_tables),
             spell_fx: crate::spell_fx::SpellEffects::new(fs_for_tables.clone()),
             marks: crate::unit_marks::UnitMarks::new(fs_for_tables.clone()),
+            unit_effects: Default::default(),
+            emote_effects: HashMap::new(),
             carriers: Default::default(),
             missiles: crate::spell_missile::SpellMissiles::new(fs_for_tables.clone()),
             cutscene: cutscene::Cutscene::new(fs_for_tables.clone()),
@@ -1013,7 +1044,8 @@ impl WorldSession {
             // Nothing to keep out of yet: start over once the world is there.
             self.camera.cut();
         }
-        let ground = |x: f32, z: f32| self.height_at(x, z);
+        let solid = WorldTriangles { areas: &self.areas, props: &self.collision };
+        let ground = |at: Vec3, depth: f32| floor_under(&solid, at, depth);
         let at = Surroundings {
             feet: self.position,
             height: PLAYER_HEIGHT,
@@ -1164,6 +1196,7 @@ impl WorldSession {
             units: Some(units),
         };
         self.casts.on_message(m, units, &stage);
+        self.unit_effects.on_message(m);
         self.telegraphs.on_message(m, units);
         self.highlights.on_events(&units.drain_events(), units);
         let now = self.cinematic_now();
@@ -1183,6 +1216,7 @@ impl WorldSession {
             NetEvent::Status(Status::InWorld) => self.server_ready = true,
             NetEvent::PlayerUnit(u) => self.unit = Some(*u),
             NetEvent::ChangeWorld(_) => {
+                self.zone_report = ZoneReport::default();
                 self.casts.clear();
                 self.highlights.clear();
                 self.stealths.clear();
@@ -1191,6 +1225,8 @@ impl WorldSession {
                 self.spell_fx.clear();
                 self.marks.clear();
                 self.carriers.clear();
+                self.unit_effects.clear();
+                self.emote_effects.clear();
                 self.missiles.clear();
                 self.cutscene.clear();
                 self.weather.clear();
@@ -1209,6 +1245,8 @@ impl WorldSession {
                 self.control = (m.unit_id != 0).then_some(m.unit_id);
                 if self.control != self.unit {
                     self.dash.stop();
+                } else if self.control.is_some() {
+                    self.zone_due = self.zone_report.given();
                 }
                 match self.control {
                     Some(c) if self.control != self.unit => log::info!("world: movement control of unit {c:#x}"),
@@ -1218,6 +1256,7 @@ impl WorldSession {
             // `FUN_1403ea660`'s other half (0x0639): the client sends no more moves until it is given control again.
             NetEvent::Message(m) if matches!(**m, AnyMessage::ControlRevoked(_)) => {
                 self.control = None;
+                self.zone_report.revoked();
                 self.dash.stop();
                 log::info!("world: movement control revoked");
             }
@@ -1393,6 +1432,7 @@ impl WorldSession {
             self.tick_cinematic(self.world_ready || !self.loading, scene, net, units);
         }
         self.send_movement(net);
+        self.send_zone(net, units);
         let _scene_span = crate::frame_profile::span("tick: scene");
         let aspect = gfx.aspect();
         if let Some(scene) = gfx.scene_mut() {
@@ -1418,10 +1458,13 @@ impl WorldSession {
             scene.set_world_passes_off(director.passes_off());
             scene.hide_world_player(looked_through || director.hides(player.unwrap_or(0), true));
             self.highlights.tick(dt, units, self.entities.positions().map(|(unit, ..)| unit));
-            scene.set_world_player_added(self.highlights.player(player));
+            // What the effects on the units did to their colours on the last frame.
+            let over = player.map_or(StateValue::DEFAULT, |p| self.spell_fx.overlay(p));
+            let added = self.highlights.player(player) + over.add.truncate();
+            scene.set_world_player_colours(added, over.colour.truncate());
             let others = self.entities.positions().map(|(unit, at, _)| (unit, at)).filter(|&(unit, _)| Some(unit) != player);
             self.stealths.tick(dt, units, player, others.chain(player.map(|p| (p, self.position))));
-            scene.set_world_player_opacity(player.map_or(1.0, |p| self.stealths.opacity(p)));
+            scene.set_world_player_opacity(player.map_or(1.0, |p| self.stealths.opacity(p)) * over.opacity);
             if self.sheath_sequences.is_empty() && self.casts.has_tables() {
                 self.sheath_sequences = sheath_sequences(|id, class| self.casts.by_weapon(id, class), &self.fallbacks);
             }
@@ -1475,6 +1518,7 @@ impl WorldSession {
                         casts: &self.casts,
                         fallbacks: &self.fallbacks,
                     };
+                    let over = self.spell_fx.overlay(p.hangs.map_or(p.unit, |h| h.0));
                     UnitDraw {
                         unit: p.unit,
                         key: p.key,
@@ -1488,8 +1532,9 @@ impl WorldSession {
                         held: p.held,
                         weapon: weapon_use(units, p.unit, class, &self.sheath_sequences, offline),
                         turn: p.turn,
-                        added: self.highlights.other(p.hangs.map_or(p.unit, |h| h.0)),
-                        opacity: self.stealths.opacity(p.unit),
+                        added: self.highlights.other(p.hangs.map_or(p.unit, |h| h.0)) + over.add.truncate(),
+                        tint: over.colour.truncate(),
+                        opacity: self.stealths.opacity(p.unit) * over.opacity,
                         outline: p.outline,
                         shown: p.actor.is_none_or(|a| a.shown)
                             && !self.cutscene.director.hides(p.unit, self.entities.is_player(p.unit)),
@@ -1577,6 +1622,7 @@ impl WorldSession {
                 scene.replay_character_lead_in(&start, &chain);
             }
             self.ride = ride;
+            let emotes = self.entities.take_emotes();
             let stage = WorldStage {
                 entities: &self.entities,
                 player,
@@ -1600,6 +1646,27 @@ impl WorldSession {
                         self.carriers.insert(unit);
                     }
                 }
+                for cue in emotes {
+                    match cue {
+                        EmoteCue::Stand { unit, effect } => {
+                            if let Some(key) = self.emote_effects.remove(&unit) {
+                                self.casts.end_effect(key);
+                            }
+                            if effect != 0 {
+                                self.emote_effects.insert(unit, self.casts.start_effect_on(unit, effect, &stage));
+                            }
+                        }
+                        EmoteCue::Once { unit, sequence, effect, seed } => {
+                            if sequence != 0 {
+                                self.casts.play_once(unit, sequence, seed, &stage);
+                            }
+                            if effect != 0 {
+                                self.casts.start_effect_on(unit, effect, &stage);
+                            }
+                        }
+                    }
+                }
+                self.unit_effects.tick(dt, &mut self.casts, &stage, units, |unit| scene.unit_there(unit));
                 for e in units.drain_csi_effects() {
                     match e {
                         CsiEffect::Start { slot, unit, visual_effect } => {
@@ -1662,8 +1729,12 @@ impl WorldSession {
                         continue;
                     }
                 };
-                let at = if Some(unit) == player { Some(self.position) } else { self.entities.place(unit).map(|p| p.0) };
-                let ground = at.and_then(|at| self.material_at(at));
+                let (at, size) = if Some(unit) == player {
+                    (Some(self.position), 1.0)
+                } else {
+                    (self.entities.place(unit).map(|p| p.0), self.entities.size(unit).unwrap_or(1.0))
+                };
+                let ground = at.and_then(|at| self.material_at(at, PLAYER_HEIGHT * 0.5 * size));
                 self.sounds.model_event(unit, event, ground);
             }
             let draws = self.telegraphs.tick(units.filter(|_| !self.offline), &stage, self.casts.take_demo_step());
@@ -1681,7 +1752,7 @@ impl WorldSession {
                     let others: Vec<(u32, Vec3)> = self.entities.positions().map(|(unit, at, _)| (unit, at)).collect();
                     let quiet = self.cutscene.director.quiets_units();
                     let (player, seen) = ((self.position, self.yaw), (self.camera(), aspect));
-                    let (sparks, marks) = self.marks.tick(dt, units, &others, &fx_stage, player, seen, quiet);
+                    let (sparks, marks) = self.marks.tick(dt, units, &others, &MarkedUnits(&fx_stage, &self.spell_fx), player, seen, quiet);
                     particles.extend(sparks);
                     meshes.extend(marks);
                 }
@@ -1792,16 +1863,21 @@ impl WorldSession {
         self.audio = Some(UnitAudio { listener, places, missiles, commands });
     }
 
-    /// The `materialType` of the ground at `at`, the heaviest of its layers but those of none; `None` off the
-    /// terrain, more than half a metre above or below it.
-    fn material_at(&self, at: Vec3) -> Option<u32> {
-        let tile = area::tile_at(at.x, at.z)?;
-        if (self.height_at(at.x, at.z)? - at.y).abs() > 0.5 {
-            return None;
+    /// The `MaterialType` a unit at `at` steps on, 0 for a surface of none, `None` for no surface (`0x140472820` to
+    /// `0x140472a36`): a ray from half the unit's height above its feet to as far below them, over the terrain and the
+    /// props' drawn triangles (flags `0x8009`), of whose hits the first counts that is not of [`NO_STEPS`].
+    ///
+    /// **PROVISIONAL**: `half` is ours (the client's is the unit's `+0x570` at its size, `+0x12c4`), and the other units
+    /// are not asked.
+    fn material_at(&self, at: Vec3, half: f32) -> Option<u32> {
+        let from = at + Vec3::Y * half;
+        let mut hits = self.collision.surfaces_under(from, half * 2.0);
+        if let Some(land) = floor_under(&LandTriangles(&self.areas), from, half * 2.0) {
+            let tile = area::tile_at(at.x, at.z)?;
+            let layers = world::ground_at(self.areas.get(&tile)?, tile, at.x, at.z);
+            hits.push((from.y - land, layers.map_or(0, |l| world::ground_material(l, &self.materials))));
         }
-        let layers = world::ground_at(self.areas.get(&tile)?, tile, at.x, at.z)?;
-        let material = |layer: u32| self.materials.get(&layer).copied().unwrap_or(0);
-        layers.into_iter().filter(|&(layer, _)| material(layer) != 0).max_by_key(|&(_, weight)| weight).map(|(l, _)| material(l))
+        hits.into_iter().filter(|&(_, m)| m != NO_STEPS).min_by(|a, b| a.0.total_cmp(&b.0)).map(|(_, m)| m)
     }
 
     fn stream(&mut self, gfx: &mut GfxContext, units: Option<&Units>) {
@@ -1857,7 +1933,7 @@ impl WorldSession {
                         self.collision.add_sector(&m.path, m.solid.clone());
                     } else if !m.path.starts_with(entities::MODEL_KEY_PREFIX) {
                         let _s = crate::frame_profile::span("stream: collision model");
-                        self.collision.add_model(&m.path, m.model.as_ref());
+                        self.collision.add_model(&m.path, m.model.as_ref(), m.drawn.clone());
                     }
                     self.models.push_back(*m);
                 }
@@ -1987,7 +2063,14 @@ impl WorldSession {
         };
         if let Some(units) = units {
             m.field_d4 = units.creature_faction(creature) as u16;
+            // Alive.
+            let health = RegisterUnitEntries88Body::Tag0(RegisterUnitEntries88Tag0 { value_0: 100 });
+            m.entries_88.push(RegisterUnitEntries88 { stat: 0, body: health });
             units.apply(&AnyMessage::RegisterWorldUnit(m));
+        }
+        if let Some(visual_effect_id) = std::env::var("OPENSTAR_WORLD_EFFECT").ok().and_then(|v| v.parse().ok()) {
+            let effect = VisualEffectInstance { instance_id: 1, unit_id: OFFLINE_CREATURE, visual_effect_id, ..Default::default() };
+            self.unit_effects.on_message(&AnyMessage::UnitVisualEffect(UnitVisualEffect { effect }));
         }
     }
 
@@ -2293,6 +2376,21 @@ impl WorldSession {
         self.sent = Some(Movement { blend: true, ..movement });
         self.snap_next = false;
         self.last_send = Instant::now();
+    }
+
+    /// 0x063A: the zone the player is in, as the movement timer finds it changed.
+    fn send_zone(&mut self, net: Option<&NetHandle>, units: Option<&openstar_lua::Units>) {
+        let (Some(net), Some(units)) = (net, units) else { return };
+        if let Some(m) = self.zone_due.take() {
+            net.send(&m);
+        }
+        if self.offline || self.loading || !self.has_control() || self.zone_checked.elapsed() < self.interval {
+            return;
+        }
+        self.zone_checked = Instant::now();
+        if let Some(m) = self.zone_report.step(units.zone_state().current) {
+            net.send(&m);
+        }
     }
 
     /// The loading screen as a UI draw list: the world's picture covering the
@@ -2602,7 +2700,7 @@ mod tests {
         collision.add_tile(tile, &hall);
         areas.insert(tile, Arc::new(hall));
         assert!(!tile_is_in(&areas, &mut collision, at));
-        collision.add_model("hall.m3", None);
+        collision.add_model("hall.m3", None, None);
         assert!(tile_is_in(&areas, &mut collision, at));
         assert!(terrain_height(&areas, at.x, at.z).is_none());
         // A tile the map has no file for, and a place outside the world.

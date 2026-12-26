@@ -18,6 +18,10 @@
 //! whether the unit is in sight (its model's vtable `+0x108`) is not made, and the middle is the unit's place a metre up.
 //!
 //! **The hint arrow** ([`openstar_lua::hint_arrow`]).
+//!
+//! **The ring** under the player's target (`world + 0x6630`, `FUN_14055bac0`, `spec/rules/unit-highlight.md` §5): one of nine
+//! models by the target's disposition and size ([`Ring`]), playing its stand at the target's `ModelAttachment` 9. A model
+//! without that point has none. What the target's effects do to its colours they do to the ring too.
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -30,7 +34,7 @@ use openstar_lua::Units;
 use openstar_vfs::FileSystem;
 
 use crate::backdrop::CameraPose;
-use crate::particles::{FxModel, FxSims};
+use crate::particles::{FxModel, FxSims, StateValue};
 use crate::scene::{EffectMeshDraw, FxDraw, View};
 use crate::spell_fx::{facing, FxLoader, Life, Slot, SEQ_STAND};
 
@@ -48,8 +52,53 @@ const SMALLEST: f32 = 0.5;
 /// How far before the camera a callout is put.
 const CALLOUT_DEPTH: f32 = 1.0;
 
+/// `ModelAttachment` 9, where the ring lies.
+const POINT_RING: u16 = 9;
+/// The rings' models, small to large, each hostile, neutral and friendly (`0x140af6d40`).
+const RINGS: [[&str; 3]; 3] = [
+    [
+        "Art\\FX\\UI\\Selection\\Selection_Hostile_Sml.m3",
+        "Art\\FX\\UI\\Selection\\Selection_Neutral_Sml.m3",
+        "Art\\FX\\UI\\Selection\\Selection_Friendly_Sml.m3",
+    ],
+    [
+        "Art\\FX\\UI\\Selection\\Selection_Hostile_Med.m3",
+        "Art\\FX\\UI\\Selection\\Selection_Neutral_Med.m3",
+        "Art\\FX\\UI\\Selection\\Selection_Friendly_Med.m3",
+    ],
+    [
+        "Art\\FX\\UI\\Selection\\Selection_Hostile_Lrg.m3",
+        "Art\\FX\\UI\\Selection\\Selection_Neutral_Lrg.m3",
+        "Art\\FX\\UI\\Selection\\Selection_Friendly_Lrg.m3",
+    ],
+];
+/// The radii in the headers (`+0x3C0`) of the hostile ones, which `FUN_1403e5c80` keeps at `0x140c65880` for all.
+const RING_RADII: [f32; 3] = [1.204, 1.983, 4.249];
+
+/// The ring of a target.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Ring {
+    model: &'static str,
+    /// Its size at the target's attachment point.
+    scale: f32,
+}
+
+impl Ring {
+    /// The ring of a unit of `disposition` to the player (0 hostile, 1 neutral, 2 friendly), its hit radius `radius` and its
+    /// size `size` (unit `+0x12c4`): the point has the unit's size, which is taken out again.
+    fn of(disposition: u32, radius: f32, size: f32) -> Ring {
+        let class = if radius <= RING_RADII[0] { 0 } else { 1 + usize::from(radius >= RING_RADII[2]) };
+        let size = if size > 0.0 { size } else { 1.0 };
+        Ring { model: RINGS[class][disposition.min(2) as usize], scale: radius / RING_RADII[class] / size }
+    }
+}
+
 /// The units as the marks see them.
 pub trait MarkStage {
+    /// `unit`'s hit radius and its size.
+    fn extent(&self, unit: u32) -> (f32, f32);
+    /// What the effects on `unit` do to the colours of its model and of what hangs on it.
+    fn overlay(&self, unit: u32) -> StateValue;
     /// Attachment point `id` of `unit`'s model in the world, `None` for a unit not drawn or a model without it.
     fn point(&self, unit: u32, id: u16) -> Option<Mat4>;
     /// Where `unit` stands, `None` for one not drawn.
@@ -67,11 +116,13 @@ struct Run {
     playing: Option<(Arc<FxModel>, FxSims, Life)>,
     world: Mat4,
     skin: Vec<Mat4>,
+    /// What its render states build on.
+    root: StateValue,
 }
 
 impl Run {
     fn new(id: u64, path: Arc<str>) -> Run {
-        Run { id, path, born: false, once: false, playing: None, world: Mat4::IDENTITY, skin: Vec::new() }
+        Run { id, path, born: false, once: false, playing: None, world: Mat4::IDENTITY, skin: Vec::new(), root: StateValue::DEFAULT }
     }
 
     /// Advance by `dt_ms` at `world`. `false`: it is over, or its model does not load.
@@ -122,9 +173,9 @@ impl Run {
                 fx: fx.clone(),
                 world: self.world,
                 skin: self.skin.clone(),
-                states: fx.submesh_states(&layers, NO_TINT, crate::particles::StateValue::DEFAULT),
+                states: fx.submesh_states(&layers, NO_TINT, self.root),
                 skins: fx.skin_values(&layers),
-                lights: fx.lights(&layers, crate::particles::StateValue::DEFAULT, self.world, &self.skin),
+                lights: fx.lights(&layers, self.root, self.world, &self.skin),
             });
         }
     }
@@ -147,6 +198,9 @@ pub struct UnitMarks {
     callouts: HashMap<u32, CalloutRun>,
     /// By the arrow's key.
     arrows: HashMap<u64, Run>,
+    /// The target's ring, with the target and its size when it was put there: neither is looked at again while the model
+    /// stays the same (`0x14055bc4f`).
+    ring: Option<(u32, Ring, Run)>,
     /// The arrows that play their death.
     dying: Vec<Run>,
     plays: u64,
@@ -160,6 +214,7 @@ impl UnitMarks {
             heads: HashMap::new(),
             callouts: HashMap::new(),
             arrows: HashMap::new(),
+            ring: None,
             dying: Vec::new(),
             plays: 0,
             paths: HashMap::new(),
@@ -171,6 +226,7 @@ impl UnitMarks {
         self.heads.clear();
         self.callouts.clear();
         self.arrows.clear();
+        self.ring = None;
         self.dying.clear();
     }
 
@@ -236,13 +292,34 @@ impl UnitMarks {
                 self.callouts.insert(unit, run);
             }
         }
+        self.tick_ring(dt_ms, units, stage, view);
         self.tick_arrows(dt_ms, units, (player, yaw), view);
         let (mut particles, mut meshes) = (Vec::new(), Vec::new());
         let callouts = self.callouts.values().map(|c| &c.run).filter(|r| r.world.x_axis.length_squared() > 0.0);
-        for run in self.heads.values().chain(callouts).chain(self.arrows.values()).chain(&self.dying) {
+        let ring = self.ring.as_ref().map(|r| &r.2);
+        for run in self.heads.values().chain(callouts).chain(self.arrows.values()).chain(&self.dying).chain(ring) {
             run.draw(&mut particles, &mut meshes);
         }
         (particles, meshes)
+    }
+
+    fn tick_ring(&mut self, dt_ms: f32, units: &Units, stage: &impl MarkStage, view: View) {
+        let target = units.player_target();
+        let at = stage.point(target, POINT_RING).filter(|_| target != 0 && units.get(target).is_some());
+        let Some(at) = at else {
+            self.ring = None;
+            return;
+        };
+        // The threat test (`FUN_14045bed0`) is `disposition`'s own; without a player the unit is neutral.
+        let disposition = units.player().map_or(1, |p| units.disposition(p, target));
+        let (radius, size) = stage.extent(target);
+        let ring = Ring::of(disposition, radius, size);
+        let old = self.ring.take().filter(|(unit, r, _)| (*unit, r.model) == (target, ring.model));
+        let (_, ring, mut run) = old.unwrap_or_else(|| (target, ring, self.start(ring.model, 0)));
+        run.root = StateValue::DEFAULT.under(&stage.overlay(target));
+        if run.advance(dt_ms, at * Mat4::from_scale(Vec3::splat(ring.scale)), view, &mut self.loader) {
+            self.ring = Some((target, ring, run));
+        }
     }
 
     fn tick_arrows(&mut self, dt_ms: f32, units: &Units, (player, yaw): (Vec3, f32), view: View) {
@@ -321,6 +398,19 @@ mod tests {
 
     fn camera() -> CameraPose {
         CameraPose { eye: Vec3::new(0.0, 2.0, 10.0), forward: Vec3::NEG_Z, up: Vec3::Y, fov_y: 1.0 }
+    }
+
+    #[test]
+    fn a_ring_is_as_wide_as_its_unit() {
+        // A Mystwing: `hitRadius` 4 at size 1, neutral until it is attacked.
+        let ring = Ring::of(1, 4.0, 1.0);
+        assert_eq!(ring.model, RINGS[1][1]);
+        assert!((ring.scale - 4.0 / 1.983).abs() < 1e-5);
+        assert_eq!(Ring::of(0, 1.204, 1.0), Ring { model: RINGS[0][0], scale: 1.0 });
+        // The large one from its own radius on.
+        let large = Ring::of(2, 8.498, 2.0);
+        assert_eq!(large.model, RINGS[2][2]);
+        assert!((large.scale - 1.0).abs() < 1e-5, "the point is twice as large already");
     }
 
     #[test]

@@ -25,7 +25,7 @@ client_tables: []
 
 # The lights that models carry
 
-A model can hold lights on its bones. The `CC_LIT_*` rigs of character select and creation are nothing else
+A model can hold lights on its bones. The `CC_LIT_*` rigs of character select and creation are little else
 (`screen-model-stage.md` §6), as are the `LIT_*` props of the maps (`Art\Light`); a lamp has one beside its mesh. Read
 from the pseudocode and disassembly of build 16042 (`[code]`), the shader `LightPS.ps_4_0.sho` (`[shader]`) and the
 models (`[data]`).
@@ -183,7 +183,7 @@ at an opacity of 1 (the vertex alpha's). It is not alpha-blended by its texture.
 |---|---|
 | `CC_LIT_CharacterSolo` (select, class, path, customize) | four beams on moving bones: a warm key (255, 213, 132) × 1.33 with a dark blue ambient, a warm ambient, a cyan one from behind (57, 204, 255) × 1.2, a cool ambient. 1118, 1120 and 1122 place them for small, middling and tall races |
 | `CC_LIT_CharacterSelected` (the race chosen in the line-up) | two narrow beams at the head, warm from above and blue from below, both with a grey ambient; 1118 on, 1120 off |
-| `CC_LIT_FactionSelect_*` (each half of the line-up) | 1120 on: a warm beam (63, 43, 29), a point light, and a cyan cone (7, 170, 255) × 2 from behind; 1118 off but for a faint blue point. The Exiles' has a blue ambient that is always on |
+| `CC_LIT_FactionSelect_*` (each half of the line-up) | 1120 on: a warm beam (63, 43, 29), a point light, and a cyan cone (7, 170, 255) × 2 from behind; 1118 off but for a faint blue point. The Exiles' has a blue ambient that is always on. Each has a **mesh** too, two planes that add a round gradient (`Grad_Center_02_BnW`), one large behind the figures and one small before them, whose glow, (0, 0.165, 0.384) for the Exiles and (0.439, 0.055, 0) for the Dominion, has the lights' track: 0 in 1118 and 1 in 1120. They are the blue and the red behind the line-up |
 | `PRP_AlarmLight_RMC_Red_000` (the deletion) | a masked point light, red while 1071 plays |
 
 None of the `CC_LIT_*` lights has a mask.

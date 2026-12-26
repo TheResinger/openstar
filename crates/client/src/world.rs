@@ -484,12 +484,46 @@ fn load_layer_rows(fs: &FileSystem) -> HashMap<u32, LayerRow> {
         .collect()
 }
 
-/// `WorldLayer.materialType` by id: what each ground layer is made of.
-pub fn layer_materials(fs: &FileSystem) -> HashMap<u32, u32> {
+/// What a `WorldLayer.tbl` row says of the ground for what steps on it.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct LayerMaterial {
+    /// `materialType`.
+    pub material: u32,
+    /// The layer's mean height: `AverageColor`'s alpha by `HeightScale`, plus `HeightOffset`.
+    pub height: f32,
+}
+
+/// The [`LayerMaterial`]s by `WorldLayer` id.
+pub fn layer_materials(fs: &FileSystem) -> HashMap<u32, LayerMaterial> {
     let tbl = fs.read("ClientData://DB/WorldLayer.tbl").ok().and_then(|b| Tbl::parse(&b).ok());
-    let columns = tbl.as_ref().and_then(|t| Some((t.field_index("ID")?, t.field_index("materialType")?)));
-    let (Some(tbl), Some((id, material))) = (tbl, columns) else { return HashMap::new() };
-    (0..tbl.record_count()).map(|r| (tbl.get_uint(r, id), tbl.get_uint(r, material))).collect()
+    let columns = tbl.as_ref().and_then(|t| {
+        let column = |name| t.field_index(name);
+        Some([column("ID")?, column("materialType")?, column("AverageColor")?, column("HeightScale")?, column("HeightOffset")?])
+    });
+    let (Some(tbl), Some([id, material, colour, scale, offset])) = (tbl, columns) else { return HashMap::new() };
+    let row = |r| LayerMaterial {
+        material: tbl.get_uint(r, material),
+        height: (tbl.get_uint(r, colour) >> 24) as f32 / 255.0 * tbl.get_single(r, scale) + tbl.get_single(r, offset),
+    };
+    (0..tbl.record_count()).map(|r| (tbl.get_uint(r, id), row(r))).collect()
+}
+
+/// The `MaterialType` the ground is of where `layers` ([`ground_at`]) lie, 0 for none (`FUN_140387270`): each layer weighs
+/// its share times its mean height, squared, and those of one material weigh together.
+pub fn ground_material(layers: [(u32, u8); 4], rows: &HashMap<u32, LayerMaterial>) -> u32 {
+    let (mut surfaces, mut weights, mut known) = ([0; 4], [0.0f32; 4], 0);
+    for (layer, share) in layers.into_iter().filter(|&(layer, share)| layer != 0 && share != 0) {
+        let Some(row) = rows.get(&layer).filter(|r| r.material != 0) else { continue };
+        let weight = (share as f32 / 255.0 * row.height).powi(2);
+        if weight == 0.0 {
+            continue;
+        }
+        let at = surfaces[..known].iter().position(|&s| s == row.material).unwrap_or(known);
+        known = known.max(at + 1);
+        surfaces[at] = row.material;
+        weights[at] += weight;
+    }
+    crate::collision::heaviest(surfaces, weights)
 }
 
 /// The `WorldLayer` ids of the ground at `(x, z)` with how much of it each covers, 0 to 255.
@@ -574,6 +608,8 @@ pub struct LoadedModel {
     pub model: Option<Model>,
     /// What of a sector is solid.
     pub solid: Option<Arc<structure::Solid>>,
+    /// A prop's drawn triangles, for the camera and the steps.
+    pub drawn: Option<Arc<crate::collision::Drawn>>,
     /// The sky a sector's own file names, 0 for none.
     pub sky: u32,
     /// The zone, likewise.
@@ -1067,10 +1103,7 @@ fn worker(fs: Arc<FileSystem>, map: String, shared: Arc<Shared>, tx: Sender<Load
                         m
                     }),
                     ModelSource::Display(path, mesh_keys, textures) => read_creature(&fs, path).map(|mut m| {
-                        for (slot, texture) in textures {
-                            crate::costume::substitute_texture(&mut m, *slot, texture);
-                        }
-                        crate::costume::apply_geoset_gating(&mut m, mesh_keys, &key);
+                        crate::costume::dress_creature(&mut m, mesh_keys, textures, &key);
                         m
                     }),
                     ModelSource::Sector(sector) => {
@@ -1090,8 +1123,10 @@ fn worker(fs: Arc<FileSystem>, map: String, shared: Arc<Shared>, tx: Sender<Load
                     start.elapsed() - read
                 );
                 let sector = matches!(source, ModelSource::Sector(_));
+                let prop = matches!(source, ModelSource::Prop(_) | ModelSource::Bound(..));
+                let drawn = model.as_ref().filter(|_| prop).and_then(crate::collision::Drawn::of).map(Arc::new);
                 let masks = model.as_ref().map_or_else(Vec::new, |m| crate::lights::read_masks(&fs, m));
-                Loaded::Model(Box::new(LoadedModel { path: key, sector, model, solid, sky, zone, textures, masks }))
+                Loaded::Model(Box::new(LoadedModel { path: key, sector, model, solid, drawn, sky, zone, textures, masks }))
             }
         };
         if tx.send(loaded).is_err() {
@@ -1494,6 +1529,19 @@ mod tests {
         area.cells[0] = c;
         assert_eq!(ground_at(&area, (64, 64), 70.0, 33.0).unwrap(), [(5, 255), (6, 0), (7, 0), (8, 0)]);
         assert_eq!(ground_at(&area, (64, 64), 64.0 + 6.5, 32.0 + 8.5).unwrap(), [(5, 0), (6, 255), (7, 0), (8, 0)]);
+    }
+
+    #[test]
+    fn the_ground_is_of_the_material_that_weighs_most() {
+        let row = |material, height| LayerMaterial { material, height };
+        let rows = HashMap::from([(5, row(8, 1.0)), (6, row(14, 1.0)), (7, row(14, 1.0)), (9, row(0, 9.0)), (10, row(3, 3.0))]);
+        assert_eq!(ground_material([(5, 200), (6, 55), (0, 0), (0, 0)], &rows), 8);
+        // Two layers of one material together, and a high layer over a wider one.
+        assert_eq!(ground_material([(5, 100), (6, 78), (7, 77), (0, 0)], &rows), 14);
+        assert_eq!(ground_material([(5, 180), (10, 75), (0, 0), (0, 0)], &rows), 3);
+        // A layer of no material does not count.
+        assert_eq!(ground_material([(9, 200), (5, 55), (0, 0), (0, 0)], &rows), 8);
+        assert_eq!(ground_material([(9, 255), (0, 0), (0, 0), (0, 0)], &rows), 0);
     }
 
     /// Neighbouring cells share their edge texels, so with the maps the right

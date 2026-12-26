@@ -28,6 +28,7 @@ client_functions:
   - FUN_14054ddc0
   - FUN_14025afd0
   - FUN_140366270
+  - FUN_14035f590
   - FUN_140548db0
   - FUN_140549270
   - FUN_14054a430
@@ -264,12 +265,15 @@ Model to world: `T(anchor) * Ry(yaw) * T(-xOffset, yOffset, -zOffset) * Ry(rotat
 
 ### 6.3 The two passes (`FUN_14025afd0`, `FUN_140366270`)
 
-They run after the lighting and before the transparents.
+They run in the renderer's state 6, before the opaque scene is lit, into targets of their own.
 
 1. **`TelegraphPS`** draws each volume's box into a cleared mask with MAX blending. It rebuilds the position from the depth, tests it as in §6.1 and writes a level between a base (the flash and pulse) and a peak (the strength), by a ramp texture along the wave and two tiles drifting across each other (12 m and 16 m a repeat, 1 m/s). Levels lie in `1/128 .. 0.5 - 1/128`, moved up by 0.5 for the second class of a channel.
-2. **`TelegraphColorPS`** gives each channel's level its class's colour and the fill opacity, outlines it inside its edge (8 neighbours, those within 0.5 m of depth, weights 0.5 and 0.25) with the outline opacity, weakens both on steep ground by `saturate(2 * n.y)`, and shades them with `TelegraphGray_Ramp`. The result is premultiplied.
+2. **`TelegraphColorPS`** gives each channel's level its class's colour and the fill opacity, outlines it inside its edge (8 neighbours, those within 0.5 m of depth, weights 0.5 and 0.25) with the outline opacity, weakens both on steep ground by `saturate(2 * n.y)`, and shades them with `TelegraphGray_Ramp`. The result is premultiplied and goes into a picture of its own (renderer `+0x790`), cleared to nothing.
+3. **The picture is laid over the frame** by `FUN_14035f590`, at the end of the scene's drawing (state 22, `0x140360d1a`): after the clutter, the water, everything translucent and the bloom and grade (`FUN_140262400` in state 21), with the blend ONE, INV_SRC_ALPHA `[code]`. So grass does not cover a telegraph, and the grade does not change its colours. Seen so in a real-client capture of 2026-12-25: the outline is whole over the clover of Everstar Grove.
 
-How the overlay is laid over the scene is not traced `[unproven]`. The stencil it tests (`0x18`) is taken to be terrain and props, not units `[unproven]`.
+The mask is drawn only where the stencil has one of the bits `0x18`, and marks what it draws with `0x80`, which the second pass tests `[code]`. Those bits are taken to be terrain and props, not units `[unproven]`.
+
+Openstar draws the ground before the units and cuts out of the picture what they cover; it lays it on after the smoothing (FXAA).
 
 ### 6.4 Class, channel and colour (`FUN_14054cf70`, `FUN_140548db0`)
 

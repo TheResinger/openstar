@@ -65,6 +65,11 @@ The client keeps one coverage value per pixel: the green channel of the `ClearTy
 `(n / 6) ^ (1 / 1.2)` with n of six samples across the pixel inside the outline, and one sample down, at its middle.
 The outline is hinted.
 
+A font with `GfxFont_Italic="1"` whose face ships no italic cut (the `CRB_Floater*` fonts of `ApolloFonts.xml`, all
+`Eras Medium`) is slanted by GDI: the upright glyph sheared about the baseline by sin 20 degrees (0.342), its advance
+unchanged. Measured on GDI's glyphs of `ErasMediumBold.ttf` at 21, 27, 37 and 45 pixels (0.338 to 0.344); the
+real-client capture of 2026-12-25 shows the damage and XP numbers so.
+
 **PROVISIONAL**: Openstar stretches a glyph with horizontal instructions to its hinted advance. That leaves stems of
 upright Segoe UI at 12 and 13 pixels up to a third of a pixel wider or narrower than GDI's. The function that reads the
 glyphs is `FUN_1402b8f30`, not read yet.

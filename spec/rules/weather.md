@@ -74,7 +74,20 @@ once, which fits the bilinear reading; the method itself was looked for by its f
 
 **Groups.** An instance holds a raw weight in each of three groups (`+0x50`, `+0x54`, `+0x58`; `FUN_1407d3510(group,
 weight)` adds to one). The terrain's skies are group 0; groups 1 and 2 are the overriding skies, which cross-fade over it
-(world `+0xA40`, `+0xA60`, `FUN_1403726d0`). How fast an overriding sky comes and goes is `phasing.md` §6.3. `[code]`
+(world `+0xA40`, `+0xA60`, `FUN_1403726d0`). `[code]`
+
+**An overriding sky comes and goes** (`FUN_1403724f0` each frame) `[code]`. Each of the two holds the sky that is coming in or
+there (`+0x08`), the one it takes the place of (`+0x10`) and how far it has (`t`, `+0x18`).
+
+- Another sky wanted: the one there becomes the old one and `t` starts at 0. The old one wanted again: the two change places
+  and `t` becomes `1 − t`. None wanted: the one there becomes the old one, with nothing coming in.
+- `t` grows by the blend rate of the sky coming in (the float at `+0x10` of its file, `FUN_1407d2f00`), or by a rate set with it;
+  with nothing coming in by that of all the skies in effect together (sky manager `+0x1660`). At 1 the old one is let go.
+- The coming sky weighs `t` in the group and the old one `1 − t`. The group's most is 1 with both, `t` with only a new one,
+  `1 − t` with only an old one.
+- **An event's group** (`+0x3B8`): `min(that, last frame's + the rate of all the skies × dt)`.
+- **A room's** (`+0x3B4`): that, while the camera is in a room; outside it falls by the rate of all the skies, its sky staying until
+  it is 0.
 
 **Shares** (`FUN_1407c4fc0`, `FUN_1407c8af0`, `0x1407c9ad0`) `[code]`. Each of 29 properties of a sky is blended with shares of
 its own: summed over the groups, a sky's raw weight × the inverse of the group's total × the group's own share, where the

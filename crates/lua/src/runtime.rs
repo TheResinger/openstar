@@ -766,9 +766,10 @@ impl LuaRuntime {
         crate::unit::units(&self.lua)
     }
 
-    /// Runs the documents' pending ready callbacks ([`run_doc_callbacks`](crate::window::run_doc_callbacks)), then
+    /// Runs the documents' pending ready callbacks ([`run_doc_callbacks`](crate::window::run_doc_callbacks)) and
     /// fires the events the attached units queued as they applied the server's messages
-    /// ([`Units::drain_ui_events`](crate::Units::drain_ui_events)), oldest first; returns how many fired. A buff
+    /// ([`Units::drain_ui_events`](crate::Units::drain_ui_events)), oldest first; returns how many fired. The callbacks come
+    /// first, but after what a login brings with the UI ([`crate::ui_event::DocumentsAt`]). A buff
     /// event of a unit outside the player's group fires only while a `BuffContainerWindow` shows that unit.
     pub fn fire_unit_events(&self) -> usize {
         let Some(units) = self.units() else { return 0 };
@@ -785,20 +786,41 @@ impl LuaRuntime {
     }
 
     fn fire_queued(&self, events: Vec<crate::ui_event::UiEvent>) -> usize {
-        // The documents' ready callbacks come first: they register the handlers (ChatLog's `ChatJoin`).
-        if let Err(e) = crate::window::run_doc_callbacks(&self.lua) {
-            log::warn!("document callbacks: {e}");
-        }
-        let windows = crate::window::ui(&self.lua).ok();
+        let run_documents = || {
+            if let Err(e) = crate::window::run_doc_callbacks(&self.lua) {
+                log::warn!("document callbacks: {e}");
+            }
+        };
         let Some(units) = self.units() else { return 0 };
+        let windows = crate::window::ui(&self.lua).ok();
+        let (before, events_len) = (units.events_before_documents(events.len()), events.len());
+        // At a login the character is not loaded yet when the documents are ready, although 0x0061 may be among the
+        // messages already taken here.
+        let run_documents = || {
+            let info = crate::gamelib::game_info(&self.lua).filter(|_| before > 0);
+            let loaded = info.as_ref().map(|i| i.loaded.replace(false));
+            run_documents();
+            if let (Some(i), Some(loaded)) = (info, loaded) {
+                i.loaded.set(loaded);
+            }
+        };
         let mut fired = 0;
-        for e in events {
+        for (i, e) in events.into_iter().enumerate() {
+            if i == before {
+                run_documents();
+            }
             if let Some(unit) = e.buff_window_unit {
                 if !windows.as_ref().is_some_and(|w| w.shows_buffs_of(unit)) {
                     continue;
                 }
             }
-            fired += usize::from(crate::ui_event::fire(&self.lua, &units, e));
+            // What its handlers have the natives fire comes before the next event, as the client fires it within the native
+            // (the "Quest Accepted" line an addon posts, before the NPC's answer that came after the quest's state).
+            let handled = crate::ui_event::fire_now(&self.lua, &units, || crate::ui_event::fire(&self.lua, &units, e));
+            fired += usize::from(handled);
+        }
+        if before == events_len {
+            run_documents();
         }
         fired
     }

@@ -132,7 +132,7 @@ seen.
 
 | Event | Format | Fired from |
 |-------|--------|------------|
-| `QuestStateChanged` | `Qib` | `FUN_1404261e0`, called by 0x035C QuestState *(by address)* and 0x0176 ContextSpellShortcut (`FUN_1403b9fb0`, a quest's) |
+| `QuestStateChanged` | `Qib` | `FUN_1404261e0`, called by 0x035C QuestState *(by address, with the message's own state: a quest without objectives comes as 1 although `Quest:GetState` is 2 at once)* and 0x0176 ContextSpellShortcut (`FUN_1403b9fb0`, a quest's) |
 | `QuestObjectiveUpdated` | `Qib` | `FUN_140426240`, called by 0x0361 QuestObjectiveProgress and 0x0176 (an objective's) |
 | `QuestFloater` | `USQ` | `FUN_140430b90`, called by `FUN_140551170`, `0x14055153f` |
 

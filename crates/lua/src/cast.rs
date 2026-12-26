@@ -332,8 +332,11 @@ impl Units {
                 else {
                     return true;
                 };
-                for e in m.entries.iter().filter(|e| e.result == 0) {
-                    self.push(CombatEvent::Missed { casting_id: m.casting_id, spell4_id, caster, target: e.unit_id });
+                for e in &m.entries {
+                    if e.result == 0 {
+                        self.push(CombatEvent::Missed { casting_id: m.casting_id, spell4_id, caster, target: e.unit_id });
+                    }
+                    self.target_from_miss(caster, e.unit_id);
                 }
             }
             other => return self.apply_ability(other),
@@ -459,12 +462,15 @@ impl Units {
                 landed.push((t.unit_id, instance_ids(t), old_stacks));
             }
         }
+        let (spell4_id, caster) = (cast.spell4_id, cast.caster);
         drop(casts);
         self.events.borrow_mut().extend(events);
+        let hit: Vec<u32> = landed.iter().map(|l| l.0).collect();
         for (unit, ids, old_stacks) in landed {
             self.attach_buff(casting_id, unit, old_stacks);
             self.effects_landed(unit, casting_id, &ids);
         }
+        self.target_from_hits(spell4_id, caster, &hit);
     }
 
     /// FUN_14053e1b0 / FUN_14053df40 with a reason.

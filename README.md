@@ -135,10 +135,10 @@ WildStar install, and it needs a WildStar-compatible server to log in to.
   server sends it, and some natives are partial. The minimap shows no interiors
   and does not mark quest targets, the store lists no offers, chat bubbles are not drawn, and some events the
   addons wait for are never fired.
-- **Most gameplay requests.** 192 of the 386 client→server messages are
+- **Most gameplay requests.** 201 of the 386 client→server messages are
   implemented, and 6 in part
   ([`docs/SERVER_OPCODES_TODO.md`](docs/SERVER_OPCODES_TODO.md)).
-- **Sound.** Voices, reverb and underwater ambience.
+- **Sound.** What units shout and mutter of their own accord, reverb and underwater ambience.
 - **World detail:**
   - terrain normal maps;
   - wind on the weather's particles;

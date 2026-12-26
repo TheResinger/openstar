@@ -8437,10 +8437,10 @@
     {
       "opcode": 609,
       "opcode_hex": "0x0261",
-      "spec_name": "",
+      "spec_name": "UnitVisualEffects",
       "direction": "S2C",
-      "spec_status": "unreversed",
-      "date": "",
+      "spec_status": "verified",
+      "date": "2026-12-25",
       "unknown_fields": 0,
       "struct_size": 16,
       "size_fn": "",
@@ -8451,9 +8451,9 @@
       ],
       "world_senders": [],
       "lua_bindings": [],
-      "spec_file": "",
+      "spec_file": "protocol/0x0261-UnitVisualEffects.md",
       "topic_docs": [],
-      "provenance_next_step": "Decompile read=FUN_140095a80; inspect handler FUN_140577920"
+      "provenance_next_step": "Verify against a real-client capture"
     },
     {
       "opcode": 610,
@@ -8494,10 +8494,10 @@
     {
       "opcode": 611,
       "opcode_hex": "0x0263",
-      "spec_name": "",
+      "spec_name": "UnitVisualEffect",
       "direction": "S2C",
-      "spec_status": "unreversed",
-      "date": "",
+      "spec_status": "derived",
+      "date": "2026-12-25",
       "unknown_fields": 0,
       "struct_size": 36,
       "size_fn": "",
@@ -8508,18 +8508,18 @@
       ],
       "world_senders": [],
       "lua_bindings": [],
-      "spec_file": "",
+      "spec_file": "protocol/0x0263-UnitVisualEffect.md",
       "topic_docs": [],
-      "provenance_next_step": "Decompile read=FUN_1400959c0; inspect handler FUN_140577660"
+      "provenance_next_step": "Verify against a real-client capture"
     },
     {
       "opcode": 612,
       "opcode_hex": "0x0264",
-      "spec_name": "",
+      "spec_name": "UnitVisualGroup",
       "direction": "S2C",
-      "spec_status": "unreversed",
-      "date": "",
-      "unknown_fields": 0,
+      "spec_status": "derived",
+      "date": "2026-12-25",
+      "unknown_fields": 1,
       "struct_size": 24,
       "size_fn": "",
       "write_fn": "",
@@ -8529,9 +8529,9 @@
       ],
       "world_senders": [],
       "lua_bindings": [],
-      "spec_file": "",
+      "spec_file": "protocol/0x0264-UnitVisualGroup.md",
       "topic_docs": [],
-      "provenance_next_step": "Decompile read=FUN_140095b40; inspect handler FUN_140577d20"
+      "provenance_next_step": "Resolve 1 unproven/unknown field(s)"
     },
     {
       "opcode": 613,
@@ -20484,10 +20484,10 @@
     {
       "opcode": 1918,
       "opcode_hex": "0x077E",
-      "spec_name": "",
+      "spec_name": "VisualEffectsEnd",
       "direction": "S2C",
-      "spec_status": "unreversed",
-      "date": "",
+      "spec_status": "derived",
+      "date": "2026-12-25",
       "unknown_fields": 0,
       "struct_size": 16,
       "size_fn": "",
@@ -20498,9 +20498,9 @@
       ],
       "world_senders": [],
       "lua_bindings": [],
-      "spec_file": "",
+      "spec_file": "protocol/0x077E-VisualEffectsEnd.md",
       "topic_docs": [],
-      "provenance_next_step": "Decompile read=FUN_14008eaa0; inspect handler FUN_1405781d0"
+      "provenance_next_step": "Verify against a real-client capture"
     },
     {
       "opcode": 1919,
@@ -20528,10 +20528,10 @@
     {
       "opcode": 1924,
       "opcode_hex": "0x0784",
-      "spec_name": "",
+      "spec_name": "VisualEffectEnd",
       "direction": "S2C",
-      "spec_status": "unreversed",
-      "date": "",
+      "spec_status": "derived",
+      "date": "2026-12-25",
       "unknown_fields": 0,
       "struct_size": 4,
       "size_fn": "",
@@ -20542,17 +20542,17 @@
       ],
       "world_senders": [],
       "lua_bindings": [],
-      "spec_file": "",
+      "spec_file": "protocol/0x0784-VisualEffectEnd.md",
       "topic_docs": [],
-      "provenance_next_step": "Decompile read=FUN_14007ab50; inspect handler FUN_140578050"
+      "provenance_next_step": "Verify against a real-client capture"
     },
     {
       "opcode": 1925,
       "opcode_hex": "0x0785",
-      "spec_name": "",
+      "spec_name": "UnitVisualEffectsEnd",
       "direction": "S2C",
-      "spec_status": "unreversed",
-      "date": "",
+      "spec_status": "derived",
+      "date": "2026-12-25",
       "unknown_fields": 0,
       "struct_size": 4,
       "size_fn": "",
@@ -20563,9 +20563,9 @@
       ],
       "world_senders": [],
       "lua_bindings": [],
-      "spec_file": "",
+      "spec_file": "protocol/0x0785-UnitVisualEffectsEnd.md",
       "topic_docs": [],
-      "provenance_next_step": "Decompile read=FUN_14007ab50; inspect handler FUN_140578350"
+      "provenance_next_step": "Verify against a real-client capture"
     },
     {
       "opcode": 1926,

@@ -351,8 +351,16 @@ pub fn held_pieces(fs: &FileSystem, visuals: &[Visual]) -> Vec<Piece> {
 
 // --- weapons -----------------------------------------------------------------
 
+/// Make a creature display's model of its rig's: its textures in their substitution slots, its geosets switched on.
+pub(crate) fn dress_creature(model: &mut Model, mesh_keys: &[u16], textures: &[(u16, String)], label: &str) {
+    for (slot, texture) in textures {
+        substitute_texture(model, *slot, texture);
+    }
+    apply_geoset_gating(model, mesh_keys, label);
+}
+
 /// Puts `texture` in place of the model's textures in substitution slot `slot`.
-pub(crate) fn substitute_texture(model: &mut Model, slot: u16, texture: &str) {
+fn substitute_texture(model: &mut Model, slot: u16, texture: &str) {
     for t in model.textures.iter_mut().filter(|t| t.slot == Some(slot)) {
         t.path = texture.to_string();
     }

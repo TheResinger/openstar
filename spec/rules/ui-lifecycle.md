@@ -136,10 +136,20 @@ Inside `FUN_140538fd0`, initialization proceeds in strict deterministic order:
 3. **Replay `"UnitCreated"` on `/reloadui` (`0x14053957f..0x1405395e9`) `[code]`:**
    - Iterates existing `world + 0x6f30` units and emits `"UnitCreated"` (never `"CharacterCreated"`) `[code]`.
 
-Openstar loads the in-game addons as it takes the first 0x00AD (`headless.rs`, `main.rs`) and runs the documents'
-ready callbacks before the next message, so `GameLib.GetPlayerUnit()` is `nil` in `OnDocumentReady` and each addon
-sets itself up once, from `CharacterCreated`. **PROVISIONAL**: that the client's 0 ms document job runs before it
-handles 0x019B was not measured.
+The documents' job runs with the UI's next tick, after every message handled in the frame of the 0x00AD. What a server
+sends together with it is handled in that frame: in the real-client capture of 2026-12-25 the client's clock stands
+still from 0x00AD to 0x084C (the player's 0x0262, 0x019B, 0x025E, 0x035F and the rest), while the UI's construction takes
+1.2 s, and the answers to the client's 0x00F2 come 2 s and 10 s later (other units, 0x01BC, 0x0061) `[measured]`. So:
+
+- `OnDocumentReady` finds the player's unit, and a handler registered in it does not see that login's
+  `CharacterCreated`, `QuestInit` or first `UnitCreated`. The stock addons look for `GameLib.GetPlayerUnit()` and
+  `QuestLib.IsInitialized()` there instead `[lua]`.
+- `GameLib.IsCharacterLoaded()` is still `false` in it. FloatTextPanel sets its `bIsCharacterLoaded` from that and
+  from `QuestInit`, so after a login it never shows "Episode Unlocked"; after `/reloadui` in the world it does `[lua]`.
+
+Openstar loads the in-game addons as it takes the first 0x00AD (`headless.rs`, `main.rs`) and fires the events of the
+messages up to the first unit after 0x035F, or 0x0061, before the documents' callbacks (`DocumentsAt`, `ui_event.rs`): it
+sends 0x00F2 at once, so the answers can be there in the same frame.
 
 ### 1.2 `CUIManager`, Strata & Addon State Persist Across In-World `0x00AD` `[code]`
 
