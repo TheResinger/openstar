@@ -92,8 +92,9 @@ pub struct Surroundings<'a, W: TriangleSource> {
     pub feet: Vec3,
     pub height: f32,
     pub world: &'a W,
-    /// The terrain's height under `(x, z)`.
-    pub ground: &'a dyn Fn(f32, f32) -> Option<f32>,
+    /// The height of the nearest ground at a point or up to so far below it: the terrain or what a mover stands on,
+    /// not what lies above the point.
+    pub ground: &'a dyn Fn(Vec3, f32) -> Option<f32>,
     /// How far from the eye anything solid must stay: the distance to the near plane's corners.
     pub radius: f32,
 }
@@ -309,8 +310,9 @@ impl WorldCamera {
                 }
             }
         }
-        // Off the ground, less so close in; the rise stops at what is overhead.
-        if let Some(ground) = (at.ground)(eye.x, eye.z) {
+        // Off the ground, less so close in; the rise stops at what is overhead. The ground is what lies under the eye
+        // (`FUN_140386280`, `0x1403866ca`): the terrain over a room does not lift it.
+        if let Some(ground) = (at.ground)(eye, GROUND_CLEARANCE.max(at.radius)) {
             let rise = ground + ground_clearance(self.distance, at.radius) - eye.y;
             if rise > 0.0 {
                 let raised = eye + Vec3::Y * rise;
@@ -412,8 +414,15 @@ mod tests {
         Tris(vec![[a, b, d], [a, d, e]])
     }
 
+    /// Level ground at `y`, wide.
+    fn floor(y: f32) -> Tris {
+        let c = |x: f32, z: f32| Vec3::new(x, y, z);
+        let (a, b, d, e) = (c(-90.0, -90.0), c(-90.0, 90.0), c(90.0, 90.0), c(90.0, -90.0));
+        Tris(vec![[a, b, d], [a, d, e]])
+    }
+
     fn follow(cam: &mut WorldCamera, seconds: f32, world: &Tris) {
-        let ground = |_: f32, _: f32| Some(-50.0);
+        let ground = |_: Vec3, _: f32| None;
         let at = Surroundings { feet: Vec3::ZERO, height: 1.8, world, ground: &ground, radius: 0.3 };
         for _ in 0..(seconds / DT).round() as u32 {
             cam.follow(DT, &CameraSettings::default(), &at);
@@ -520,19 +529,33 @@ mod tests {
         follow(&mut cam, 2.0, &wall(0.2, 40.0));
         assert!(cam.pose().eye.z < 0.2, "{}", cam.pose().eye.z);
 
-        let ground = |_: f32, _: f32| Some(0.0);
-        let world = Tris(Vec::new());
+        let ground = |p: Vec3, depth: f32| (0.0..=depth).contains(&p.y).then_some(0.0);
+        let world = floor(0.0);
         let at = Surroundings { feet: Vec3::ZERO, height: 1.8, world: &world, ground: &ground, radius: 0.3 };
         let mut cam = WorldCamera::new(0.0, 0.0, 0.5, 10.0);
         cam.follow(DT, &CameraSettings::default(), &at);
-        assert!((cam.pose().eye.y - GROUND_CLEARANCE).abs() < 1e-4);
+        let clearance = ground_clearance(cam.distance, 0.3);
+        assert!(clearance > 0.7 && (cam.pose().eye.y - clearance).abs() < 1e-3, "{}", cam.pose().eye.y);
+    }
+
+    #[test]
+    fn the_land_over_a_room_does_not_lift_it() {
+        // A ceiling 8 m up, and the land's surface far above it: the ground asked for is only what is under the eye.
+        let ground = |p: Vec3, depth: f32| [0.0, 180.0].into_iter().rfind(|h| (0.0..=depth).contains(&(p.y - h)));
+        let world = Tris([floor(0.0).0, floor(8.0).0, floor(180.0).0].concat());
+        let at = Surroundings { feet: Vec3::ZERO, height: 1.8, world: &world, ground: &ground, radius: 0.3 };
+        let mut cam = WorldCamera::new(0.0, 0.0, 0.0, 10.0);
+        for _ in 0..120 {
+            cam.follow(DT, &CameraSettings::default(), &at);
+        }
+        assert!(cam.pose().eye.distance(focus() + Vec3::Z * 10.0) < 1e-3, "{}", cam.pose().eye);
     }
 
     #[test]
     fn a_wider_view_comes_nearer() {
         let set = CameraSettings { fov_y_deg: 100.0, ..Default::default() };
         let world = Tris(Vec::new());
-        let ground = |_: f32, _: f32| None;
+        let ground = |_: Vec3, _: f32| None;
         let at = Surroundings { feet: Vec3::ZERO, height: 1.8, world: &world, ground: &ground, radius: 0.3 };
         let mut cam = WorldCamera::new(0.0, 0.0, 0.0, 10.0);
         for _ in 0..240 {

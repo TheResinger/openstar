@@ -41,7 +41,7 @@ use openstar_protocol::commands::{last_position, movement_batch, Movement};
 use openstar_protocol::wire::{AnyMessage, ClientUnitCommands, LootList};
 use openstar_vfs::area::{self, Area};
 
-use crate::collision::{Body, CollisionWorld, Mover, ViewTriangles, WorldTriangles};
+use crate::collision::{floor_under, Body, CollisionWorld, Mover, ViewTriangles, WorldTriangles};
 use crate::cast_anim::{self, CastAnimations};
 use crate::world_camera::{CameraSettings, Steer, Surroundings, WorldCamera};
 use crate::telegraph::{GroundTelegraphs, TelegraphSettings};
@@ -1013,7 +1013,8 @@ impl WorldSession {
             // Nothing to keep out of yet: start over once the world is there.
             self.camera.cut();
         }
-        let ground = |x: f32, z: f32| self.height_at(x, z);
+        let solid = WorldTriangles { areas: &self.areas, props: &self.collision };
+        let ground = |at: Vec3, depth: f32| floor_under(&solid, at, depth);
         let at = Surroundings {
             feet: self.position,
             height: PLAYER_HEIGHT,

@@ -3,6 +3,8 @@ title: The Player's Camera in the World
 status: derived
 date: 2026-12-21
 client_functions:
+  - FUN_14036d040
+  - FUN_140386280
   - FUN_1403a25c0
   - FUN_1404d7830
   - FUN_1404da040
@@ -116,7 +118,11 @@ With `D` asked for, `d` shown and `c` what obstacles left, each frame:
   - when the eye jumped by more than `√2 * camera.distanceMax`;
   - for 1 s after a measuring began;
   - when three rays from the last eye to the unit's feet, middle and top have all been blocked for 0.25 s.
-- **Ground.** The eye is lifted to 0.8 m above the terrain, as far as a sweep upward allows. Closer than 4 m the
+- **Ground.** The eye is lifted to 0.8 m above the ground under it, as far as a sweep upward allows. The ground is what the
+  scene finds straight below the eye (`CScene` vtable `+0x1b8`, `FUN_14036d040`, over `FUN_140386280`; flags `0x400000c1`):
+  the terrain when the eye is not below it (`0x1403866ca`) and the quad is no hole, or a prop or structure that collides with a
+  mover (`0x4041`), whichever is nearest. Terrain above the eye does not count, so in a room under the land the eye stays
+  behind the figure; under a hill it is the sweeps that stop it. Closer than 4 m the
   clearance eases down, to the box's size within 1 m: with `r` that size, `r + (0.8 − r) / 2 * (sin(x) + 1)`, where
   `x` is `(d − 2) * π/4` from 2 m on and `(d − 1) * π/2 − π/2` below. `[code]`
 - **Water.** The eye is kept the box's size off the water's surface, on the side it is on. `[code]`

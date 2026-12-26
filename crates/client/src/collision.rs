@@ -969,6 +969,32 @@ pub fn sweep_sphere(world: &impl TriangleSource, radius: f32, from: Vec3, to: Ve
     })
 }
 
+/// The height of the first triangle straight down from `at` that shows it its front, up to `depth` below.
+///
+/// So the client's scene finds the ground under a point (`CScene` vtable `+0x1b8`, `FUN_14036d040`, over
+/// `FUN_140386280`): the terrain counts where the point is not below it (`0x1403866ca`) and the quad is no hole
+/// (`0x14038658b`), then a ray goes down over the props that collide with a mover (`0x4041`, `0x1403869b6`), and the
+/// nearest of all is the ground. What is above the point is never it.
+pub fn floor_under(world: &impl TriangleSource, at: Vec3, depth: f32) -> Option<f32> {
+    let mut tris = Vec::new();
+    world.triangles_in_box(at - Vec3::Y * depth - Vec3::splat(0.01), at + Vec3::splat(0.01), &mut tris);
+    tris.iter().filter_map(|t| drop_onto(at, t)).filter(|d| *d <= depth).min_by(f32::total_cmp).map(|d| at.y - d)
+}
+
+/// How far straight below `p` the triangle is, when it shows `p` its front.
+pub fn drop_onto(p: Vec3, tri: &Triangle) -> Option<f32> {
+    let [a, b, c] = tri.map(|v| v - p);
+    // By the areas its corners leave seen from above, all positive for a front that looks up.
+    let area = |a: Vec3, b: Vec3| a.z * b.x - a.x * b.z;
+    let (u, v, w) = (area(b, c), area(c, a), area(a, b));
+    let whole = u + v + w;
+    if whole <= 0.0 || u.min(v).min(w) < 0.0 {
+        return None;
+    }
+    let down = -(a.y * u + b.y * v + c.y * w) / whole;
+    (down >= 0.0).then_some(down)
+}
+
 /// The triangles in the ellipsoid's unit space, where the shape is a sphere
 /// of radius 1.
 struct Space {
@@ -1513,6 +1539,18 @@ mod tests {
         let t = sweep_sphere(&world, 0.5, from, from + Vec3::X * 40.0).unwrap();
         assert!((t * 40.0 - 19.5).abs() < 1e-3, "{t}");
         assert_eq!(sweep_sphere(&world, 0.5, from, from + Vec3::X * 19.0), None);
+    }
+
+    #[test]
+    fn the_floor_under_a_point_is_the_nearest_below_it() {
+        let world = Tris([floor(0.0, 5.0), floor(3.0, 5.0), floor(100.0, 5.0)].concat());
+        assert_eq!(floor_under(&world, Vec3::new(1.0, 3.5, 1.5), 1.0), Some(3.0));
+        // What is overhead does not count, nor what is further down than asked.
+        assert_eq!(floor_under(&world, Vec3::new(1.0, 2.0, 1.5), 1.0), None);
+        assert_eq!(floor_under(&world, Vec3::new(1.0, 2.0, 1.5), 8.0), Some(0.0));
+        // Seen from behind it is none.
+        let turned = Tris(floor(0.0, 5.0).into_iter().map(|[a, b, c]| [a, c, b]).collect());
+        assert_eq!(floor_under(&turned, Vec3::new(1.0, 2.0, 1.5), 8.0), None);
     }
 
     #[test]
