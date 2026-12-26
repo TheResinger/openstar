@@ -123,7 +123,7 @@ world (§6).
 |---|---|
 | `Spell4Visual.targetTypeFlags` | 1 the caster, 2 the cast's target, 4 each target hit |
 | `Spell4Visual.stageType` | 1 the cast starts, 2 it goes off, 3 / 6 it finishes / is cancelled |
-| `Spell4Visual.stageFlags` | 1 not on critical hits, 2 only on critical hits, 0x200 on the cast's target even when it was not hit, 0x4000 only for the local player's casts |
+| `Spell4Visual.stageFlags` | 1 only on critical hits, 2 not on critical hits (`0x14056318f`, `0x140563258`: the first keeps a row out of the list of its stage, the second out of the critical one; Telekinetic Strike has `Default_Wound_Critical` in a row with 1 and `Default_Wound_D2U` in one with 2 `[data]`, and shows the model of its row with 2 on ordinary hits `[capture]`), 0x200 on the cast's target even when it was not hit, 0x4000 only for the local player's casts |
 | `Spell4Visual.phaseFlags` | the phases of a `castMethod` 8 spell it belongs to; other spells are in phase 0 |
 | `Spell4Visual.modelEventIdDelay` | waits for this `ModelEvent` (2 `Hit`) in the caster's sequence |
 | `VisualEffect.modelSequenceIdTarget00..02` | the birth, the loop, the death |
