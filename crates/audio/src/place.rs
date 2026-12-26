@@ -1,8 +1,9 @@
 //! Where sounds come from: the listener, the gains a direction gives, and the filter distance muffles with.
 
-use std::f32::consts::{FRAC_PI_4, PI, SQRT_2, TAU};
+use std::f32::consts::{FRAC_PI_4, PI, TAU};
 
 use crate::engine::RATE;
+use crate::filter::{Kind, Filter};
 
 /// The most channels of a media file that are heard.
 pub(crate) const MAX_CHANNELS: usize = 8;
@@ -55,6 +56,8 @@ impl Listener {
 pub(crate) enum Panning {
     /// As they are.
     Flat,
+    /// Between the sides, 0 to 1 from left to right, and 0 to 1 from behind to in front.
+    Between { side: f32, front: f32 },
     /// From a direction, filling some percent of the circle around it.
     From { azimuth: f32, spread: f32 },
 }
@@ -64,6 +67,14 @@ impl Panning {
     pub fn gains(self, channels: usize) -> [(f32, f32); MAX_CHANNELS] {
         match self {
             Panning::Flat => std::array::from_fn(|channel| flat(channel, channels)),
+            Panning::Between { side, front } => {
+                let (left, right) = between(side, front);
+                // One channel goes to both sides; of more, each side's keep to it (`0x140864777`).
+                std::array::from_fn(|channel| match flat(channel, channels) {
+                    _ if channels == 1 => (left, right),
+                    (l, r) => (l * left, r * right),
+                })
+            }
             Panning::From { azimuth, spread } => around(azimuth, spread, channels),
         }
     }
@@ -120,6 +131,13 @@ fn sides(azimuth: f32) -> (f32, f32) {
     }
 }
 
+/// The gain a place between the speakers gives each side (`0x140864bab`): the front pair and the one behind share the
+/// power, and that behind is heard 3 dB less, as in [`sides`].
+fn between(side: f32, front: f32) -> (f32, f32) {
+    let heard = front + (1.0 - front) / 2.0;
+    (((1.0 - side) * heard).sqrt(), (side * heard).sqrt())
+}
+
 /// A channel's gain to the left and the right.
 ///
 /// The centre and mono go to both sides at equal power (`FUN_140864b80`, `FUN_14087ab50`). **PROVISIONAL**: the
@@ -150,41 +168,26 @@ fn cutoff(low_pass: f32) -> f32 {
     }
 }
 
-/// A second order low-pass filter (`FUN_1408722d0`).
+/// What the low-pass value of a voice does to one channel of it (`FUN_1408722d0`).
 #[derive(Debug, Clone, Default)]
-pub(crate) struct Biquad {
-    low_pass: f32,
-    /// For the input, the one before (twice this) and the one before that, then for the last two outputs.
-    forward: f32,
-    back: [f32; 2],
-    /// The last two inputs and outputs.
-    input: [f32; 2],
-    output: [f32; 2],
+pub(crate) struct LowPass {
+    value: f32,
+    filter: Filter,
 }
 
-impl Biquad {
-    pub fn set(&mut self, low_pass: f32) {
-        let low_pass = low_pass.clamp(0.0, 100.0);
-        if self.low_pass == low_pass {
-            return;
+impl LowPass {
+    pub fn set(&mut self, value: f32) {
+        let value = value.clamp(0.0, 100.0);
+        if self.value != value {
+            self.value = value;
+            let hertz = f64::from(cutoff(value)).min(0.45 * f64::from(RATE));
+            self.filter.retune(&Filter::band(Kind::LowPass, 0.0, hertz, 1.0));
         }
-        self.low_pass = low_pass;
-        let c = 1.0 / (PI * (cutoff(low_pass) / RATE as f32).min(0.45)).tan();
-        self.forward = 1.0 / (1.0 + SQRT_2 * c + c * c);
-        self.back = [2.0 * (1.0 - c * c) * self.forward, (1.0 - SQRT_2 * c + c * c) * self.forward];
     }
 
     pub fn run(&mut self, x: f32) -> f32 {
-        let y = if self.low_pass <= 0.1 {
-            x
-        } else {
-            (x + 2.0 * self.input[0] + self.input[1]) * self.forward
-                - self.back[0] * self.output[0]
-                - self.back[1] * self.output[1]
-        };
-        self.input = [x, self.input[0]];
-        self.output = [y, self.output[0]];
-        y
+        let y = self.filter.run(x);
+        if self.value <= 0.1 { x } else { y }
     }
 }
 
@@ -221,6 +224,15 @@ mod tests {
     }
 
     #[test]
+    fn a_flat_sound_can_be_put_to_a_side() {
+        let gains = |side, front, channels| Panning::Between { side, front }.gains(channels);
+        assert!(near(gains(0.5, 1.0, 1)[0], (HALF, HALF)) && near(gains(0.0, 1.0, 1)[0], (1.0, 0.0)));
+        assert!(near(gains(1.0, 0.0, 1)[0], (0.0, HALF)));
+        let stereo = gains(0.5, 1.0, 2);
+        assert!(near(stereo[0], (HALF, 0.0)) && near(stereo[1], (0.0, HALF)));
+    }
+
+    #[test]
     fn spread_keeps_the_channels_apart() {
         let stereo = |spread| Panning::From { azimuth: 0.0, spread }.gains(2);
         let together = stereo(0.0);
@@ -234,7 +246,7 @@ mod tests {
     fn the_filter_takes_the_high_notes() {
         assert_eq!((cutoff(0.0).round(), cutoff(100.0).round()), (20000.0, 17.0));
         let loudest = |low_pass: f32, hertz: f32| {
-            let mut filter = Biquad::default();
+            let mut filter = LowPass::default();
             filter.set(low_pass);
             let wave = (0..RATE / 10).map(|i| (i as f32 * hertz * TAU / RATE as f32).sin());
             wave.map(|x| filter.run(x)).skip(2000).fold(0.0f32, |a, b| a.max(b.abs()))

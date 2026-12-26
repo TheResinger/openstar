@@ -35,7 +35,8 @@ pub enum UnitSoundCommand {
     Switch { unit: u32, switch: u32 },
     /// The unit's health over its most, -1 for a unit with none (`FUN_140472f70`).
     Health { unit: u32, value: f32 },
-    /// `culled`: not started from beyond the event's `radius` (post flag 0x100000).
+    /// `culled`: not started from beyond the event's `radius`, nor again within a moment, on whatever unit (post flags
+    /// 0x100000 and 0x200000, which come together).
     Post { unit: u32, event: u32, culled: bool },
     /// A sound of the unit's model that goes on until [`UnitSoundCommand::EndLoop`], and the event that stops it.
     Loop { unit: u32, start: u32, stop: u32 },
@@ -252,7 +253,7 @@ impl UnitSounds {
         }
     }
 
-    /// A unit's model came to a sound of its sequence (`0x140305416`: posted with the flag 0x100000).
+    /// A unit's model came to a sound of its sequence (`0x140305931`: posted with the flags 0x300000).
     pub fn model_sound(&mut self, unit: u32, event: u32) {
         if self.heard.contains_key(&unit) {
             self.commands.push(UnitSoundCommand::Post { unit, event, culled: true });
@@ -341,7 +342,8 @@ impl UnitSounds {
         if live.held {
             return;
         }
-        self.commands.push(UnitSoundCommand::Post { unit: live.unit, event: live.sounds.stop, culled: true });
+        // With neither flag (`0x14071933b`): from however far, what it stops would else go on.
+        self.commands.push(UnitSoundCommand::Post { unit: live.unit, event: live.sounds.stop, culled: false });
         if live.sounds.shared {
             let next = self.live.iter_mut().find(|l| l.held && l.unit == live.unit && l.sounds.stop == live.sounds.stop);
             if let Some(next) = next {

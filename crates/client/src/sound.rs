@@ -104,6 +104,9 @@ const MISSILES: u64 = 2 << 32;
 const GONE_FADE_MS: u32 = 500;
 /// How much farther than its radius a unit's going sound is let go, so that it does not come and go at the edge.
 const LOOP_LEEWAY: f32 = 1.1;
+/// The `SoundContext` row of the parameter, of type 2, that is 1 on the communicator's game object (`0x14043caaa`): the
+/// voices' effect is switched off by it at 0, so of all who speak only the communicator sounds as a radio.
+const RADIO_CONTEXT: u32 = 0x68;
 /// The `SoundContext` row of the units' health parameter (`FUN_140472f70`), of type 2.
 const HEALTH_CONTEXT: u32 = 0x75;
 
@@ -223,6 +226,24 @@ pub struct InWorld {
     pub time_of_day: Option<f32>,
 }
 
+/// When each event was last posted, by its `SoundEvent` ID, in milliseconds. A spell that hits five starts the sound of its
+/// hit on each, and one is heard: the effects' and the models' posts carry the flag 0x200000, by which the client leaves out
+/// an event posted, on whatever object, no more than 50 ms ago (`0x140346a8e`, the times at `0x140c43cc0`).
+#[derive(Default)]
+struct Posted(HashMap<u32, u64>);
+
+impl Posted {
+    const REPEAT_MS: u64 = 50;
+
+    fn just_now(&self, event: u32, now: u64) -> bool {
+        self.0.get(&event).is_some_and(|last| now - last <= Self::REPEAT_MS)
+    }
+
+    fn at(&mut self, event: u32, now: u64) {
+        self.0.insert(event, now);
+    }
+}
+
 /// Posts events by their `SoundEvent` IDs.
 struct Events<'a> {
     system: &'a AudioSystem,
@@ -252,6 +273,8 @@ pub struct Sound {
     switches: Option<Table>,
     /// The hash of the units' health parameter.
     health: Option<u32>,
+    /// When each event was last posted on a unit or a missile.
+    posted: Posted,
     /// The state group and the state of each `SoundContext` row that names one (type 3).
     states: HashMap<u32, (u32, u32)>,
     /// Each volume setting with its game parameter's hash.
@@ -308,7 +331,7 @@ impl Sound {
         let events = Table::load(fs, "SoundEvent");
         let kits = load_kits(fs).unwrap_or_default();
         let mut volumes = Vec::new();
-        let mut health = None;
+        let (mut health, mut radio) = (None, None);
         let [mut first_loading, mut ghost] = [Kit::default(); 2];
         let mut context_states = HashMap::new();
         let mut cinematic_events = [[0; 2]; 2];
@@ -321,7 +344,9 @@ impl Sound {
                     })
                     .collect();
             }
-            health = Table::load(fs, "SoundParameter").and_then(|p| p.get(contexts.get(HEALTH_CONTEXT, "eventId")?, "hash"));
+            if let Some(parameters) = Table::load(fs, "SoundParameter") {
+                [health, radio] = [HEALTH_CONTEXT, RADIO_CONTEXT].map(|c| parameters.get(contexts.get(c, "eventId")?, "hash"));
+            }
             // Rows of type 3: a `SoundStates` ID.
             if let Some(states) = Table::load(fs, "SoundStates") {
                 let rows = contexts.rows(["type", "eventId"], [], |row, []| row);
@@ -338,6 +363,9 @@ impl Sound {
             zone_contexts = rows.iter().filter(|(_, kind)| **kind == 6).map(|(id, _)| (*id, kit(*id))).collect();
         }
         system.set_state(DIFFICULTY_GROUP, NO_DIFFICULTY);
+        if let Some(radio) = radio {
+            system.set_object_parameter(COMMUNICATOR, radio, 1.0);
+        }
         let seed = std::time::SystemTime::UNIX_EPOCH.elapsed().map_or(1, |t| t.as_nanos() as u64);
         let mut sound = Sound {
             system,
@@ -346,6 +374,7 @@ impl Sound {
             events,
             switches: Table::load(fs, "SoundSwitch"),
             health,
+            posted: Posted::default(),
             states: context_states,
             volumes,
             cinematic_events,
@@ -544,6 +573,7 @@ impl Sound {
         let missiles = audio.missiles.iter().map(|&(missile, at)| (MISSILES | missile as u64, audio.listener.place(at)));
         let units = places.iter().map(|(&unit, &place)| (UNITS | unit as u64, place));
         self.system.set_places(units.chain(missiles).collect());
+        let now = self.started.elapsed().as_millis() as u64;
         for command in audio.commands {
             match command {
                 UnitSoundCommand::Switch { unit, switch } => {
@@ -563,6 +593,11 @@ impl Sound {
                     if culled && distance > self.radius(event) {
                         continue;
                     }
+                    if culled && !self.repeats(event) && self.posted.just_now(event, now) {
+                        log::debug!(target: "sound", "event {event} on {unit}: just posted");
+                        continue;
+                    }
+                    self.posted.at(event, now);
                     let mut events = Events { system: &self.system, table: self.events.as_ref() };
                     events.post(event, UNITS | unit as u64);
                 }
@@ -579,6 +614,7 @@ impl Sound {
                     self.system.forget(UNITS | unit as u64, GONE_FADE_MS);
                 }
                 UnitSoundCommand::MissilePost { missile, event } => {
+                    self.posted.at(event, now);
                     let mut events = Events { system: &self.system, table: self.events.as_ref() };
                     events.post(event, MISSILES | missile as u64);
                 }
@@ -603,6 +639,11 @@ impl Sound {
             }
         }
         self.loops = loops;
+    }
+
+    /// Whether an event may be posted again at once (`SoundEvent.flags` 0x40000, `0x1407190ee`).
+    fn repeats(&self, event: u32) -> bool {
+        self.events.as_ref().and_then(|t| t.get(event, "flags")).unwrap_or(0) & 0x4_0000 != 0
     }
 
     /// How far off an event is started from, in metres (`SoundEvent.radius`, 0 for any distance).
@@ -677,6 +718,16 @@ fn flag(cvars: &ConsoleVariables, name: &str, default: bool) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_event_is_not_posted_twice_in_a_moment() {
+        let mut posted = Posted::default();
+        assert!(!posted.just_now(7148, 1000));
+        posted.at(7148, 1000);
+        // As a capture has them: one for the targets of a frame, and the next 63 ms later.
+        assert!(posted.just_now(7148, 1000) && posted.just_now(7148, 1050) && !posted.just_now(43868, 1000));
+        assert!(!posted.just_now(7148, 1051));
+    }
 
     #[test]
     fn difficulties_share_a_state_by_twos() {
