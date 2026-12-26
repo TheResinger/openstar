@@ -83,7 +83,7 @@ use crate::FileSystem;
 
 pub mod water;
 
-pub use water::{WaterMesh, WaterVertex};
+pub use water::{WaterMesh, WaterPoint, WaterVertex};
 
 /// Size of one map tile in world units.
 pub const TILE_SIZE: f32 = 512.0;

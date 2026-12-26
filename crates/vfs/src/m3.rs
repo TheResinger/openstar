@@ -40,6 +40,10 @@ pub struct Model {
     pub aabb_min: [f32; 3],
     /// Axis-aligned bounding box maximum (model space), if the file carries one.
     pub aabb_max: [f32; 3],
+    /// How high its middle is, and how deep it floats in water (header `0x388` and `0x38C`, the model's vtable `+0x4D0` and
+    /// `+0x4D8`; `spec/rules/swimming.md` §1).
+    pub middle: f32,
+    pub draught: f32,
     /// Skeleton bones with their animation tracks (empty for static models).
     /// Camera rigs like `Camera_Login.m3` are expressed entirely as animated
     /// bones; see [`Bone`].
@@ -946,6 +950,8 @@ const BONE_LIMITS_RECORD_SIZE: usize = 0x4C;
 const SLOT_CAMERAS: usize = 0x328;
 const CAMERA_RECORD_SIZE: usize = 56;
 const CAMERA_FOV_TRACK: usize = 0x10;
+const HEADER_MIDDLE: usize = 0x388;
+const HEADER_DRAUGHT: usize = 0x38C;
 const HEADER_AABB_MIN: usize = 0x390;
 const HEADER_AABB_MAX: usize = 0x3A0;
 
@@ -1113,6 +1119,8 @@ impl Model {
             textures,
             aabb_min,
             aabb_max,
+            middle: f32_at(bytes, HEADER_MIDDLE)?,
+            draught: f32_at(bytes, HEADER_DRAUGHT)?,
             bones: std::sync::Arc::new(bones),
             animations,
             // Without them the model plays its sequences alone.

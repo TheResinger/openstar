@@ -62,6 +62,20 @@ pub struct WaterMesh {
     pub vertices: Vec<WaterVertex>,
 }
 
+/// The water at a point of a sheet, as the scene's point query tells of it (`FUN_140387910`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct WaterPoint {
+    pub height: f32,
+    /// Which way the surface faces there.
+    pub normal: [f32; 3],
+    pub water_type: u32,
+    /// [`WaterMesh::layers`], and how much there is of each.
+    pub layers: [u32; 4],
+    pub weights: [f32; 4],
+    /// How u, then v, run over world X and Z on the triangle.
+    pub texture_rows: [[f32; 2]; 2],
+}
+
 impl WaterMesh {
     /// The lowest and highest corner.
     pub fn bounds(&self) -> ([f32; 3], [f32; 3]) {
@@ -72,7 +86,36 @@ impl WaterMesh {
 
     /// The height of the surface at world `(x, z)`, the highest one where it folds over itself; `None` beside it.
     pub fn height_at(&self, x: f32, z: f32) -> Option<f32> {
-        let mut found: Option<f32> = None;
+        self.triangle_at(x, z).map(|(y, ..)| y)
+    }
+
+    /// All there is to say of the surface at world `(x, z)`.
+    pub fn point_at(&self, x: f32, z: f32) -> Option<WaterPoint> {
+        let (height, corners, shares) = self.triangle_at(x, z)?;
+        let [a, b, c] = corners.map(|i| &self.vertices[i as usize]);
+        let mix = |f: &dyn Fn(&WaterVertex) -> f32| f(a) * shares[0] + f(b) * shares[1] + f(c) * shares[2];
+        let normal: [f32; 3] = std::array::from_fn(|i| mix(&|v| v.normal[i]));
+        let length = normal.iter().map(|n| n * n).sum::<f32>().sqrt();
+        let (e, f) = ([b.position[0] - a.position[0], b.position[2] - a.position[2]],
+            [c.position[0] - a.position[0], c.position[2] - a.position[2]]);
+        let area = e[0] * f[1] - e[1] * f[0];
+        let row = |i: usize| {
+            let (p, q) = (b.uv[i] - a.uv[i], c.uv[i] - a.uv[i]);
+            [(p * f[1] - q * e[1]) / area, (q * e[0] - p * f[0]) / area]
+        };
+        Some(WaterPoint {
+            height,
+            normal: if length > 1e-6 { normal.map(|n| n / length) } else { [0.0, 1.0, 0.0] },
+            water_type: self.water_type,
+            layers: self.layers,
+            weights: std::array::from_fn(|i| mix(&|v| f32::from(v.weights[i]) / 255.0)),
+            texture_rows: [row(0), row(1)],
+        })
+    }
+
+    /// The highest triangle over world `(x, z)`: the height there, its corners, and the share of each in the point.
+    fn triangle_at(&self, x: f32, z: f32) -> Option<(f32, [u32; 3], [f32; 3])> {
+        let mut found: Option<(f32, [u32; 3], [f32; 3])> = None;
         for t in self.indices.as_chunks::<3>().0 {
             let [a, b, c] = t.map(|i| self.vertices[i as usize].position);
             let area = (b[0] - a[0]) * (c[2] - a[2]) - (c[0] - a[0]) * (b[2] - a[2]);
@@ -85,7 +128,9 @@ impl WaterMesh {
                 continue;
             }
             let y = a[1] + u * (b[1] - a[1]) + v * (c[1] - a[1]);
-            found = Some(found.map_or(y, |f| f.max(y)));
+            if found.is_none_or(|f| y > f.0) {
+                found = Some((y, *t, [1.0 - u - v, u, v]));
+            }
         }
         found
     }
@@ -183,6 +228,19 @@ pub(super) mod tests {
         assert_eq!((w.height_at(1.0, 1.0), w.height_at(8.0, 8.0)), (Some(10.0), Some(14.0)));
         assert!((w.height_at(6.0, 6.0).unwrap() - 12.0).abs() < 1e-4);
         assert_eq!((w.height_at(-0.1, 4.0), w.height_at(4.0, 8.1)), (None, None));
+    }
+
+    #[test]
+    fn tells_of_a_point_of_its_surface() {
+        let w = read(&square(0.0, 10.0, 0.0)).unwrap().remove(0);
+        // Its picture goes once across its 8 m, u along X and v along Z.
+        for (x, z) in [(1.0, 1.0), (7.0, 6.0)] {
+            let p = w.point_at(x, z).unwrap();
+            assert_eq!((p.height, p.normal, p.water_type), (10.0, [0.0, 1.0, 0.0], 7));
+            assert!(p.weights.iter().zip([200.0, 40.0, 0.0, 15.0]).all(|(a, b)| (a * 255.0 - b).abs() < 1e-3));
+            assert_eq!(p.texture_rows, [[0.125, 0.0], [0.0, 0.125]]);
+        }
+        assert_eq!(w.point_at(9.0, 1.0), None);
     }
 
     #[test]
