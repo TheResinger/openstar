@@ -2,12 +2,16 @@
 //! one: it keeps the scene behind it first, whose colour and depth the surface needs, then draws the sheets over it with
 //! their own depth. With the eye under water a last pass lays the water's fog over all that is seen from there.
 
+use std::collections::HashSet;
+
 use openstar_vfs::area::{self, Area};
 use openstar_vfs::sky::fog::SkyFog;
 
 use super::particle_pass::{blend_state, write_image};
 use super::telegraphs::create_mask;
+use super::world_view::evict::Retiring;
 use super::*;
+use crate::gpu_memory::LastUse;
 use crate::post::SCENE_FORMAT;
 use crate::water::{Draw, LayerState, TileWater, Vertex, WaterFog, WaterTables, MAX_FOGS, MAX_LAYERS};
 use crate::world::TileId;
@@ -109,6 +113,8 @@ pub(super) struct WaterPass {
     textures: HashMap<String, Option<GpuImage>>,
     /// Set 1 by the layers it holds; `None` for one that could not be made.
     materials: HashMap<[u32; 5], Option<vk::DescriptorSet>>,
+    materials_used: LastUse<[u32; 5]>,
+    pub(super) retiring: Retiring,
     /// The fog of the water the eye is in, if it is in any.
     pub(super) eye_in: Option<u32>,
 }
@@ -139,6 +145,8 @@ impl WaterPass {
             retired: Vec::new(),
             textures: HashMap::new(),
             materials: HashMap::new(),
+            materials_used: LastUse::default(),
+            retiring: Retiring::default(),
             eye_in: None,
         };
         let (vertex, fragment) = (vk::ShaderStageFlags::VERTEX, vk::ShaderStageFlags::FRAGMENT);
@@ -268,6 +276,7 @@ impl WaterPass {
             destroy_image(&self.device, &self.allocator, image);
         }
         self.materials.clear();
+        self.retiring.clear(&self.device, &self.allocator);
         let _ = unsafe {
             self.device.reset_descriptor_pool(self.material_pool, vk::DescriptorPoolResetFlags::empty())
         };
@@ -282,13 +291,13 @@ impl WaterPass {
         }
         let layouts = [self.texture_layout];
         let info = vk::DescriptorSetAllocateInfo::default().descriptor_pool(self.material_pool).set_layouts(&layouts);
-        let set = match unsafe { self.device.allocate_descriptor_sets(&info) } {
+        let set = self.retiring.spare.pop().or_else(|| match unsafe { self.device.allocate_descriptor_sets(&info) } {
             Ok(sets) => Some(sets[0]),
             Err(e) => {
                 log::warn!("water: no set for layers {layers:?}: {e}");
                 None
             }
-        };
+        });
         if let Some(set) = set {
             for (i, &layer) in layers.iter().enumerate() {
                 for (kind, path) in self.tables.textures(layer).into_iter().enumerate() {
@@ -299,6 +308,20 @@ impl WaterPass {
             }
         }
         self.materials.insert(layers, set);
+    }
+
+    /// Let go of the sets of layers no tile's water has had for `keep` seconds at `now`, and of the textures none left has.
+    pub(super) fn let_go(&mut self, now: f32, keep: f32) {
+        let used = self.tiles.values().flat_map(|t| &t.draws).map(|d| d.material.layers).collect();
+        let gone = self.materials_used.stale(self.materials.keys().copied(), &used, now, keep);
+        if gone.is_empty() {
+            return;
+        }
+        let sets = gone.iter().filter_map(|layers| self.materials.remove(layers).flatten()).collect();
+        let left: HashSet<&str> = self.materials.keys().flatten().flat_map(|&layer| self.tables.textures(layer)).collect();
+        let images = self.textures.extract_if(|path, _| !left.contains(path.as_str())).filter_map(|(_, image)| image);
+        let images = images.collect();
+        self.retiring.add(images, sets);
     }
 
     /// The tiles whose water is in view and within reach.

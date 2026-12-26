@@ -26,7 +26,7 @@ use crate::structure::{self, Building, BuildingRef};
 use crate::world::{LoadedBuilding, LoadedModel, LoadedTile, TileId, WorldDef};
 
 #[path = "evict.rs"]
-mod evict;
+pub(super) mod evict;
 
 /// Near plane in the world. **PROVISIONAL**: not traced.
 pub(crate) const WORLD_NEAR: f32 = 0.25;

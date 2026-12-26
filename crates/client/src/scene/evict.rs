@@ -7,6 +7,9 @@
 //! go with the last model that has them ([`super::PathCache`]). Kept for the world's life they filled a card of 12 GiB
 //! within a few flights over one continent.
 //!
+//! The textures of the water, the clutter and the particles, the clutter's models and the clouds' go by the same rule, each
+//! pass knowing what it draws with.
+//!
 //! What goes has to be read again when it is next wanted, so [`Scene::world_let_go`] says what went, and those that read
 //! each thing once ([`crate::world::Streamer`], [`crate::entities::Entities`]) forget they had.
 
@@ -27,10 +30,53 @@ pub(super) struct Keeping {
     held: LastUse<Arc<str>>,
     effects: LastUse<Arc<str>>,
     ground: LastUse<u32>,
+    clouds: LastUse<Arc<str>>,
     /// What was made again for having come out short of memory once: it stays as it then is.
     retried: HashSet<Arc<str>>,
     /// What went since [`Scene::world_let_go`] last said.
     pub gone: Gone,
+}
+
+/// Images and descriptor sets nothing draws with any more, until no frame in flight can be drawing with them either.
+#[derive(Default)]
+pub(in crate::scene) struct Retiring {
+    waiting: Vec<(usize, (Vec<GpuImage>, Vec<vk::DescriptorSet>))>,
+    /// Sets that can be written again.
+    pub spare: Vec<vk::DescriptorSet>,
+}
+
+impl Retiring {
+    pub fn add(&mut self, images: Vec<GpuImage>, sets: Vec<vk::DescriptorSet>) {
+        if !images.is_empty() || !sets.is_empty() {
+            self.waiting.push((FRAMES_IN_FLIGHT + 1, (images, sets)));
+        }
+    }
+
+    /// Free what no frame draws with any more. Call once a frame.
+    pub fn frame(&mut self, device: &ash::Device, allocator: &Arc<Mutex<Allocator>>) {
+        for (images, sets) in due(&mut self.waiting) {
+            images.into_iter().for_each(|image| destroy_image(device, allocator, Some(image)));
+            self.spare.extend(sets);
+        }
+    }
+
+    /// Free all of it; the sets go with their pool. The GPU must be idle.
+    pub fn clear(&mut self, device: &ash::Device, allocator: &Arc<Mutex<Allocator>>) {
+        let images = self.waiting.drain(..).flat_map(|(_, (images, _))| images);
+        images.for_each(|image| destroy_image(device, allocator, Some(image)));
+        self.spare.clear();
+    }
+
+    /// How many sets wait.
+    pub fn sets(&self) -> usize {
+        self.waiting.iter().map(|(_, (_, sets))| sets.len()).sum()
+    }
+}
+
+/// Count one frame off those `waiting`, and take out the ones that have waited theirs.
+fn due<T>(waiting: &mut Vec<(usize, T)>) -> Vec<T> {
+    waiting.iter_mut().for_each(|(left, _)| *left = left.saturating_sub(1));
+    waiting.extract_if(.., |(left, _)| *left == 0).map(|(_, t)| t).collect()
 }
 
 /// What the world let go of, which has to be read again to be shown again.
@@ -69,13 +115,28 @@ impl Scene {
     /// went since the last call. Call once a frame.
     pub fn world_let_go(&mut self, used: f32) -> Gone {
         let now = self.start.elapsed().as_secs_f32();
+        self.clutter_pass.retiring.frame(&self.device, &self.allocator);
+        if let Some(pass) = &mut self.water_pass {
+            pass.retiring.frame(&self.device, &self.allocator);
+        }
+        if let Some(pass) = &mut self.particle_pass {
+            pass.retiring.frame(&self.device, &self.allocator);
+        }
         let Some(w) = &mut self.world else { return Gone::default() };
         let since = now - w.keeping.looked;
         // An allocation that fails every frame has it looked for once a second.
         let short = since >= EVERY_SHORT && gpu_memory::take_shortage();
         if short || since >= EVERY {
             w.keeping.looked = now;
-            w.let_go(now, if short { 0.0 } else { gpu_memory::keep_seconds(used) });
+            let keep = if short { 0.0 } else { gpu_memory::keep_seconds(used) };
+            w.let_go(now, keep);
+            self.clutter_pass.let_go(now, keep);
+            if let Some(pass) = &mut self.water_pass {
+                pass.let_go(now, keep);
+            }
+            if let Some(pass) = &mut self.particle_pass {
+                pass.let_go(&self.particle_draws, now, keep);
+            }
             if short {
                 w.make_again();
             }
@@ -118,6 +179,7 @@ impl WorldView {
         let effects = self.effect_models.iter().filter(|(_, mesh)| mesh.is_some_and(|m| playing.contains(&m)));
         let effects: HashSet<Arc<str>> = effects.map(|(path, _)| path.clone()).collect();
         let ground: HashSet<u32> = self.tile_layers.values().flatten().copied().collect();
+        let clouds = self.skies.cloud_models_drawn();
 
         let k = &mut self.keeping;
         let models = k.models.stale(self.models.keys().cloned(), &models, now, keep);
@@ -125,6 +187,8 @@ impl WorldView {
         let figures = k.figures.stale(self.characters.keys().cloned(), &figures, now, keep);
         let held = k.held.stale(self.held.keys().cloned(), &held, now, keep);
         let ground = k.ground.stale(self.ground.keys().copied(), &ground, now, keep);
+        let clouds = k.clouds.stale(self.skies.cloud_models(), &clouds, now, keep);
+        self.retired_meshes.extend(self.skies.drop_cloud_models(&clouds).map(|mesh| (FRAMES_IN_FLIGHT + 1, mesh)));
         let buildings = k.buildings.stale(self.buildings.keys().map(|key| key.as_str().into()), &buildings, now, keep);
 
         if !models.is_empty() || !figures.is_empty() || !effects.is_empty() || !ground.is_empty() {
@@ -237,6 +301,15 @@ impl WorldView {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn what_retires_waits_its_frames() {
+        let mut waiting = vec![(2, 'a'), (1, 'b')];
+        assert_eq!(due(&mut waiting), ['b']);
+        waiting.push((3, 'c'));
+        assert_eq!(due(&mut waiting), ['a']);
+        assert_eq!((due(&mut waiting), due(&mut waiting), waiting.len()), (vec![], vec!['c'], 0));
+    }
 
     #[test]
     fn what_stays_moves_up_over_what_goes() {

@@ -29,7 +29,7 @@ use openstar_lua::openstar_ui::zone_map::MAP_SIZE;
 use openstar_lua::openstar_ui::{DrawList, PreviewId, TexRef};
 use openstar_vfs::FileSystem;
 
-use crate::gpu_memory;
+use crate::gpu_memory::{self, LastUse};
 use crate::movies::MovieView;
 use crate::scene::{texture_barrier, upload_buffer, GpuBuffer, PreviewView, FRAMES_IN_FLIGHT};
 use crate::ui_movie::{self, MoviePass};
@@ -42,6 +42,9 @@ const MAX_TEXTURES: u32 = 2048;
 const MAX_MAP_TILES: usize = 18;
 /// How long a texture there was no memory for is left out before it is read again.
 const TRY_AGAIN: Duration = Duration::from_secs(5);
+/// How long a texture stays that is not drawn, and how often it is looked for such, in seconds.
+const KEEP: f32 = 300.0;
+const LOOK: f32 = 5.0;
 
 /// One vertex; must match `VsIn` in ui.wgsl.
 #[repr(C)]
@@ -121,7 +124,7 @@ struct Draw {
 /// A costume window's texture and its mask, as a descriptor set is made for them.
 type PreviewKey = (PreviewId, u64, Option<Arc<str>>);
 
-/// Decoded texture from the loader thread: path, then (width, height, RGBA).
+/// A texture read by the loader thread, by path.
 type Decoded = (Arc<str>, Option<openstar_vfs::tex::Levels>);
 
 pub struct UiRenderer {
@@ -154,6 +157,10 @@ pub struct UiRenderer {
     masked: HashMap<(vk::DescriptorSet, Arc<str>), vk::DescriptorSet>,
     /// The minimap tiles in `textures`.
     map_tiles: HashSet<Arc<str>>,
+    /// Since when, and when each of `textures` was last seen drawn.
+    start: Instant,
+    looked: f32,
+    used: LastUse<Arc<str>>,
     draws: Vec<Draw>,
 }
 
@@ -281,6 +288,9 @@ impl UiRenderer {
             retired_sets: Default::default(),
             masked: HashMap::new(),
             map_tiles: HashSet::new(),
+            start: Instant::now(),
+            looked: 0.0,
+            used: LastUse::default(),
             draws: Vec::new(),
         })
     }
@@ -544,6 +554,7 @@ impl UiRenderer {
             keep
         });
         self.trim_map_tiles(&drawn_tiles);
+        self.let_go(list);
         if verts.is_empty() {
             return Ok(());
         }
@@ -682,6 +693,23 @@ impl UiRenderer {
             }
             false
         });
+    }
+
+    /// Let go of the textures that were not drawn for [`KEEP`] seconds: a window that is opened again after longer has its
+    /// pictures read again, as the first time.
+    fn let_go(&mut self, list: &DrawList) {
+        let now = self.start.elapsed().as_secs_f32();
+        if now - self.looked < LOOK {
+            return;
+        }
+        self.looked = now;
+        let ready = self.textures.iter().filter(|(_, t)| matches!(t, TexState::Ready(_))).map(|(path, _)| path.clone());
+        for path in self.used.stale(ready, &textures_of(list), now, KEEP) {
+            self.map_tiles.remove(&path);
+            if let Some(TexState::Ready(t)) = self.textures.remove(&path) {
+                self.retired[self.slot].push(t);
+            }
+        }
     }
 
     fn receive_textures(&mut self, queue: vk::Queue, pool: vk::CommandPool) {
@@ -1005,6 +1033,22 @@ pub(crate) fn color_range() -> vk::ImageSubresourceRange {
     }
 }
 
+/// The textures `list` is drawn with, its masks' too.
+fn textures_of(list: &DrawList) -> HashSet<Arc<str>> {
+    let mut paths = HashSet::new();
+    for (i, q) in list.quads.iter().enumerate() {
+        match &q.tex {
+            TexRef::Glyphs => {}
+            TexRef::Texture(path) | TexRef::MapTile(path) => drop(paths.insert(path.clone())),
+            TexRef::ZoneMap(picture) => drop(paths.insert(picture.art.clone())),
+            TexRef::Preview { mask, .. } => paths.extend(mask.as_ref().map(|m| m.texture.clone())),
+            TexRef::Movie(picture) => paths.extend([&picture.overlay, &picture.mask].into_iter().flatten().cloned()),
+        }
+        paths.extend(list.alpha_mask(i).map(|m| m.texture.clone()));
+    }
+    paths
+}
+
 /// Read and decode a UI texture. The localised archive is tried first.
 fn decode_texture(fs: &FileSystem, path: &str) -> Option<openstar_vfs::tex::Levels> {
     let bytes = ["ClientDataEN", "ClientData"]
@@ -1128,6 +1172,16 @@ pub(crate) fn build_pipeline(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use openstar_lua::openstar_ui::{Quad, Rect};
+
+    #[test]
+    fn a_lists_textures_are_its_quads() {
+        let quad = |tex| Quad { dst: Rect::default(), src: Rect::default(), tile: None, tex, color: [1.0; 4] };
+        let mut list = DrawList::default();
+        let texs = [TexRef::Glyphs, TexRef::Texture("a".into()), TexRef::MapTile("tile".into()), TexRef::Texture("a".into())];
+        list.quads.extend(texs.into_iter().map(quad));
+        assert_eq!(textures_of(&list), ["a", "tile"].map(Arc::from).into());
+    }
 
     #[test]
     fn the_shader_compiles_and_its_push_constants_are_laid_out_for_it() {
