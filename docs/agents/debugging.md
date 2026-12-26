@@ -178,8 +178,8 @@ The renderer can be checked without anyone looking at the screen:
   `"22 -3536 -762 -3600"` for rain. `OPENSTAR_NO_FOG=1` leaves out the fog and the land past the view distance.
   `OPENSTAR_NO_CLUTTER=1` leaves out the grass and stones on the ground (`clutter.rs`), and the profile counts what is drawn of them.
   `OPENSTAR_NO_WATER=1` leaves out the water. Find some with
-  `vfs_ls <Patch dir> water:Map/Eastern`, which lists every sheet of a map with its box; an offline player sinks, so stand in the
-  shallows (`OPENSTAR_WORLD="51 2400 -920 -2800"`) or capture early. The log target `openstar::weather` at debug names the models that play.
+  `vfs_ls <Patch dir> water:Map/Eastern`, which lists every sheet of a map with its box: a stream (`OPENSTAR_WORLD="51 2400 -920 -2800"`), or
+  the shore of a deep lake to swim in, east of `OPENSTAR_WORLD="51 4160 -948 -640 -1.57"`. The log target `openstar::weather` at debug names the models that play.
 - `RUST_LOG=info,openstar::scene=debug,openstar::world=debug` also names each building a tile places, with where it stands,
   and how many parts it was read as (`structure.rs`).
 - `OPENSTAR_AUTO_LOGIN=<character index or name>` logs the window client in
@@ -191,9 +191,11 @@ The renderer can be checked without anyone looking at the screen:
   `WM_KEYDOWN`; `PrintWindow` with flag 3 takes the picture): the posted mouse stays on the PreGame stage although the real
   one is elsewhere.
 - `OPENSTAR_DRIVE=<file>` runs the lines another program appends to that file in the window client once a world is in
-  (`drive.rs`), and logs what they give to the target `drive`: `lua <code>` (`lua return ...` prints), `pos`, `near [<n>]` (the units
+  (`drive.rs`), and logs what they give to the target `drive`: `lua <code>` (`lua return ...` prints), `pos` (with the state, mode and
+  velocity the server is told), `near [<n>]` (the units
   nearby with their names and places), `walk <x> <z> [<within m>]` (runs there as autorun does, with collision; it says when it is there or
-  stuck), `way <within m> <x> <z> <x> <z> ...` (the same from corner to corner without a stop, as for a ride), `face <x> <z> [<pitch>]`, `stop`, `activate <unit id>` (0x0097, whether or not the unit offers it here) and
+  stuck), `way <within m> <x> <z> <x> <z> ...` (the same from corner to corner without a stop, as for a ride), `face <x> <z> [<pitch>]`, `hold <InputAction id>` and `release <InputAction id>`
+  (as if the action's key were down, for the figure's move: 24 forward, 36 jump, 150 down in the water), `stop`, `activate <unit id>` (0x0097, whether or not the unit offers it here) and
   `csi <casting id> <Spell4Base id>` (0x0805: a client-side interaction that went well). With `OPENSTAR_DRIVEN=1` for the keys and clicks a
   script can play a session through.
 - `RUST_LOG=info,messages=trace` prints every world message whole, both ways.

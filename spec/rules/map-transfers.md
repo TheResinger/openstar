@@ -274,9 +274,9 @@ When the local player controls their unit (`unit + 0xd50 == 1`, `world + 0x7b48 
 2. **Water Submergence & `Swim` (`R13D = 1`) vs. `Land` (`R13D = 0`) Hysteresis (`0x1403a5999..0x1403a5a43`):**
    - `vt[+0x1b8]` populates `terrain_y` (`[RBP + 0x100]`) and `water_surface_y` (`[RBP + 0x170]`, `0` / `-FLT_MAX` if dry).
    - **Entering `Swim` (`0x1403a59d8..0x1403a59fb`):** if `unit_y < water_surface_y` **and** `(water_surface_y - terrain_y) > submerge_depth_threshold` (`XMM10` = `[RSP + 0x68]`, scaled from unit height), sets `R13D = 1` (`Swim`) `[code]`.
-   - **Staying in `Swim` Hysteresis (`0x1403a5a1e..0x1403a5a35`):** if already swimming (`R12D != 0`) and `(unit_y + swim_exit_margin) < water_surface_y` (`[RSP + 0x48]`), stays `R13D = 1`; otherwise (or on dry land where no water plane exists above `unit_y`), sets **`R13D = 0` (`Land`)** `[code]`.
+   - **In shallower water (`0x1403a5a1e..0x1403a5a35`):** with a move held (`R12D != 0`, the frame's own move) and `(unit_y + middle) < water_surface_y` (`[RSP + 0x48]`), `R13D = 1` too; otherwise (or on dry land where no water plane exists above `unit_y`), sets **`R13D = 0` (`Land`)** `[code]`. Both heights are in [swimming.md](swimming.md) §1.
 3. **State Bits Computed (`0x1403a5a67..0x1403a5ca6`):**
-   - `0x001` (`Stationary`) when `|velocity|^2 < threshold` and not swimming (`R12D == 0`); `0x002` (`Moving`) when `|move|^2 > threshold` `[code]`.
+   - `0x001` (`Stationary`) when `|velocity|^2 < threshold` and no move is held (`R12D == 0`); `0x002` (`Moving`) when `|move|^2 > threshold` `[code]`.
    - **`0x080` (`Pitch3DMode`, bit 7 at `0x1403a5ad0`):** set iff `R13D == 1` (`Swim`) or `R13D == 3` (`Fly`) (`((R13D - 1) & ~2) == 0`) `[code]`.
    - `0x100` (`Grounded`, bit 8 at `0x1403a5b27`) when on ground (`RSI + 0x88 == 0 && R13D != 3` and bit 7 clear); `0x004`/`0x008` (`Airborne`/`Falling`), `0x040` (`Jumping`), `0x800` (`Sprinting`) `[code]`.
    - **`0x200` (`InWater`, bit 9 at `0x1403a5ca6`):** set whenever `water_surface_y > unit_y` (even when wading in shallow water with `R13D == 0`!) `[code]`.

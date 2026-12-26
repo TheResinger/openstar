@@ -190,7 +190,7 @@ Each chunk is a 4-byte tag, a `u32` size and that many bytes. All numbers are li
 | `DIDX` | media in the bank: `u32` ID, `u32` offset in `DATA`, `u32` size, each |
 | `DATA` | the media files |
 | `HIRC` | `u32` count, then each object: `u8` type, `u32` size, the body (its `u32` ID first) |
-| `STMG` | only in `Init` (`FUN_140841040`): `f32` volume threshold, `u16` most voices; the state groups and the switch groups that follow a parameter (each: 8 bytes, `u32` count, 12 bytes per entry); then `u32` count of game parameters: `u32` ID, `f32` default |
+| `STMG` | only in `Init` (`FUN_140841040`): `f32` volume threshold, `u16` most voices; the state groups and the switch groups that follow a parameter (each: `u32` group, `u32` parameter, `u32` count, entries of `f32` from which value on, `u32` switch, `u32` curve, always 9, constant); then `u32` count of game parameters: `u32` ID, `f32` default |
 | `STID`, `ENVS` | bank names, environments: not used |
 
 ## 3. Objects (`FUN_1408413c0`)
@@ -677,8 +677,7 @@ the one before if it has one, else that one's own stop event, else a 500 ms fade
 after it last started at the soonest.
 
 It is **night** outside 20000 to 75600 seconds of the world's time of day (05:33 to 21:00), which 0x0845
-([ServerTimeOfDay](../protocol/0x0845-ServerTimeOfDay.md)) sets. Ours takes it as day before that message, and does not
-know when the camera is under water: **PROVISIONAL**.
+([ServerTimeOfDay](../protocol/0x0845-ServerTimeOfDay.md)) sets. Ours takes it as day before that message: **PROVISIONAL**.
 
 `FUN_1406139c0` also sets two **state groups** each frame:
 
@@ -715,7 +714,7 @@ row is the buzzing of three insect creatures `[table]`. Ours does not play it ye
 
 A `SoundContext` of type 3 names a
 `SoundStates.tbl` row, whose `soundGroupHash` is set to its `nameHash`; 0x56 and 0x57 post an event as the camera goes
-under water and comes out.
+under water and comes out (`Game_State_Set_LPF_Underwater`, `Game_State_Set_LPF_Abovewater`: a splash of their own).
 
 ## 8. The units' sounds
 
@@ -817,7 +816,9 @@ swimming, 67 `LandRun`, 68 `RunStart`, 69, 70 shuffles, 71 stop; item and sequen
 
 **Water.** The row's `flags` against where the unit is: dry (0), in shallow water (3, less than half the unit's height
 deep), in deep water (6). A row plays when `((~ctx & 2 | ctx & 5) & (flags ^ 2)) != 0`: flag 2 unset for dry ground,
-1 shallow, 4 deep `[code]`. Ours knows no water, and takes every unit to be on dry ground: **PROVISIONAL**.
+1 shallow, 4 deep `[code]`. The depth is the surface's height over the ground, and half the unit's middle the bound between
+the two (`0x140472aed` to `0x140472b30`; [swimming.md](swimming.md) §1) `[code]`. A unit's splashes are in
+[swimming.md](swimming.md) §8.
 
 **Ground.** The event casts a ray from half the unit's height (`unit + 0x570` at its size, `+0x12c4`) above its feet to
 as far below them (`CScene` vtable `+0x1b0`, flags `0x8009`, `0x140472820` to `0x140472a36`). It meets the terrain and the props'

@@ -154,14 +154,17 @@ built (spec §6.9, §6.10). What is left:
 - **Unknown tests.** The visibility test `FUN_140466b90`, a few unit flags and the actor test of the tab target
   are skipped, as is the mount redirect of `SetTarget`. Automatic mouse mode is always off.
 - **The drop range.** With `player.stickyTargeting` off the client drops a target past GameFormula 1009's range.
-- **Motion bits.** Sitting, lying down, swimming and sprinting are not set; running is our run motion.
+- **Motion bits.** Sitting, lying down and sprinting are not set; running is our run motion.
 - **Sound.** The target sounds (0x27, 0x5c) do not play.
 
 ### 5. How movement and the camera feel
 
 - The client's movement handlers only time the held flags (§6.6); its movement update (§6.7) turns them into a
   move. `play.rs` follows its directions, speeds, autorun, walk, jump and double jump, but reads the down flags directly: the
-  GameFormula 493 timers, swimming and flying are not modelled.
+  GameFormula 493 timers and flying are not modelled.
+- In deep water the figure swims (`spec/rules/swimming.md`): the move goes along the camera's pitch as MouseTurn or the walk
+  sets it, Jump held rises, a jump near the surface leaps out, and MoveDown (150) dives. No input map binds MoveDown; the
+  Keybind window can.
 - The camera follows `spec/rules/camera.md` (`world_camera.rs`): MouseTurn turns the figure, MouseLook looks around
   it, both together run forward, and the turn keys strafe while MouseTurn is down. The look keys (41 to 44), lean and
   shake are not built.
