@@ -303,6 +303,7 @@ impl StageModels {
             (Arc::clone(&self.fs), self.done.0.clone(), rig.model.clone(), path.to_owned());
         let spawned = std::thread::Builder::new().name("stage-model".into()).spawn(move || {
             costume::apply_geoset_gating(&mut model, &[], &name);
+            crate::particles::free_glow(&mut model);
             let textures = DecodedTextures::decode_all(Arc::clone(&fs), std::slice::from_ref(&model));
             let fx = (!model.effects.is_empty()).then(|| FxModel::load(&fs, &name));
             let fx = fx.transpose().unwrap_or_else(|e| {

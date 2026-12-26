@@ -40,6 +40,8 @@ pub(super) struct StageSky {
     pub(super) meshes: Vec<Mesh>,
     animators: Vec<Option<PropAnimator>>,
     pub(super) light: ModelLighting,
+    /// The bands its dome adds to that.
+    dome: openstar_vfs::sky::fog::Gradient,
     pool: vk::DescriptorPool,
 }
 
@@ -381,7 +383,7 @@ impl Scene {
             let path = backdrop::sky_path(fs, id).ok_or_else(|| anyhow!("not in WorldSky.tbl"))?;
             let pool = create_descriptor_pool(&self.device, 512)?;
             let built = || -> Result<StageSky> {
-                let (models, light, _) = load_sky_meshes(
+                let (models, light, sky) = load_sky_meshes(
                     &|p| Ok(std::borrow::Cow::Owned(fs.read(p)?)),
                     &path,
                     time,
@@ -390,6 +392,7 @@ impl Scene {
                 // The dome goes first: everything else draws over it.
                 let dome = build_dome_mesh(&self.device, &self.allocator, &self.shared_sets())?;
                 let (mut meshes, mut animators) = (vec![dome], vec![None]);
+                let dome = sky.dome_gradient(time);
                 for (mesh, animator, _) in models {
                     meshes.push(mesh);
                     animators.push(animator);
@@ -398,7 +401,7 @@ impl Scene {
                     "scene: sky {path} at {time}: model SH DC {:?}, light {:?} toward {:?}",
                     light.sh[0], light.light_colour, light.light_dir
                 );
-                Ok(StageSky { id, time, meshes, animators, light, pool })
+                Ok(StageSky { id, time, meshes, animators, light, dome, pool })
             };
             built().inspect_err(|_| unsafe { self.device.destroy_descriptor_pool(pool, None) })
         };
@@ -637,7 +640,7 @@ impl Scene {
         if file.model.indices.is_empty() {
             return;
         }
-        m.states = MeshStates::of(&file.model);
+        m.states = MeshStates::of_stage(&file.model);
         let built = create_descriptor_pool(&self.device, world_view::sets_needed(&file.model) + 1).and_then(|pool| {
             self.build_creature(&file.model, &file.textures, &[], LayeredMaterials::All, models.fs(), pool)
                 .inspect_err(|_| unsafe { self.device.destroy_descriptor_pool(pool, None) })
@@ -720,7 +723,7 @@ impl Scene {
         for m in v.actors.values_mut().filter(|m| m.seen) {
             // The part of a sequence that blends in over another is not told apart: the last one's time counts.
             m.submeshes = match (&m.states, &m.clip) {
-                (Some(states), Some(clip)) => states.at(clip.track_time(elapsed_ms)),
+                (Some(states), Some(clip)) => states.at_layers(&[(clip.track_time(elapsed_ms), 1.0)]),
                 _ => Vec::new(),
             };
             let Some(c) = &mut m.drawn else { continue };
@@ -810,6 +813,7 @@ impl Scene {
             lighting.lights.clear();
             lighting.lights.extend(v.actors.values().flat_map(|m| &m.lit).take(MAX_LIGHTS));
             lighting.grid = LightGrid::new(&lighting.lights, &camera, aspect, far);
+            lighting.fog = sky.map_or_else(fog::FogBlock::default, |s| fog::FogBlock::dome(&s.dome));
             let offset = lighting.write(sky.map_or(&DARK, |s| &s.light), None, &worlds, &ItemLooks::default(), self.slot);
             ((lighting.set, offset), submeshes)
         };
