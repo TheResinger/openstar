@@ -1322,14 +1322,19 @@ impl WorldSession {
                 });
                 if let Some(p) = last_position(&c.commands).filter(|_| aboard.unwrap_or(0) == 0) {
                     log::info!("world: the server moved us to {p:?}");
-                    self.position = Vec3::from_array(p);
-                    self.body = Body { position: self.position, grounded: true, ..Default::default() };
-                    self.sent = None;
-                    self.snap_next = true;
+                    self.put(Vec3::from_array(p));
                 }
             }
             _ => {}
         }
+    }
+
+    /// Put the player at `position`, wherever it was.
+    pub fn put(&mut self, position: Vec3) {
+        self.position = position;
+        self.body = Body { position, grounded: true, ..Default::default() };
+        self.sent = None;
+        self.snap_next = true;
     }
 
     /// An input action going down or up (`spec/rules/key-bindings.md` §6).
