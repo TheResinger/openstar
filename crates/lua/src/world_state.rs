@@ -457,6 +457,7 @@ impl Units {
     /// (`FUN_140448be0`, no hint) finds where the player stands, when there is one, then `PlayerEnteredWorld`. The
     /// host gives the player's position and zone first.
     pub fn entered_world(&self) {
+        self.login_data_ends();
         self.in_world.set(true);
         let world = self.communicator.borrow().world;
         if let Some(zone) = self.player().and_then(|_| self.current_map_zone(world, None)) {

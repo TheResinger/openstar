@@ -335,6 +335,8 @@ pub struct Units {
     requests: RefCell<Vec<ClientRequest>>,
     /// Apollo events to fire, until the host fires them (`crate::ui_event`).
     pub(crate) ui_events: RefCell<Vec<UiEvent>>,
+    /// Where among them the documents of a new UI are ready ([`Units::login_data_ends`]).
+    pub(crate) documents_at: Cell<crate::ui_event::DocumentsAt>,
     /// The UI manager's throttled events (`crate::ui_throttle`).
     pub(crate) throttle: RefCell<crate::ui_throttle::Throttle>,
     /// The reward properties 0x092C changed since the last `UpdateRewardProperties` (UI manager `+0x17b0`).
@@ -1116,6 +1118,7 @@ impl Units {
             new_items: RefCell::default(),
             requests: RefCell::new(Vec::new()),
             ui_events: RefCell::new(Vec::new()),
+            documents_at: Cell::default(),
             throttle: RefCell::default(),
             changed_reward_properties: RefCell::default(),
             in_world: Cell::new(false),

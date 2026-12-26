@@ -1399,11 +1399,8 @@ impl App {
                 self.login.world = Some(cw);
                 // The client builds the in-game UI as the first 0x00AD creates the world (`FUN_1403e68f0` ->
                 // `FUN_140538fd0`), before the player's unit is known. A later 0x00AD keeps the UI.
-                // **PROVISIONAL**: the documents' ready callbacks are left to the next frame's pump, by which time
-                // the messages that came with the 0x00AD have made the player's unit. Run at once, every addon found
-                // no player: SprintMeter's icon (shown in its form, hidden by a timer its set-up starts from the
-                // player) then stayed on screen, which the real client does not show. When the client's document
-                // job runs against 0x019B was not measured.
+                // The documents' ready callbacks are left to the next frame's pump, by which time the messages that
+                // came with the 0x00AD have made the player's unit, as in the client (`spec/rules/ui-lifecycle.md` §1.1).
                 if let (Some(screen), Some(game)) = (&self.characters, &self.game) {
                     screen.set_units(Rc::clone(&game.units));
                 }
@@ -1499,15 +1496,21 @@ impl ApplicationHandler for App {
         event: WindowEvent,
     ) {
         // Drain network events into the client state and the UI.
-        let events: Vec<NetEvent> = self
-            .net
-            .as_ref()
-            .map(|h| h.events.try_iter().collect())
-            .unwrap_or_default();
-        if !events.is_empty() {
+        loop {
+            let events: Vec<NetEvent> =
+                self.net.as_ref().map(|h| h.events.try_iter().collect()).unwrap_or_default();
+            if events.is_empty() {
+                break;
+            }
+            let in_game = self.lua.screen() == Screen::InGame;
             let _t = frame_profile::span("net events");
             for ev in events {
                 self.on_net_event(ev);
+            }
+            // What came while the in-game UI was built belongs to the same frame: the player's own messages are among
+            // it, which the addons' documents count on (`spec/rules/ui-lifecycle.md` §1.1).
+            if in_game || self.lua.screen() != Screen::InGame {
+                break;
             }
         }
         // What the client counts as the player being there (`FUN_140047fc0`).

@@ -45,7 +45,10 @@ impl Units {
     fn apply_message(&self, msg: &AnyMessage) -> bool {
         match msg {
             AnyMessage::CombatLog(m) => self.apply_combat_log(m),
-            AnyMessage::RegisterWorldUnit(m) => self.register(m),
+            AnyMessage::RegisterWorldUnit(m) => {
+                self.login_data_ends();
+                self.register(m);
+            }
             // FUN_1403d98f0: an unknown id is ignored.
             AnyMessage::UnitDestroy(m) => {
                 self.remove(m.unit_id);
