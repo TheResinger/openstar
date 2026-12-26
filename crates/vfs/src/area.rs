@@ -244,9 +244,10 @@ pub fn decode_height(raw: u16) -> f32 {
 }
 
 /// Bit 15 of a raw height: the quad whose first corner it is has no ground
-/// (a hole). The collision gatherer `FUN_140388e70` skips such quads unless
-/// asked for them. **PROVISIONAL**: which corner flags the quad (read as the
-/// one at its lowest row and column).
+/// (a hole), the corner being the one at its lowest row and column: the land
+/// renderer puts no triangles there (`FUN_14037e410`), and the collision
+/// gatherer `FUN_140388e70` skips such quads unless asked for them. The mouths
+/// of caves are cut so.
 pub fn is_hole(raw: u16) -> bool {
     raw & 0x8000 != 0
 }

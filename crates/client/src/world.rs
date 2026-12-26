@@ -222,7 +222,8 @@ pub fn tile_maps(area: &Area) -> TileMaps {
 
 /// Mesh every cell of `area` that has a heightmap: 17 × 17 vertices 2 units
 /// apart per cell, each quad split along its (x+1, z)–(x, z+1) diagonal like
-/// [`TerrainCell::height_at`], wound counter-clockwise seen from above.
+/// [`TerrainCell::height_at`], wound counter-clockwise seen from above. The
+/// quads flagged as holes have no triangles.
 /// Normals are central differences, which reach into the heightmap's border
 /// (the neighbours' edge vertices), so they match across cell and tile seams.
 pub fn terrain_mesh(area: &Area, tile: TileId) -> TerrainMesh {
@@ -286,15 +287,24 @@ pub fn terrain_mesh(area: &Area, tile: TileId) -> TerrainMesh {
         let at = |x: usize, z: usize| base + (z * side + x) as u32;
         for z in 0..quads {
             for x in 0..quads {
+                // As the client fills a cell's index buffer (`FUN_14037e410`): a hole's quad has no triangles. The map
+                // cuts the ground so where the mouth of a cave or a cellar goes through it.
+                if cell.quad_is_hole(x as i32, z as i32) {
+                    continue;
+                }
                 let c = centres + (z * quads + x) as u32;
                 let (i00, i10, i01, i11) = (at(x, z), at(x + 1, z), at(x, z + 1), at(x + 1, z + 1));
                 // Counter-clockwise seen from above (+y), as before.
                 mesh.indices.extend_from_slice(&[c, i10, i00, c, i11, i10, c, i01, i11, c, i00, i01]);
             }
         }
+        let index_count = mesh.indices.len() as u32 - first_index;
+        if index_count == 0 {
+            continue; // nothing but holes
+        }
         mesh.cells.push(CellDraw {
             first_index,
-            index_count: mesh.indices.len() as u32 - first_index,
+            index_count,
             layers: cell.layers.unwrap_or([0; 4]),
         });
     }
@@ -1418,6 +1428,25 @@ mod tests {
         let mesh = terrain_mesh(&area, (64, 64));
         assert_eq!(mesh.vertices.len(), 17 * 17 + 16 * 16);
         assert_eq!(*mesh.indices.iter().max().unwrap(), 17 * 17 + 16 * 16 - 1);
+    }
+
+    #[test]
+    fn holes_are_left_out_of_the_ground() {
+        let side = area::CELL_VERTICES + 2;
+        let mut holed = cell(0, 0, |_, _| 0.0);
+        // The quad whose first corner is vertex (3, 5) alone; the border and the last row and column flag none here.
+        let heights = holed.heights.as_mut().unwrap();
+        for (vx, vz) in [(3, 5), (-1, 5), (16, 5), (3, 16)] {
+            heights[(vz + 1) as usize * side + (vx + 1) as usize] |= 0x8000;
+        }
+        let mut open = cell(1, 0, |_, _| 0.0);
+        open.heights.as_mut().unwrap().iter_mut().for_each(|h| *h |= 0x8000);
+        let area = Area { props: Vec::new(), cells: vec![holed, open] };
+        let mesh = terrain_mesh(&area, (64, 64));
+        assert_eq!(mesh.indices.len(), (16 * 16 - 1) * 12);
+        assert!(!mesh.indices.contains(&(17 * 17 + 5 * 16 + 3)), "the hole's centre is in no triangle");
+        assert!(mesh.indices.contains(&(17 * 17 + 5 * 16 + 2)));
+        assert_eq!(mesh.cells.len(), 1, "a cell of holes alone draws nothing");
     }
 
     #[test]
