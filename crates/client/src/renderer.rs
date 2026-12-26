@@ -14,6 +14,7 @@
 
 use crate::gpu_memory;
 use crate::graphics::GraphicsSettings;
+use crate::textures;
 use crate::post::{self, PostChain, PostOptions};
 use crate::scene::{Part, Scene, SceneTargets, FRAMES_IN_FLIGHT};
 use crate::movies::MovieView;
@@ -195,11 +196,16 @@ impl GfxContext {
         let mut features13 =
             vk::PhysicalDeviceVulkan13Features::default().dynamic_rendering(true).synchronization2(false);
         // Anisotropic filtering, where the device has it (`lod.textureFilter` 2).
-        let anisotropy = unsafe { instance.get_physical_device_features(physical_device) }.sampler_anisotropy != 0;
+        let has = unsafe { instance.get_physical_device_features(physical_device) };
+        let anisotropy = has.sampler_anisotropy != 0;
+        // DXT blocks, as every desktop device has.
+        let blocks = has.texture_compression_bc != 0;
+        textures::set_blocks(blocks);
+        textures::set_skip(graphics.texture_skip);
         let max_anisotropy = anisotropy.then(|| {
             unsafe { instance.get_physical_device_properties(physical_device) }.limits.max_sampler_anisotropy
         });
-        let features = vk::PhysicalDeviceFeatures::default().sampler_anisotropy(anisotropy);
+        let features = vk::PhysicalDeviceFeatures::default().sampler_anisotropy(anisotropy).texture_compression_bc(blocks);
         let device_info = vk::DeviceCreateInfo::default()
             .queue_create_infos(&queue_info)
             .enabled_extension_names(&device_ext)
@@ -552,6 +558,7 @@ impl GfxContext {
         if let Some(scene) = self.scene_idle_if(|s| s.shadow_map_differs(graphics.shadows)) {
             scene.set_shadows(graphics.shadows)?;
         }
+        textures::set_skip(graphics.texture_skip);
         if let Some(scene) = self.scene.as_mut() {
             scene.set_view_distance(graphics.view_distance, graphics.far_fog_distance);
             scene.set_shadows(graphics.shadows)?;

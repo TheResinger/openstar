@@ -122,7 +122,7 @@ struct Draw {
 type PreviewKey = (PreviewId, u64, Option<Arc<str>>);
 
 /// Decoded texture from the loader thread: path, then (width, height, RGBA).
-type Decoded = (Arc<str>, Option<(u32, u32, Vec<u8>)>);
+type Decoded = (Arc<str>, Option<openstar_vfs::tex::Levels>);
 
 pub struct UiRenderer {
     device: ash::Device,
@@ -699,8 +699,9 @@ impl UiRenderer {
         let ready: Vec<Decoded> = rx.try_iter().collect();
         for (path, result) in ready {
             let state = match result {
-                Some((w, h, rgba)) => {
-                    match self.create_texture(queue, pool, w, h, vk::Format::R8G8B8A8_UNORM, &rgba) {
+                Some(t) => {
+                    let format = crate::textures::format(t.texels);
+                    match self.create_texture(queue, pool, t.width, t.height, format, &t.levels[0]) {
                         Ok(tex) => TexState::Ready(tex),
                         // The UI goes without its picture rather than the client without its UI.
                         Err(e) => {
@@ -1005,17 +1006,11 @@ pub(crate) fn color_range() -> vk::ImageSubresourceRange {
 }
 
 /// Read and decode a UI texture. The localised archive is tried first.
-fn decode_texture(fs: &FileSystem, path: &str) -> Option<(u32, u32, Vec<u8>)> {
+fn decode_texture(fs: &FileSystem, path: &str) -> Option<openstar_vfs::tex::Levels> {
     let bytes = ["ClientDataEN", "ClientData"]
         .iter()
         .find_map(|a| fs.read(&format!("{a}://{path}")).ok())?;
-    match openstar_vfs::tex::decode(&bytes) {
-        Ok(t) => Some((t.width, t.height, t.rgba)),
-        Err(e) => {
-            log::warn!(target: "ui", "{path}: {e}");
-            None
-        }
-    }
+    crate::textures::of_ui(&bytes).map_err(|e| log::warn!(target: "ui", "{path}: {e}")).ok()
 }
 
 pub(crate) fn compile(device: &ash::Device, wgsl: &str) -> Result<vk::ShaderModule> {

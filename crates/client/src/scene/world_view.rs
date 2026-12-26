@@ -2667,11 +2667,9 @@ impl Scene {
             if self.world.as_ref().is_none_or(|w| w.ground.contains_key(&layer.id)) {
                 continue;
             }
-            let image = layer.colour.as_ref().and_then(|(width, height, mips)| {
-                let levels: Vec<&[u8]> = mips.iter().map(Vec::as_slice).collect();
-                GpuImage::upload_rgba_mips(
-                    &self.device, &self.allocator, self.queue, self.command_pool, *width, *height, &levels,
-                    "world.ground",
+            let image = layer.colour.as_ref().and_then(|colour| {
+                GpuImage::upload(
+                    &self.device, &self.allocator, self.queue, self.command_pool, colour, "world.ground",
                 )
                 .map_err(|e| crate::gpu_memory::log_failure("world: ground layer", &layer.id.to_string(), &e))
                 .ok()

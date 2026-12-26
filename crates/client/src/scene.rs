@@ -29,7 +29,9 @@ use crate::graphics::{SamplerSettings, TextureFilter};
 use crate::light_grid::{self, LightGrid};
 use crate::lights::{LightBlock, Mask, MaskPlace, MAX_LIGHTS};
 use crate::rooms;
+use crate::textures;
 use crate::world;
+use openstar_vfs::tex::Levels;
 use openstar_lua::openstar_rules::locomotion::{Stance, TurnPose, KEEPS_LOOK_OFF, SEQ_SHUFFLE_LEFT, SEQ_SHUFFLE_RIGHT};
 use openstar_lua::openstar_rules::{death::DEATH_CLASS, spell_visual::{BonePriorities, LEGS_CLASSES}};
 use openstar_vfs::m3::{Bone, Model};
@@ -5754,14 +5756,14 @@ type TextureCache = PathCache<GpuImage>;
 /// ([`world::DecodedTextures`] for the world's streamed props).
 pub(crate) trait TextureSource {
     /// The texture at a model's path (`Art\...\Foo.tex`, either slash, or
-    /// already qualified), decoded to RGBA8.
-    fn texture(&self, path: &str) -> Result<std::borrow::Cow<'_, openstar_vfs::tex::Texture>>;
+    /// already qualified), as the GPU is to have it.
+    fn texture(&self, path: &str) -> Result<std::borrow::Cow<'_, Levels>>;
 }
 
 impl TextureSource for FileSystem {
-    fn texture(&self, path: &str) -> Result<std::borrow::Cow<'_, openstar_vfs::tex::Texture>> {
+    fn texture(&self, path: &str) -> Result<std::borrow::Cow<'_, Levels>> {
         let bytes = self.read(&qualify_path(path))?;
-        Ok(std::borrow::Cow::Owned(openstar_vfs::tex::decode(&bytes)?))
+        Ok(std::borrow::Cow::Owned(textures::of_world(&bytes)?))
     }
 }
 
@@ -5776,10 +5778,8 @@ fn load_texture_image(
 ) -> Result<GpuImage> {
     let fs = fs.ok_or_else(|| anyhow!("no mounted data"))?;
     let tex = fs.texture(model_path)?;
-    log::debug!("scene texture upload {}x{} {model_path}", tex.width, tex.height);
-    GpuImage::upload_rgba(
-        device, allocator, queue, command_pool, tex.width, tex.height, &tex.rgba, model_path,
-    )
+    log::debug!("scene texture upload {}x{} {:?} {model_path}", tex.width, tex.height, tex.texels);
+    GpuImage::upload(device, allocator, queue, command_pool, &tex, model_path)
 }
 
 /// The flat normal map (stored RGBA 0, 128, 255, 128: normal x in A, y in G,
@@ -5820,23 +5820,38 @@ impl GpuImage {
         rgba: &[u8],
         name: &str,
     ) -> Result<GpuImage> {
-        GpuImage::upload_rgba_mips(device, allocator, queue, command_pool, width, height, &[rgba], name)
+        let format = vk::Format::R8G8B8A8_UNORM;
+        GpuImage::upload_levels(device, allocator, queue, command_pool, width, height, format, &[rgba], name)
     }
 
-    /// [`GpuImage::upload_rgba`] with a mip chain: `levels[i]` is mip `i`,
+    /// Upload a texture with its mips.
+    fn upload(
+        device: &ash::Device,
+        allocator: &Arc<Mutex<Allocator>>,
+        queue: vk::Queue,
+        command_pool: vk::CommandPool,
+        texture: &Levels,
+        name: &str,
+    ) -> Result<GpuImage> {
+        let levels: Vec<&[u8]> = texture.levels.iter().map(Vec::as_slice).collect();
+        let (width, height, format) = (texture.width, texture.height, textures::format(texture.texels));
+        GpuImage::upload_levels(device, allocator, queue, command_pool, width, height, format, &levels, name)
+    }
+
+    /// An image in `format` with a mip chain: `levels[i]` is mip `i`,
     /// `max(1, width >> i)` × `max(1, height >> i)` texels.
     #[allow(clippy::too_many_arguments)]
-    fn upload_rgba_mips(
+    fn upload_levels(
         device: &ash::Device,
         allocator: &Arc<Mutex<Allocator>>,
         _queue: vk::Queue,
         command_pool: vk::CommandPool,
         width: u32,
         height: u32,
+        format: vk::Format,
         levels: &[&[u8]],
         name: &str,
     ) -> Result<GpuImage> {
-        let format = vk::Format::R8G8B8A8_UNORM;
         let level_count = levels.len().max(1) as u32;
         let extent = vk::Extent3D {
             width: width.max(1),

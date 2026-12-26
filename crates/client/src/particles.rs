@@ -1103,7 +1103,7 @@ const NEAR_FADE_ENVIRONMENT: [f32; 2] = [-1.0 / 3.0, 10.0 / 3.0];
 pub struct FxModel {
     model: openstar_vfs::m3::Model,
     /// The model's textures, decoded, by index; `None` where one is not used or does not load.
-    textures: Vec<Option<(String, std::sync::Arc<openstar_vfs::tex::Texture>)>>,
+    textures: Vec<Option<(String, std::sync::Arc<openstar_vfs::tex::Levels>)>>,
     /// The model's mesh, kept when an emitter spawns on a mesh (shapes 8..11: 10 and 11 fall back to it).
     mesh: Option<SpawnMesh>,
     /// The bones' inverse bind matrices, which make their posed matrices skinning ones.
@@ -1170,9 +1170,8 @@ impl FxModel {
                     return None;
                 }
                 let qualified = crate::scene::qualify_path(&t.path);
-                let decoded = fs.read(&qualified).map_err(anyhow::Error::from).and_then(|bytes| {
-                    openstar_vfs::tex::decode(&bytes).map_err(anyhow::Error::from)
-                });
+                let decoded =
+                    fs.read(&qualified).map_err(anyhow::Error::from).and_then(|b| crate::textures::of_world(&b));
                 match decoded {
                     Ok(tex) => Some((qualified, std::sync::Arc::new(tex))),
                     Err(e) => {

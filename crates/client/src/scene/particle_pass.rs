@@ -38,9 +38,9 @@ pub struct ParticleDraw {
     pub tint: [f32; 4],
     pub particles: Vec<Particle>,
     /// The texture (t0), by its qualified path, decoded; white without one.
-    pub texture: Option<(String, Arc<openstar_vfs::tex::Texture>)>,
+    pub texture: Option<(String, Arc<Levels>)>,
     /// The normal map (t4) of an emitter lit by one ([`crate::particles::Lighting::normal_map`]).
-    pub normal_map: Option<(String, Arc<openstar_vfs::tex::Texture>)>,
+    pub normal_map: Option<(String, Arc<Levels>)>,
 }
 
 /// The constant the draw uses for an instance with no tint (`FUN_140315e90`).
@@ -427,9 +427,7 @@ impl Scene {
                 if pass.textures.contains_key(key) || pass.textures.len() >= MAX_TEXTURES as usize {
                     continue;
                 }
-                let image = GpuImage::upload_rgba(
-                    &self.device, &self.allocator, self.queue, self.command_pool, tex.width, tex.height, &tex.rgba, key,
-                );
+                let image = GpuImage::upload(&self.device, &self.allocator, self.queue, self.command_pool, tex, key);
                 match image.and_then(|image| pass.texture_set(image)) {
                     Ok(t) => {
                         pass.textures.insert(key.clone(), t);

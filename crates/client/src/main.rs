@@ -83,6 +83,7 @@ mod server_reports;
 mod zone_sound;
 mod scancode;
 mod telegraph;
+mod textures;
 
 use config::DataConfig;
 use lua_host::{LuaHost, PreGameAction, Screen};

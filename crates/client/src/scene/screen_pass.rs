@@ -21,7 +21,7 @@ const ITEM_CAPACITY: usize = 512;
 /// One effect to draw, the furthest back first.
 pub enum ScreenDraw {
     /// A texture by its qualified path, decoded, with its opacity.
-    Texture { path: Arc<str>, texture: Arc<openstar_vfs::tex::Texture>, opacity: f32 },
+    Texture { path: Arc<str>, texture: Arc<Levels>, opacity: f32 },
     Model(EffectMeshDraw),
 }
 
@@ -267,12 +267,9 @@ impl Scene {
         &self,
         pass: &ScreenPass,
         path: &str,
-        texture: &openstar_vfs::tex::Texture,
+        texture: &Levels,
     ) -> Result<(GpuImage, vk::DescriptorSet)> {
-        let image = GpuImage::upload_rgba(
-            &self.device, &self.allocator, self.queue, self.command_pool, texture.width, texture.height, &texture.rgba,
-            path,
-        )?;
+        let image = GpuImage::upload(&self.device, &self.allocator, self.queue, self.command_pool, texture, path)?;
         match allocate_texture_set(&self.device, pass.pool, self.set_layout, pass.sampler, image.view) {
             Ok(set) => Ok((image, set)),
             Err(e) => {

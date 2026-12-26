@@ -406,9 +406,8 @@ impl Scene {
             if self.clutter_pass.textures.contains_key(&t.key) {
                 continue;
             }
-            let levels: Vec<&[u8]> = t.mips.iter().map(Vec::as_slice).collect();
-            let image = GpuImage::upload_rgba_mips(
-                &self.device, &self.allocator, self.queue, self.command_pool, t.width, t.height, &levels, "clutter.texture",
+            let image = GpuImage::upload(
+                &self.device, &self.allocator, self.queue, self.command_pool, &t.image, "clutter.texture",
             )?;
             self.clutter_pass.textures.insert(t.key.clone(), image);
         }

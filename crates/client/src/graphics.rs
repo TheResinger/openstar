@@ -24,6 +24,11 @@
 //!   nearest mip level, trilinear as linear between mip levels, and anisotropic as trilinear with the device's
 //!   largest anisotropy, at most 16.
 //! - `lod.texLodBias` (-10..10, default 0): **PROVISIONAL**: taken as the samplers' mip level bias.
+//! - `lod.textureLodMin` (0..10, default 1): the land renderer's setting `+0xA0`, how many of the largest mips the
+//!   world's textures are made without (`spec/rules/textures.md` §4). The client sets it with the other `lod` variables
+//!   when it first starts, by the machine (`FUN_140017250`): 0 where there are more than 4 processors, 8 GiB of memory and
+//!   1 GiB on the card. That choice is not ported, so a value nobody set counts as 0 and not as the default. A change
+//!   holds for what is read from then on; the client reads its textures again.
 //! - `lod.renderTargetScale` (0.25..1, default 1): the Options page's Render Scale list sets 1, 0.75 or 0.5.
 //!   **PROVISIONAL**: taken as the scale of the 3D scene's target against the window, which the post chain at last
 //!   stretches over the frame; the UI is drawn at full size.
@@ -50,6 +55,7 @@ pub const FXAA: &str = "fxaa.enable";
 pub const FXAA_PRESET: &str = "fxaa.preset";
 pub const TEXTURE_FILTER: &str = "lod.textureFilter";
 pub const TEX_LOD_BIAS: &str = "lod.texLodBias";
+pub const TEXTURE_LOD_MIN: &str = "lod.textureLodMin";
 pub const RENDER_TARGET_SCALE: &str = "lod.renderTargetScale";
 pub const SHADOWS: &str = "draw.shadows";
 pub const SHADOW_MAP_SIZE: &str = "lod.shadowMapSize";
@@ -77,6 +83,8 @@ pub struct GraphicsSettings {
     pub far_fog_distance: f32,
     pub post: PostOptions,
     pub sampler: SamplerSettings,
+    /// How many of the largest mips the world's textures go without.
+    pub texture_skip: u32,
     pub render_scale: f32,
     pub shadows: ShadowSettings,
     pub clutter: ClutterSettings,
@@ -90,6 +98,7 @@ impl Default for GraphicsSettings {
             far_fog_distance: crate::world::FAR_RADIUS,
             post: PostOptions { gamma: 1.0, color_correction: true, fxaa: Some(3) },
             sampler: SamplerSettings { filter: TextureFilter::Anisotropic, lod_bias: 0.0 },
+            texture_skip: 0,
             render_scale: 1.0,
             shadows: ShadowSettings::default(),
             clutter: ClutterSettings::default(),
@@ -101,7 +110,7 @@ impl GraphicsSettings {
     /// The variables a change of which is read again.
     pub fn affected_by(name: &str) -> bool {
         [
-            VIEW_DISTANCE, FAR_FOG_DISTANCE, GAMMA, TEXTURE_FILTER, TEX_LOD_BIAS, RENDER_TARGET_SCALE, SHADOWS,
+            VIEW_DISTANCE, FAR_FOG_DISTANCE, GAMMA, TEXTURE_FILTER, TEX_LOD_BIAS, TEXTURE_LOD_MIN, RENDER_TARGET_SCALE, SHADOWS,
             SHADOW_MAP_SIZE, COLOR_CORRECTION, FXAA, FXAA_PRESET, CLUTTER_DENSITY, CLUTTER_DISTANCE,
         ]
             .iter()
@@ -134,6 +143,8 @@ impl GraphicsSettings {
                 fxaa: on(FXAA, d.post.fxaa.is_some()).then(|| num(FXAA_PRESET, 3.0) as u32),
             },
             sampler: SamplerSettings { filter, lod_bias: num(TEX_LOD_BIAS, d.sampler.lod_bias) },
+            // Unset, the client has picked it by the machine as it first started.
+            texture_skip: if cvars.is_set(TEXTURE_LOD_MIN) { num(TEXTURE_LOD_MIN, 0.0) as u32 } else { d.texture_skip },
             render_scale: num(RENDER_TARGET_SCALE, d.render_scale),
             shadows: ShadowSettings {
                 on: on(SHADOWS, d.shadows.on),
@@ -175,6 +186,9 @@ mod tests {
         cvars.borrow_mut().set(FXAA, CVar::Bool(false));
         assert_eq!(GraphicsSettings::read(&cvars).post.fxaa, None);
         assert_eq!(g.sampler.filter, TextureFilter::Trilinear);
+        assert_eq!(g.texture_skip, 0);
+        cvars.borrow_mut().set(TEXTURE_LOD_MIN, CVar::Number(1.0));
+        assert_eq!(GraphicsSettings::read(&cvars).texture_skip, 1);
         assert_eq!(g.render_scale, 0.5);
         assert_eq!(g.shadows, ShadowSettings { on: false, map_size: 4096 });
         assert_eq!(g.clutter, ClutterSettings { density: 2, distance: 96.0 });

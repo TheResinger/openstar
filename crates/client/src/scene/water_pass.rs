@@ -378,10 +378,9 @@ impl Scene {
             if pass.textures.contains_key(&texture.path) {
                 continue;
             }
-            let image = texture.image.as_ref().and_then(|(width, height, mips)| {
-                let levels: Vec<&[u8]> = mips.iter().map(Vec::as_slice).collect();
-                GpuImage::upload_rgba_mips(
-                    &self.device, &self.allocator, self.queue, self.command_pool, *width, *height, &levels, "world.water",
+            let image = texture.image.as_ref().and_then(|image| {
+                GpuImage::upload(
+                    &self.device, &self.allocator, self.queue, self.command_pool, image, "world.water",
                 )
                 .map_err(|e| log::warn!("water: {}: {e:#}", texture.path))
                 .ok()
