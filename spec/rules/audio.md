@@ -563,6 +563,11 @@ a world is left (group 2654748154, whose other state, 0xa0, muffles music and ef
 
 So **most fights have no combat music** `[table]`. Of the 59 music switches that go by combat, 50 leave the calm music only
 from 7 on, against a creature two levels or more above the player; in between, and with no difficulty, their tree names the
+- An event is **got ready** before it is set (`FUN_1400bb5e0`; `PrepareEvent`, `FUN_140345e50`). One that is not, 3 s
+  after what played was over, is set as none (`FUN_1400bb4e0`): the old music is stopped and nothing follows. So it goes
+  with an event whose sounds no bank has. `[data]` 43492 `Play_Aurin_Intro_Cinematic_Music` is one: its action names
+  object 353058026, which is in none, and the real client stops the zone's music at the Aurin's arrival and posts
+  nothing after it (real-client capture of 2026-12-25).
 calm playlist for the player in combat too. 2 do from 5 on, 1 from 3 on, and 6 in any fight.
 
 `SoundCombatLoop.tbl`, which `FUN_14062d5c0` plays while two or more such creatures fight the player, is no music: its one

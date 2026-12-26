@@ -11,7 +11,7 @@ const STOP_FADE: u32 = 500;
 /// Ambience that ended starts over this long after its last start, in milliseconds (`FUN_1400bbca0`).
 const AMBIENCE_WAIT: u64 = 5000;
 /// Music does not start over sooner than this after its last start, in milliseconds. Ours: an event that plays nothing
-/// would otherwise be posted every frame.
+/// for a reason other than [`Handle::is_empty`] would otherwise be posted every frame.
 const MUSIC_WAIT: u64 = 1000;
 
 /// The game objects the two are posted on, so that stopping all on one leaves the other alone.
@@ -185,8 +185,14 @@ struct Channel {
 }
 
 impl Channel {
-    fn notice_end(&mut self, now: u64) {
-        if self.playing.as_ref().is_some_and(Handle::is_over) {
+    /// An event the banks have nothing of counts as none: the client gets each event ready before it sets it, and
+    /// sets nothing in its place when it cannot (`FUN_1400bb4e0`), so what played stops and nothing starts over.
+    /// Ours finds out by posting it once. An `intro` like that is passed over for the music.
+    fn notice_end(&mut self, now: u64, intro: bool) {
+        let Some(handle) = &self.playing else { return };
+        if handle.is_empty() && !intro {
+            (self.playing, self.start) = (None, 0);
+        } else if handle.is_over() {
             self.playing = None;
             self.ended = Some(now);
         }
@@ -269,7 +275,7 @@ impl ZoneSound {
         let intro = kit.intro.unwrap_or(0);
         self.start_due |= std::mem::replace(&mut self.start, set.start) != set.start;
         self.intro_due |= std::mem::replace(&mut self.intro, intro) != intro;
-        self.music.notice_end(now);
+        self.music.notice_end(now, self.intro_playing.is_some());
         if let Some((playing, wait)) = self.intro_playing {
             if self.music.ended.is_some() || (set.flags & 1 != 0 && playing != intro) {
                 self.heard.insert(playing, now + wait);
@@ -303,7 +309,7 @@ impl ZoneSound {
     /// **PROVISIONAL**: the kits' ambience under water is not played, as nothing here knows when the camera is.
     fn update_ambience(&mut self, kit: &Kit, night: bool, now: u64, out: &mut dyn Poster) {
         let ambient = if night { kit.night } else { kit.day }.unwrap_or(0);
-        self.ambience.notice_end(now);
+        self.ambience.notice_end(now, false);
         let changed = std::mem::replace(&mut self.ambient, ambient) != ambient;
         let over = self.ambience.ended.is_some() && now > self.ambience.started + AMBIENCE_WAIT;
         if changed || (over && ambient != 0) {
@@ -432,6 +438,24 @@ mod tests {
             log.playing.clear();
         }
         assert_eq!(log.take(), [10, 10, 10]);
+    }
+
+    #[test]
+    fn an_event_the_banks_have_nothing_of_stops_the_music_and_is_not_posted_again() {
+        let (mut sound, mut log) = (ZoneSound::new(1), Log::default());
+        sound.update(&music(10, 11, 0.0, 0), false, 0, &mut log);
+        let cinematic = music(20, 11, 0.0, 1);
+        sound.update(&cinematic, false, 1000, &mut log);
+        assert_eq!(log.take(), [10, 11, 20]);
+        sound.music.playing = Some(Handle::empty());
+        log.playing.clear();
+        for now in (1010..20_000).step_by(10) {
+            sound.update(&cinematic, false, now, &mut log);
+        }
+        assert_eq!(log.take(), []);
+        // The zone's music comes back after it.
+        sound.update(&music(10, 11, 0.0, 0), false, 20_000, &mut log);
+        assert_eq!(log.take(), [10]);
     }
 
     #[test]

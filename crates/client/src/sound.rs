@@ -212,12 +212,12 @@ struct Events<'a> {
 }
 
 impl Poster for Events<'_> {
-    /// An event there is no row for is over from the start.
+    /// An event there is no row for has nothing to play.
     fn post(&mut self, event: u32, object: u64) -> Handle {
         let name = |t: &Table| Some(t.0.get_string(t.0.record_for_id(event)?, t.0.field_index("name")?));
         log::debug!(target: "sound", "event {event} ({}) on {object}", self.table.and_then(name).unwrap_or_default());
         let hash = self.table.and_then(|t| t.get(event, "hash"));
-        hash.map(|hash| self.system.post(hash, object)).unwrap_or_default()
+        hash.map_or_else(Handle::empty, |hash| self.system.post(hash, object))
     }
 
     fn stop(&mut self, handle: &Handle, fade_ms: u32) {
