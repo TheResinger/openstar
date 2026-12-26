@@ -321,7 +321,7 @@ impl GfxContext {
         scene.set_view_distance(self.graphics.view_distance, self.graphics.far_fog_distance);
         scene.set_shadows(self.graphics.shadows)?;
         scene.set_clutter(self.graphics.clutter);
-        scene.resize_telegraphs(Some(fs), target, self.depth_view);
+        scene.resize_telegraphs(Some((fs, self.surface_format.format)), target, self.depth_view);
         scene.resize_particles(self.depth_view, self.depth_format);
         scene.resize_outline(target, self.depth_view);
         if let Some(post) = &self.post {
@@ -720,10 +720,14 @@ impl GfxContext {
                 let last_store = if particles || outline || underwater { Store::STORE } else { Store::DONT_CARE };
                 let telegraphs = scene.has_telegraphs();
                 if telegraphs {
-                    // The ground telegraphs lie on the terrain and props, under the units and anything translucent.
+                    // The ground telegraphs lie on the terrain and props, not on the units.
                     draw(Part::Ground, Load::CLEAR, Store::STORE);
                     gpu_mark("gpu scene ground");
-                    scene.draw_telegraphs(cb, target, &frame, post.scene_view(), self.depth_image);
+                    scene.draw_telegraphs(cb, target, &frame, self.depth_image);
+                    gpu_mark("gpu telegraphs");
+                    draw(Part::Units, Load::LOAD, Store::STORE);
+                    gpu_mark("gpu scene units");
+                    scene.cut_telegraphs(cb, target, self.depth_image);
                     gpu_mark("gpu telegraphs");
                 }
                 {
@@ -731,7 +735,7 @@ impl GfxContext {
                     let load = if telegraphs { Load::LOAD } else { Load::CLEAR };
                     if water {
                         // The water lies over what is opaque and shows it through, under what is translucent.
-                        draw(if telegraphs { Part::Units } else { Part::Solid }, load, Store::STORE);
+                        draw(if telegraphs { Part::Clutter } else { Part::Solid }, load, Store::STORE);
                         gpu_mark("gpu scene solid");
                         scene.draw_water(cb, target, &frame, targets);
                         gpu_mark("gpu water");
@@ -769,6 +773,10 @@ impl GfxContext {
                     (scene.post_process(), self.graphics.post)
                 };
                 post.run(cb, &settings, scene.color_lut(), &options, view, extent, &gpu_mark);
+                if telegraphs {
+                    scene.lay_telegraphs(cb, view, extent);
+                    gpu_mark("gpu telegraphs");
+                }
                 scene.draw_screen_effects(cb, view, extent);
                 scene.draw_previews(cb);
                 gpu_mark("gpu costume windows");
