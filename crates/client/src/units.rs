@@ -477,6 +477,9 @@ pub fn load(fs: Option<&FileSystem>) -> Units {
                 for id in openstar_lua::map_zone::ZONE_COMPLETION_TYPE_TEXTS {
                     ui_texts.insert(id, text(id));
                 }
+                for id in openstar_lua::challenge::CHALLENGE_TEXTS {
+                    ui_texts.insert(id, text(id));
+                }
                 for id in openstar_lua::generic_unlock::RESULT_TEXTS {
                     ui_texts.insert(id, text(id));
                 }
@@ -3150,7 +3153,7 @@ fn challenge_tables(fs: &FileSystem, text: &dyn Fn(u32) -> String) -> openstar_l
         })
         .unwrap_or_default();
     let Some(t) = table(fs, CHALLENGE) else { return out };
-    let Some([id, kind, flags, completion, tier0, tier1, tier2, name, restriction, zone, location, progress, trigger, start, indicator, qd_active, qd_inactive, reward_track]) = columns(
+    let Some([id, kind, flags, completion, tier0, tier1, tier2, name, restriction, zone, location, area, progress, trigger, start, indicator, qd_active, qd_inactive, reward_track]) = columns(
         &t,
         CHALLENGE,
         [
@@ -3165,6 +3168,7 @@ fn challenge_tables(fs: &FileSystem, text: &dyn Fn(u32) -> String) -> openstar_l
             "worldZoneIdRestriction",
             "worldZoneId",
             "localizedTextIdLocation",
+            "localizedTextIdAreaRestriction",
             "localizedTextIdProgress",
             "triggerVolume2IdRestriction",
             "worldLocation2IdStartLocation",
@@ -3196,6 +3200,7 @@ fn challenge_tables(fs: &FileSystem, text: &dyn Fn(u32) -> String) -> openstar_l
             tier_counts,
             name: text(t.u32(r, name)),
             description: text(t.u32(r, progress)),
+            area_restriction: text(t.u32(r, area)),
             location_name: text(t.u32(r, location)),
         };
         out.defs.insert(t.u32(r, id), def);

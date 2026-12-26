@@ -42,19 +42,45 @@
 //! `GetTimeRemaining`, `AcceptSharedChallenge` / `RejectSharedChallenge` (0x00C5 actions 14 / 15) and
 //! `GetRewardTrackInfo` are documented on their functions below.
 //!
-//! **PROVISIONAL / not built:** the display tier's later changes
-//! (`FUN_14048d200` and the other `FUN_14048dde0` callers), 0x00C6 and the shared-challenge offers, the other `ChallengesLib`
-//! natives and the `Game.Challenges` methods in `CHALLENGE_NOT_BUILT`.
+//! 0x00C6 ChallengeEventNotify (`FUN_14048e2b0`) tells what happened to a challenge: [`Units::challenge_event`].
+//!
+//! **PROVISIONAL / not built:** the display tier's changes by the shared-challenge offers, those offers, the other
+//! `ChallengesLib` natives and the `Game.Challenges` methods in `CHALLENGE_NOT_BUILT`.
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use mlua::{Lua, MultiValue, Table, UserData, UserDataMethods, Value};
-use openstar_wire::{AnyMessage, ChallengeActionRequest, ChallengeEntry};
+use openstar_wire::{AnyMessage, ChallengeActionRequest, ChallengeEntry, ChallengeEventNotify};
 
 use crate::module::ApiModule;
 use crate::reward_track::LuaRewardTrack;
 use crate::ui_event::EventArg;
 use crate::unit::{units, ClientRequest, Units};
+use crate::weasel::Arg;
+
+/// The tiers' names, which the manager keeps (`mgr + 0xe8`, `FUN_14048cb50`).
+const TIER_TEXTS: [u32; 3] = [0x238ae, 0x238af, 0x238b0];
+/// The texts of 0x00C6's events (`FUN_14048e2b0`), some with the challenge or the tier as `$1n`.
+const FAILED_TEXT: u32 = 0x238de;
+const COMPLETED_TEXT: u32 = 0x238e0;
+const TIME_OUT_TEXT: u32 = 0x238b1;
+const TIME_OUT_TIER_TEXT: u32 = 0x2fd92;
+const LEFT_FAILED_TEXT: u32 = 0x24cba;
+const COOLDOWN_TEXT: u32 = 0x24361;
+const RESTRICTION_TEXT: u32 = 0x2437a;
+const LEFT_AREA_TEXT: u32 = 0x2437b;
+const RAID_TEXT: u32 = 0xa2dde;
+const RAID_TIER_TEXT: u32 = 0xa2de1;
+
+/// Every text above, for the host to load.
+pub const CHALLENGE_TEXTS: [u32; 13] = [
+    TIER_TEXTS[0], TIER_TEXTS[1], TIER_TEXTS[2], FAILED_TEXT, COMPLETED_TEXT, TIME_OUT_TEXT, TIME_OUT_TIER_TEXT,
+    LEFT_FAILED_TEXT, COOLDOWN_TEXT, RESTRICTION_TEXT, LEFT_AREA_TEXT, RAID_TEXT, RAID_TIER_TEXT,
+];
+
+/// The tutorials 0x00C6 raises: a challenge unlocked, and one completed or ended with a tier.
+const TUTORIAL_UNLOCKED: u32 = 0x44;
+const TUTORIAL_COMPLETED: u32 = 0x46;
 
 /// 0x00C5's `action` for `ActivateChallenge`.
 pub const ACTION_ACTIVATE: u8 = 1;
@@ -103,6 +129,8 @@ pub struct ChallengeDef {
     pub name: String,
     /// `+0x48`: `localizedTextIdProgress`'s text, empty for none.
     pub description: String,
+    /// `+0x4c`: `localizedTextIdAreaRestriction`'s text, empty for none.
+    pub area_restriction: String,
     /// `+0x50`: `localizedTextIdLocation`'s text, empty for none.
     pub location_name: String,
 }
@@ -133,11 +161,10 @@ pub struct Challenges {
 impl Challenges {
     /// The `RewardTrack.tbl` id the manager's zone map (`mgr + 0x48`, a `map<u32, u32>`) names for a zone.
     ///
-    /// **PROVISIONAL**: how the client fills the map. It is cleared with the entries when the world changes
-    /// (`FUN_14048d060`), and no insert through `DAT_140c65948` was found, but the real client's Challenge Log shows
-    /// track 16 for Northern Wilds, the `rewardTrackId` of every challenge of that zone. So an entry of 0x00C7 adds
-    /// its definition's zone and track here. In build 16042 a zone's challenges all name the same track, so which
-    /// of them writes last does not matter.
+    /// `FUN_14048d200` fills the map from the entries: each one's definition's `worldZoneId` and `rewardTrackId`. It
+    /// is cleared with the entries when the world changes (`FUN_14048d060`). **PROVISIONAL**: that a new entry of
+    /// 0x00C7 has it filled again; one adds its zone here. In build 16042 a zone's challenges all name the same track,
+    /// so which of them writes last does not matter.
     pub fn zone_track(&self, zone: u32) -> Option<u32> {
         self.zone_tracks.get(&zone).copied()
     }
@@ -200,7 +227,14 @@ impl Units {
 
     /// Applies 0x00C7; returns whether `msg` was it.
     pub(crate) fn apply_challenge(&self, msg: &AnyMessage) -> bool {
-        let AnyMessage::ChallengeStateList(m) = msg else { return self.apply_primal_matrix(msg) };
+        let m = match msg {
+            AnyMessage::ChallengeStateList(m) => m,
+            AnyMessage::ChallengeEventNotify(m) => {
+                self.challenge_event(m);
+                return true;
+            }
+            _ => return self.apply_primal_matrix(msg),
+        };
         let now = self.clock();
         for e in &m.entries {
             let id = u32::from(e.challenge_id);
@@ -255,6 +289,154 @@ impl Units {
             }
         }
         true
+    }
+
+    /// 0x00C6 (`FUN_14048e2b0`): what happened to a challenge that has a definition and an entry of 0x00C7. Each kind
+    /// fires its event, most a sound's event and a tutorial too, and all but the resets end with `ChallengeUpdated`.
+    /// A run that ends with a tier reads as completed, whatever ended it. Kind 13 without a definition (the server
+    /// sends id 0) drops every entry (`FUN_14048d060`); kind 16 drops one (`FUN_14048d120`).
+    /// **PROVISIONAL**: a dropped entry's slot of [`Challenges::active`] is emptied too, where the client leaves the
+    /// pointer to it.
+    pub(crate) fn challenge_event(&self, m: &ChallengeEventNotify) {
+        let id = u32::from(m.challenge_id);
+        let Some(def) = self.challenge_tables.defs.get(&id) else {
+            if m.event_type == 13 {
+                let mut c = self.challenges.borrow_mut();
+                c.entries.clear();
+                c.zone_tracks.clear();
+                c.active = Default::default();
+                c.hint_arrow = None;
+            }
+            return;
+        };
+        let Some(e) = self.challenges.borrow().entries.get(&id).cloned() else { return };
+        let int = |v: u32| EventArg::Int(i64::from(v));
+        let str = |s: &str| EventArg::Str(s.to_string());
+        let ms = |row, fallback| self.formulas().int(row, 0, fallback);
+        let text = |id: u32| self.ui_texts.get(&id).cloned().unwrap_or_default();
+        let named = |id: u32, name: &str| self.format_args(&text(id), &[Arg::text(name)]);
+        let plain = |id: u32| self.format_args(&text(id), &[]);
+        // `entry + 0x24`, the best tier so far.
+        let tier_name = TIER_TEXTS.get(e.display_tier as usize).map(|&t| text(t)).unwrap_or_default();
+        let failed = e.current_tier == 0;
+        let end_run = |event: &'static str, title: String, reason: String| {
+            if failed {
+                self.fire("ChallengeFailSound", vec![int(id)]);
+            } else {
+                self.fire("ChallengeCompletedSound", vec![int(id)]);
+                self.show_tutorial(TUTORIAL_COMPLETED);
+            }
+            let args = vec![EventArg::Challenge(id), EventArg::Str(title), EventArg::Str(reason), int(ms(0x14e, 5000))];
+            self.fire(event, args);
+            self.clear_challenge_arrow(id);
+        };
+        let tier = m.value.wrapping_add(1);
+        match m.event_type {
+            0 => {
+                self.fire("ChallengeUnlocked", vec![EventArg::Challenge(id)]);
+                self.show_tutorial(TUTORIAL_UNLOCKED);
+            }
+            1 => {
+                self.set_display_tier(id, 0);
+                self.fire("ChallengeActivate", vec![EventArg::Challenge(id)]);
+            }
+            3 => {
+                self.fire("ChallengeAbandon", vec![int(id), str("")]);
+                self.clear_challenge_arrow(id);
+            }
+            4 if failed => end_run("ChallengeFailTime", named(FAILED_TEXT, &def.name), plain(TIME_OUT_TEXT)),
+            4 => end_run("ChallengeFailTime", def.name.clone(), named(TIME_OUT_TIER_TEXT, &tier_name)),
+            5 if failed => end_run("ChallengeFailArea", named(FAILED_TEXT, &def.name), plain(LEFT_FAILED_TEXT)),
+            5 => end_run("ChallengeFailArea", named(COMPLETED_TEXT, &def.name), String::new()),
+            6 => {
+                let title = if failed && m.value != 0 { named(FAILED_TEXT, &def.name) } else { def.name.clone() };
+                let reason = match m.value {
+                    0 if failed => plain(FAILED_TEXT),
+                    0 => named(COMPLETED_TEXT, &def.name),
+                    id => {
+                        let own = self.communicator_data().text.as_ref().and_then(|t| t(id)).unwrap_or_default();
+                        self.format_args(&own, &[])
+                    }
+                };
+                end_run("ChallengeFailGeneric", title, reason);
+            }
+            7 => {
+                let line = named(RESTRICTION_TEXT, &def.area_restriction);
+                let seconds = f64::from(ms(0x14d, 5000) as f32 * 0.001);
+                self.fire("ChallengeAreaRestriction", vec![int(id), str(&def.name), str(&line), EventArg::Float(seconds)]);
+                if let Some(l) = self.path_data().world_locations.get(&def.start_location) {
+                    let at = ["x", "y", "z"].into_iter().zip(l.position.map(|v| EventArg::Float(v.into()))).collect();
+                    let seconds = f64::from(ms(0x1b3, 30000) as f32 * 0.001);
+                    let args = vec![int(id), str(&def.name), EventArg::Float(seconds), EventArg::Table(at)];
+                    self.fire("ChallengeFlashStartLocation", args);
+                }
+            }
+            8 => {
+                self.set_display_tier(id, tier);
+                let tiers = def.tier_counts.len() as u32;
+                if (def.flags & 8 != 0 || tiers <= tier) && tiers > 1 {
+                    self.fire("ChallengeTierAchieved", vec![int(id), int(tier)]);
+                }
+                self.fire("ChallengeCompletedSound", vec![int(id)]);
+                let line = named(COMPLETED_TEXT, &def.name);
+                self.fire("ChallengeCompleted", vec![int(id), str(&line), str(""), int(ms(0x14f, 10000))]);
+                self.show_tutorial(TUTORIAL_COMPLETED);
+                self.clear_challenge_arrow(id);
+            }
+            9 => {
+                self.set_display_tier(id, tier);
+                self.fire("ChallengeTierAchieved", vec![int(id), int(tier)]);
+            }
+            10 => {
+                let running = self.challenges.borrow().active(usize::from(e.challenge_type));
+                if let Some(other) = running {
+                    self.fire("ChallengeTypeAlreadyActive", vec![int(id), int(other)]);
+                }
+            }
+            11 => {
+                let line = named(COOLDOWN_TEXT, &def.name);
+                self.fire("ChallengeCooldownActive", vec![int(id), str(&def.name), str(&line), int(ms(0x152, 5000))]);
+            }
+            12 => {
+                let args = vec![int(id), str(&def.name), str(&text(LEFT_AREA_TEXT)), EventArg::Bool(e.left_area_flag)];
+                self.fire("ChallengeLeftArea", args);
+            }
+            16 => {
+                self.fire("ChallengeAbandon", vec![int(id), str("")]);
+                self.clear_challenge_arrow(id);
+                let mut c = self.challenges.borrow_mut();
+                c.entries.remove(&id);
+                for slot in c.active.iter_mut().filter(|s| **s == Some(id)) {
+                    *slot = None;
+                }
+                // FUN_14048d200: the zones' tracks again, from the entries left.
+                c.zone_tracks = c
+                    .entries
+                    .keys()
+                    .filter_map(|id| self.challenge_tables.defs.get(id))
+                    .map(|d| (d.zone, d.reward_track))
+                    .collect();
+            }
+            17 if failed => end_run("ChallengeFailTime", named(FAILED_TEXT, &def.name), plain(RAID_TEXT)),
+            17 => end_run("ChallengeFailTime", def.name.clone(), named(RAID_TIER_TEXT, &tier_name)),
+            _ => {}
+        }
+        self.fire("ChallengeUpdated", vec![int(id)]);
+    }
+
+    /// `FUN_14048dde0`: the tier a challenge shows, of 0 to 3.
+    fn set_display_tier(&self, id: u32, tier: u32) {
+        if tier < 4 {
+            self.challenges.borrow_mut().display_tiers.insert(id, tier);
+        }
+    }
+
+    /// `FUN_14048d7a0`: the hint arrow of that challenge goes.
+    fn clear_challenge_arrow(&self, id: u32) {
+        let mut c = self.challenges.borrow_mut();
+        if c.hint_arrow == Some(id) {
+            c.hint_arrow = None;
+        }
     }
 }
 
@@ -468,6 +650,19 @@ impl UserData for LuaChallenge {
             let track = definition(lua, &this).map_or(0, |(_, d)| d.reward_track);
             Ok((track != 0).then_some(LuaRewardTrack(track)))
         });
+        // FUN_1406871a0: for a running challenge (`FUN_14048d530`) whose area the player is in (`FUN_14048d5a0`), the
+        // region of its indicator if that is in this world, `{ { tHexes, tIndicator } }`; else an empty table.
+        m.add_function("GetMapRegions", |lua, this: Value| {
+            let t = lua.create_table()?;
+            let Some((id, d)) = definition(lua, &this) else { return Ok(t) };
+            let Some(u) = units(lua) else { return Ok(t) };
+            let world = crate::gamelib::game_info(lua).map_or(0, |i| i.world_id.get());
+            let shown = u.challenges().get(id).is_some_and(|e| e.is_activated && e.in_start_area);
+            if shown && u.location_in_world(world, d.indicator) {
+                crate::path_episode::push_map_regions(lua, &u, &t, vec![d.indicator])?;
+            }
+            Ok(t)
+        });
         for &(name, addr) in CHALLENGE_NOT_BUILT {
             m.add_function(name, move |_, _: MultiValue| -> mlua::Result<()> {
                 Err(mlua::Error::runtime(format!("Challenges:{name} is not implemented (client FUN_{addr:x})")))
@@ -485,7 +680,6 @@ const CHALLENGE_NOT_BUILT: &[(&str, u64)] = &[
     ("GetMapStartLocation", 0x1406867d0),
     ("GetMapStartRegions", 0x140686b50),
     ("GetMapLocation", 0x140686e20),
-    ("GetMapRegions", 0x1406871a0),
     ("ShouldDisplayPercentProgress", 0x140687610),
 ];
 

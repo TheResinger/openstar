@@ -6,7 +6,8 @@ use std::rc::Rc;
 use openstar_lua::challenge::{ChallengeDef, ChallengeTables};
 use openstar_lua::openstar_rules::{FormulaRow, Formulas};
 use openstar_lua::openstar_wire::{
-    AnyMessage, ChallengeActionRequest, ChallengeEntry, ChallengeStateList, RewardProperties, RewardPropertyEntry,
+    AnyMessage, ChallengeActionRequest, ChallengeEntry, ChallengeEventNotify, ChallengeStateList, RewardProperties,
+    RewardPropertyEntry,
 };
 use openstar_lua::{ChallengesLib, ChallengesTypeLib, ClientRequest, LuaRuntime, UnitState, Units};
 
@@ -445,4 +446,64 @@ fn reward_track_info_sums_the_tiers() {
     };
     assert!(units.apply(&AnyMessage::RewardProperties(m)));
     assert_eq!(eval(&rt, INFO), r#"String("10,35,68,15,52,101,nil")"#);
+}
+
+/// Logs an event of 0x00C6 with its arguments, a challenge as its id.
+const EVENT_LOG: &str = "for _, n in ipairs({'Unlocked', 'Activate', 'Abandon', 'FailTime', 'FailArea', 'FailGeneric', \
+      'AreaRestriction', 'Completed', 'TierAchieved', 'TypeAlreadyActive', 'CooldownActive', 'LeftArea', 'FailSound', \
+      'CompletedSound'}) do \
+    Obj[n] = function(_, ...) local s = {} for i = 1, select('#', ...) do local v = select(i, ...) \
+      s[i] = type(v) == 'userdata' and '#' .. v:GetId() or tostring(v) end \
+      Log[#Log + 1] = n .. '(' .. table.concat(s, ',') .. ')' end \
+    Apollo.RegisterEventHandler('Challenge' .. n, n, Obj) end";
+
+fn event(units: &Units, challenge_id: u16, event_type: u8, value: u32) {
+    units.apply(&AnyMessage::ChallengeEventNotify(ChallengeEventNotify { challenge_id, event_type, value }));
+}
+
+#[test]
+fn what_happened_to_a_challenge_reaches_the_addons() {
+    let (rt, units) = runtime();
+    rt.eval("t", EVENT_LOG).unwrap();
+    let log = || {
+        rt.fire_unit_events();
+        rt.eval("t", "local s = table.concat(Log, ' ') Log = {} return s").unwrap()[0].to_string().unwrap()
+    };
+    // Without an entry of 0x00C7, or without a definition, nothing.
+    event(&units, 102, 1, 0);
+    event(&units, 999, 1, 0);
+    assert_eq!(log(), "");
+    units.apply(&AnyMessage::ChallengeStateList(ChallengeStateList { entries: vec![entry(102, 2, true, true)] }));
+    event(&units, 102, 1, 0);
+    assert_eq!(log(), "time:102 updated:102 Activate(#102) updated:102");
+    // Out of time without a tier, then with one.
+    event(&units, 102, 4, 0);
+    assert_eq!(log(), "FailSound(102) FailTime(#102,,,5000) updated:102");
+    let with_tier = ChallengeEntry { current_tier: 1, ..entry(102, 2, true, true) };
+    units.apply(&AnyMessage::ChallengeStateList(ChallengeStateList { entries: vec![with_tier] }));
+    log();
+    event(&units, 102, 4, 0);
+    assert_eq!(log(), "CompletedSound(102) FailTime(#102,Ride,,5000) updated:102");
+    event(&units, 102, 9, 1);
+    assert_eq!(log(), "TierAchieved(102,2) updated:102");
+    assert_eq!(units.challenges().display_tier(102), 2);
+    // The last of three tiers: the tier, then the challenge.
+    event(&units, 102, 8, 2);
+    assert_eq!(log(), "TierAchieved(102,3) CompletedSound(102) Completed(102,,,10000) updated:102");
+    event(&units, 102, 10, 0);
+    assert_eq!(log(), "TypeAlreadyActive(102,102) updated:102");
+    event(&units, 102, 12, 0);
+    assert_eq!(log(), "LeftArea(102,Ride,,false) updated:102");
+    // Kind 2 is none.
+    event(&units, 102, 2, 0);
+    assert_eq!(log(), "updated:102");
+    event(&units, 102, 16, 0);
+    assert_eq!(log(), "Abandon(102,) updated:102");
+    assert!(units.challenges().get(102).is_none());
+    // Kind 13 comes with id 0 and drops them all in silence.
+    units.apply(&AnyMessage::ChallengeStateList(ChallengeStateList { entries: vec![entry(100, 0, true, true)] }));
+    log();
+    event(&units, 0, 13, 0);
+    assert_eq!(log(), "");
+    assert!(units.challenges().get(100).is_none());
 }
