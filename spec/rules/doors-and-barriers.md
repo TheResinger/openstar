@@ -229,9 +229,8 @@ comes before all of it `[code]`:
 | 11 | 6670 | 3: 6667, 4: 6668, 5: 6669 |
 | 13 | the taxi's | |
 
-The four states 1118, 1120, 1122 and 6670 go round for as long as they last, whatever the model's own loop bit says; they
-are the only rows of `ModelSequence.tbl` with `flag` bit 0x4. **PROVISIONAL**: what reads that bit was not found. The
-screens of the Novice's docking bay (`PRP_DestinationScreen_*`, posture 11) show it: their picture opens and closes within
+Each of these goes round for as long as it lasts, whatever the model's own loop bit says: when a sequence of channel 0 ends,
+its callback (`FUN_140472190`) has `FUN_14046cdc0` choose and play again `[code]`. The screens of the Novice's docking bay (`PRP_DestinationScreen_*`, posture 11) show it: their picture opens and closes within
 the 5 s of 6670, which has no loop bit, and stays up in the real client `[capture]`. A sequence can also be one frame
 long and is then held: the sim-mines of the same opening (`Creature2` 73463, 73667, 73668) are held in 1120, 0 ms, and lie
 still, where their 150 drifts `[table][capture]`.

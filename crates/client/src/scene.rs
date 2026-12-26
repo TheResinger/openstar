@@ -4219,8 +4219,13 @@ impl Animator {
     /// fading in over `blend_ms` or else its own blend time.
     fn start_sequence(&mut self, id: u16, now_ms: f32, blend_ms: Option<f32>) {
         if let Some(a) = self.sequence(id) {
-            let rests = openstar_lua::openstar_rules::locomotion::is_resting_state(id);
-            let mut clip = Clip::new(a, now_ms, a.loops() || rests);
+            // At a unit's leg sequence's end the client picks its sequence anew (`FUN_140472190`, channel 0), so what it
+            // stands in goes round whatever the model says: a prop's state, an emote. **PROVISIONAL**: it draws one of the
+            // sequence's variants each time and fades into it.
+            // The PreGame stage's models keep the four states of a prop (`AP_State0_Idle` to `AP_State3_Idle`) up the same way;
+            // **PROVISIONAL**: their other sequences hold their end.
+            let state = matches!(id, 0x45e | 0x460 | 0x462 | 0x1a0e);
+            let mut clip = Clip::new(a, now_ms, a.loops() || state || self.legs_class.is_some());
             clip.class = self.legs_class;
             let blend = blend_ms.unwrap_or(a.blend_ms as f32);
             self.push(clip, blend, now_ms);

@@ -58,6 +58,7 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::time::Instant;
 
 use glam::{Mat4, Quat, Vec3};
+use openstar_lua::openstar_rules::emote::{self, Emotes, POSTURE_EMOTE};
 use openstar_lua::openstar_rules::locomotion::{self, BodyTurn, Motion, Stance, TurnPose};
 use openstar_lua::openstar_rules::spline::Spline;
 use openstar_lua::openstar_rules::{cinematic, unit};
@@ -66,7 +67,7 @@ use openstar_net::NetEvent;
 use openstar_protocol::commands::{set_position, set_rotation};
 use openstar_protocol::wire::{
     AnyMessage, EntityCommand, EntityCommandBody, RegisterUnitCreature, RegisterUnitEntries88Body, RegisterUnitEntriesB8,
-    RegisterUnitKindBody, RegisterUnitVariantF0, RegisterWorldUnit,
+    RegisterUnitKindBody, RegisterUnitVariantF0, RegisterWorldUnit, UnitEmote,
 };
 use openstar_vfs::FileSystem;
 
@@ -90,6 +91,7 @@ const OUTFIT_INFO: &str = "ClientData://DB/Creature2OutfitInfo.tbl";
 const DISPLAY_GROUPS: &str = "ClientData://DB/Creature2DisplayGroupEntry.tbl";
 const OUTFIT_GROUPS: &str = "ClientData://DB/Creature2OutfitGroupEntry.tbl";
 const ITEM_DISPLAY: &str = "ClientData://DB/ItemDisplay.tbl";
+const EMOTE_TRANSITIONS: &str = "ClientData://DB/EmoteSequenceTransition.tbl";
 const ITEM2_TYPE: &str = "ClientData://DB/Item2Type.tbl";
 
 /// Whether a unit of a kind stands upright whatever its rotation says (unit `+0x133c`, `0x1405b523d`): the creatures, their
@@ -120,13 +122,13 @@ fn bound_guid(guid: u64, aux: u32) -> Option<u64> {
     }
 }
 
-/// The posture a unit is registered in, stat 12 (`FUN_140458140`).
-fn spawn_posture(r: &RegisterWorldUnit) -> u32 {
+/// The posture a unit is registered in, stat 12 (`FUN_140458140`), and its emote.
+fn spawn_posture(r: &RegisterWorldUnit) -> (u32, u32) {
     let stat = r.entries_88.iter().rfind(|s| s.stat == openstar_lua::stat::POSTURE);
-    stat.map_or(0, |s| match &s.body {
-        RegisterUnitEntries88Body::Tag0(v) => v.value_0,
-        RegisterUnitEntries88Body::Tag2(v) => v.value_0,
-        RegisterUnitEntries88Body::Tag1(_) => 0,
+    stat.map_or((0, 0), |s| match &s.body {
+        RegisterUnitEntries88Body::Tag0(v) => (v.value_0, 0),
+        RegisterUnitEntries88Body::Tag2(v) => (v.value_0, v.value_1),
+        RegisterUnitEntries88Body::Tag1(_) => (0, 0),
     })
 }
 
@@ -185,6 +187,16 @@ pub struct DisplayTables {
     pub outfit_groups: HashMap<u32, Group>,
     /// `Creature2.creature2DisplayInfoIdPortraitOverride` by id, where not 0.
     pub portraits: HashMap<u32, u32>,
+    pub emotes: Emotes,
+}
+
+/// What an emote has the scene play besides what its unit stands in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EmoteCue {
+    /// The unit stands otherwise now, with this `VisualEffect` on it until it stands otherwise again, 0 for none.
+    Stand { unit: u32, effect: u32 },
+    /// A sequence and a `VisualEffect` played once, 0 for none.
+    Once { unit: u32, sequence: u16, effect: u32, seed: u32 },
 }
 
 /// One unit to draw this frame.
@@ -278,6 +290,13 @@ impl DisplayTables {
                         DisplayModel { path: asset, scale: t.f32(r, scale), mesh_keys, items: display_items(), textures };
                     out.displays.insert(t.u32(r, id), model);
                 }
+            }
+        }
+        let emotes = crate::units::table(fs, crate::units::EMOTES).zip(crate::units::table(fs, EMOTE_TRANSITIONS));
+        if let Some((emotes, transitions)) = emotes {
+            match Emotes::from_tbls(&emotes, &transitions) {
+                Ok(emotes) => out.emotes = emotes,
+                Err(e) => log::warn!("entities: emotes: {e}"),
             }
         }
         if let Some(t) = crate::units::table(fs, CREATURE2) {
@@ -631,6 +650,9 @@ struct Entity {
     /// Its posture (unit `+0x1b8`), and the one before while the change is not shown yet (`+0x1bc`).
     posture: u32,
     posture_was: Option<u32>,
+    /// The emote it stands in with [`POSTURE_EMOTE`] (unit `+0x1cc`), and the one before (`+0x1d0`).
+    emote: u32,
+    emote_was: u32,
     /// The map's prop it stands for (unit `+0x1708`), the number of its registration, which says which of several
     /// units has the prop, and the prop while it is there and the unit's.
     prop: Option<u64>,
@@ -832,6 +854,9 @@ pub struct Entities {
     ticked: u32,
     /// How many units were registered ([`Entity::registered`]).
     registrations: u32,
+    /// Emotes that came before the tables, and what those since have to be played.
+    early_emotes: Vec<UnitEmote>,
+    emote_cues: Vec<EmoteCue>,
 }
 
 impl Entities {
@@ -858,6 +883,8 @@ impl Entities {
             started: Instant::now(),
             ticked: 0,
             registrations: 0,
+            early_emotes: Vec::new(),
+            emote_cues: Vec::new(),
         }
     }
 
@@ -877,6 +904,8 @@ impl Entities {
             started: Instant::now(),
             ticked: 0,
             registrations: 0,
+            early_emotes: Vec::new(),
+            emote_cues: Vec::new(),
         }
     }
 
@@ -956,13 +985,14 @@ impl Entities {
             }
         }
         let speeds = self.tables.as_ref().map(|t| &t.land_speeds);
+        let emotes = self.tables.as_ref().map(|t| &t.emotes);
         for (unit, e) in self.units.iter_mut() {
             let before = e.position;
             e.advance(now, dt.max(0.0));
             let speeds = speeds.and_then(|s| s.get(&e.display_id)).copied().unwrap_or(locomotion::PLAYER_LAND_SPEEDS);
             let faced = e.yaw - e.faced.replace(e.yaw).unwrap_or(e.yaw);
             let motion = e.motion(speeds, faced, dt.max(0.0));
-            e.set_motion(motion);
+            e.set_motion(motion, emotes);
             if let (true, Some(b), Some(p)) = (shown, before, e.position) {
                 if b != p {
                     log::debug!(target: "entities::shown", "unit {unit} now {now} at ({:.2},{:.2},{:.2}) step {:.3}",
@@ -987,6 +1017,7 @@ impl Entities {
             NetEvent::ChangeWorld(_) => {
                 self.units.clear();
                 self.player_death = None;
+                (self.early_emotes, self.emote_cues) = (Vec::new(), Vec::new());
             }
             NetEvent::PlayerUnit(u) => {
                 self.player = Some(*u);
@@ -1078,11 +1109,9 @@ impl Entities {
             }
             // `FUN_14045bf30`: unit `+0x1b8`, the last at `+0x1bc`.
             AnyMessage::UnitPostureStateUpdate(p) => {
-                if let Some(e) = self.units.get_mut(&p.unit_id) {
-                    let was = std::mem::replace(&mut e.posture, p.state_enum.into());
-                    e.posture_was = Some(was);
-                }
+                self.set_posture(p.unit_id, p.state_enum.into(), p.visual_or_emote_id.into());
             }
+            AnyMessage::UnitEmote(m) => self.emote(m),
             // `FUN_1403da5c0`
             AnyMessage::UnitIdListUpdate(u) => {
                 if let Some(e) = self.dressed(u.unit_id) {
@@ -1107,6 +1136,53 @@ impl Entities {
             }
             _ => {}
         }
+    }
+
+    /// Put `unit` in `posture` with `emote` (`FUN_14045bf30`); a change of its emote ends the effect the last one had on it.
+    fn set_posture(&mut self, unit: u32, posture: u32, emote: u32) {
+        let Some(e) = self.units.get_mut(&unit).filter(|e| (e.posture, e.emote) != (posture, emote)) else { return };
+        e.posture_was = Some(std::mem::replace(&mut e.posture, posture));
+        e.emote_was = std::mem::replace(&mut e.emote, emote);
+        if e.emote_was != emote {
+            let row = self.tables.as_ref().and_then(|t| t.emotes.get(emote));
+            self.emote_cues.push(EmoteCue::Stand { unit, effect: row.map_or(0, |r| r.visual_effect) });
+        }
+    }
+
+    /// 0x037F (`FUN_1404739b0`): the unit stands as the emote has it, or plays it once.
+    ///
+    /// **PROVISIONAL**, not done: the player's own emotes; that a drawn weapon is sheathed (`SheathWeapons`), the unit turned
+    /// (`TurnToFace`) and the line in the chat, which the server keeps quiet for its creatures' (`silent`).
+    fn emote(&mut self, m: &UnitEmote) {
+        let Some(tables) = &self.tables else { return self.early_emotes.push(m.clone()) };
+        let Some(e) = self.units.get(&m.unit_id) else { return };
+        // A rider keeps its seat (`FUN_14047be00`).
+        let (unit, rides) = (m.unit_id, e.rides.is_some());
+        if m.emote_id == 0 {
+            if !rides {
+                self.set_posture(unit, 0, 0);
+            }
+            return;
+        }
+        let Some(&row) = tables.emotes.get(m.emote_id.into()).filter(|r| r.posture.is_none() || !rides) else { return };
+        if let Some(posture) = row.posture {
+            self.set_posture(unit, posture, m.emote_id.into());
+        }
+        let at = match m.target_unit_id {
+            _ if !m.has_target => emote::At::Nobody,
+            target if target == unit => emote::At::Oneself,
+            target if self.units.contains_key(&target) || Some(target) == self.player => emote::At::Other,
+            _ => emote::At::Unknown,
+        };
+        let (sequence, effect) = (row.sequence(at), if row.posture.is_none() { row.visual_effect } else { 0 });
+        if sequence != 0 || effect != 0 {
+            self.emote_cues.push(EmoteCue::Once { unit, sequence, effect, seed: m.seed });
+        }
+    }
+
+    /// What the emotes since the last call have to be played.
+    pub fn take_emotes(&mut self) -> Vec<EmoteCue> {
+        std::mem::take(&mut self.emote_cues)
     }
 
     /// Register `unit` as a non-player unit of `creature_id` standing at `at` with facing `yaw`, by the message a
@@ -1489,6 +1565,9 @@ impl Entities {
             Ok(t) => {
                 self.tables = Some(t);
                 self.pending_tables = None;
+                for m in std::mem::take(&mut self.early_emotes) {
+                    self.emote(&m);
+                }
                 true
             }
             Err(mpsc::TryRecvError::Empty) => false,
@@ -1555,7 +1634,7 @@ impl Entities {
                         unit,
                         key: bound.key.clone(),
                         world: bound.world,
-                        sequences: e.sequences(),
+                        sequences: e.sequences(&tables.emotes),
                         one_shot: e.one_shot,
                         stopped: e.stopped,
                         death: e.death,
@@ -1588,7 +1667,7 @@ impl Entities {
                     unit,
                     key,
                     world,
-                    sequences: e.sequences(),
+                    sequences: e.sequences(&tables.emotes),
                     one_shot: e.one_shot,
                     stopped: e.stopped,
                     death: e.death,
@@ -1711,6 +1790,7 @@ impl Entity {
             RegisterUnitKindBody::PlayerCandidate(p) => (p.race, p.sex, FaceBones::Wire(p.words_68.clone())),
             _ => (0, 0, FaceBones::default()),
         };
+        let (posture, emote) = spawn_posture(r);
         let mut e = Entity {
             kind: r.kind_body_08.tag(),
             creature_id: registered_creature_id(&r.kind_body_08),
@@ -1719,7 +1799,8 @@ impl Entity {
             race,
             sex,
             bones,
-            posture: spawn_posture(r),
+            posture,
+            emote,
             prop: match &r.variant_f0 {
                 RegisterUnitVariantF0::Tag1(p) => bound_guid(p.value_0, p.value_1.into()),
                 _ => None,
@@ -1742,10 +1823,11 @@ impl Entity {
     }
 
     /// The loops its legs play, the first its model has: standing, its posture's before the plain one.
-    fn sequences(&self) -> Vec<u16> {
+    fn sequences(&self, emotes: &Emotes) -> Vec<u16> {
         let mut sequences = self.motion.sequences();
         if self.motion == Motion::Idle {
-            sequences.splice(0..0, locomotion::posture_idle(self.posture));
+            let emoting = emotes.get(self.emote).filter(|e| self.posture == POSTURE_EMOTE && e.stand != 0).map(|e| e.stand);
+            sequences.splice(0..0, emoting.or(locomotion::posture_idle(self.posture)));
         }
         sequences
     }
@@ -1892,7 +1974,7 @@ impl Entity {
     }
 
     /// Move on to `next`, noting the one-shot the change plays for this frame.
-    fn set_motion(&mut self, next: Motion) {
+    fn set_motion(&mut self, next: Motion, emotes: Option<&Emotes>) {
         self.one_shot = None;
         // Out of a dash it ends in a sequence of its own, not in the stop (state 0x28).
         self.stopped = next == Motion::Idle && next != self.motion && !matches!(self.motion, Motion::Dash(_));
@@ -1905,7 +1987,11 @@ impl Entity {
                 (self.one_shot, self.stopped) = (None, false);
             }
         } else if let (Some(was), Motion::Idle) = (self.posture_was, next) {
-            self.one_shot = locomotion::posture_change(was, self.posture).map(|id| (id, false));
+            let into = match self.posture {
+                POSTURE_EMOTE => emotes.and_then(|e| e.transition(was, self.emote_was, self.emote)),
+                posture => locomotion::posture_change(was, posture),
+            };
+            self.one_shot = into.map(|id| (id, false));
         }
         // One whose posture changes while it moves comes to a stand in the new one.
         self.posture_was = None;
@@ -1969,6 +2055,50 @@ mod tests {
         assert_eq!(nearest_first(nearest), vec![7, 3, 5, 1]);
     }
 
+    /// `Default_Emote_Cheer`, stood in, and one that is played once with an effect.
+    fn emotes() -> Emotes {
+        use openstar_tables::format::{Cell, ColType, Model, Tbl};
+        let table = |name: &str, columns: &[&str], rows: &[&[u32]]| {
+            let model = Model {
+                name: name.into(),
+                columns: columns.iter().map(|c| (c.to_string(), ColType::U32, 0)).collect(),
+                record_size: columns.len() * 4,
+                cells: rows.iter().flat_map(|r| r.iter().map(|&v| Cell::W(v))).collect(),
+            };
+            Tbl::parse(model.to_bytes()).unwrap()
+        };
+        let columns = [
+            "ID", "NoArgAnim", "ArgAnim", "SelfAnim", "NotFoundAnim", "ChangesStandState", "StandState",
+            "modelSequenceIdStandState", "visualEffectId",
+        ];
+        let rows: [&[u32]; 2] = [&[53, 1621, 1621, 1621, 1621, 1, 7, 1621, 0], &[9, 1631, 1632, 1633, 1634, 0, 7, 0, 77]];
+        let transitions = ["ID", "emotesIdTo", "standStateFrom", "emotesIdFrom", "modelSequenceId"];
+        Emotes::from_tbls(&table("Emotes", &columns, &rows), &table("EmoteSequenceTransition", &transitions, &[&[1, 53, 0, 0, 1697]])).unwrap()
+    }
+
+    #[test]
+    fn a_creature_stands_in_its_emote_until_its_posture_changes() {
+        let mut e = Entities::with_tables(tables());
+        e.on_net_event(&register(7, 21312, [0.0; 3]));
+        let emote = |emote_id, target_unit_id| UnitEmote {
+            emote_id, seed: 5, unit_id: 7, target_unit_id, has_target: true, silent: true,
+        };
+        let stands = |e: &Entities| e.placements()[0].sequences.clone();
+        // As the real server sends them, with no target and saying so; three seconds later it takes the posture back.
+        e.on_message(&emote(53, 0).into());
+        e.tick_at(10);
+        assert_eq!((stands(&e), e.placements()[0].one_shot), (vec![1621, 150], Some((1697, false))));
+        assert_eq!(e.take_emotes(), [EmoteCue::Stand { unit: 7, effect: 0 }]);
+        e.on_message(&openstar_protocol::wire::UnitPostureStateUpdate { unit_id: 7, state_enum: 3, visual_or_emote_id: 0 }.into());
+        e.tick_at(20);
+        assert_eq!((stands(&e), e.placements()[0].one_shot), (vec![1118, 150], None));
+        // One that changes nothing about how it stands.
+        e.take_emotes();
+        e.on_message(&emote(9, 7).into());
+        assert_eq!(stands(&e), [1118, 150]);
+        assert_eq!(e.take_emotes(), [EmoteCue::Once { unit: 7, sequence: 1633, effect: 77, seed: 5 }]);
+    }
+
     fn tables() -> DisplayTables {
         // A skin item (no object model) and a sword.
         let items = vec![5205, 9100];
@@ -1996,6 +2126,7 @@ mod tests {
             display_groups: HashMap::from([(1, Group(vec![(1, 21312)])), (2, Group(vec![(1, 32799)]))]),
             outfit_groups: HashMap::from([(3, Group(vec![(1, 8991)]))]),
             portraits: HashMap::from([(502, 32799)]),
+            emotes: emotes(),
         }
     }
 
@@ -2378,7 +2509,7 @@ mod tests {
         let mut step = |state: u32, no_move: bool| {
             (e.state, e.no_move) = (Some(state), no_move);
             let motion = e.motion(locomotion::PLAYER_LAND_SPEEDS, 0.0, 0.1);
-            e.set_motion(motion);
+            e.set_motion(motion, None);
             (e.motion.sequences()[0], e.one_shot, e.stopped)
         };
         assert_eq!(step(0x102, false), (152, Some((1589, false)), false));

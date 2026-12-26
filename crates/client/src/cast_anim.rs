@@ -518,6 +518,19 @@ impl CastAnimations {
         true
     }
 
+    /// Play `sequence` once on `unit`'s own channel, as an emote does (`FUN_1404739b0`), with `seed` for its variant.
+    pub fn play_once(&mut self, unit: u32, sequence: u16, seed: u32, stage: &dyn Stage) {
+        let Some(t) = &self.tables else { return };
+        let ids = sequence_chain(stage.fallbacks(), t.remap.resolve(sequence, stage.weapon_class(unit)));
+        let flags = ids.iter().filter_map(|id| Some((*id, *t.flags.get(id)?))).collect();
+        let key = self.next_cc_key;
+        self.next_cc_key = self.next_cc_key.wrapping_sub(1);
+        self.commands.push(ActionCommand::Play(ActionPlay {
+            unit, cast: key, sequences: [ids, Vec::new(), Vec::new()], delay_ms: 0.0, event: None, duration_ms: Some(0.0),
+            fit_ms: None, own_channel: true, force: true, priority: 0, seed: seed as u16, flags,
+        }));
+    }
+
     /// Start the model of `VisualEffect` `id` at a place in the world. Its key, as [`start_effect_on`](Self::start_effect_on)
     /// says. **PROVISIONAL**: its sounds, which have no unit to come from, are left out.
     pub fn start_effect_at(&mut self, at: Vec3, id: u32) -> u32 {

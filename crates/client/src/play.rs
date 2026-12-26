@@ -50,7 +50,7 @@ use crate::world_camera::{CameraSettings, Steer, Surroundings, WorldCamera};
 use crate::telegraph::{GroundTelegraphs, TelegraphSettings};
 use crate::outline::{Marked, Outline};
 use crate::unit_sound::{UnitAudio, UnitHere, UnitSounds};
-use crate::entities::{self, Entities, BODY_TURN_RATE};
+use crate::entities::{self, EmoteCue, Entities, BODY_TURN_RATE};
 use crate::highlight::Highlights;
 use crate::particles::StateValue;
 use crate::stealth::Stealths;
@@ -569,6 +569,8 @@ pub struct WorldSession {
     marks: crate::unit_marks::UnitMarks,
     /// The effects the server keeps on units.
     unit_effects: crate::unit_effects::UnitEffects,
+    /// The effects of the emotes units stand in ([`CastAnimations::start_effect_on`]).
+    emote_effects: HashMap<u32, u32>,
     /// The units whose carried visuals were started ([`CastAnimations::start_attached`]).
     carriers: std::collections::HashSet<u32>,
     /// The missiles those spells launch.
@@ -950,6 +952,7 @@ impl WorldSession {
             spell_fx: crate::spell_fx::SpellEffects::new(fs_for_tables.clone()),
             marks: crate::unit_marks::UnitMarks::new(fs_for_tables.clone()),
             unit_effects: Default::default(),
+            emote_effects: HashMap::new(),
             carriers: Default::default(),
             missiles: crate::spell_missile::SpellMissiles::new(fs_for_tables.clone()),
             cutscene: cutscene::Cutscene::new(fs_for_tables.clone()),
@@ -1212,6 +1215,7 @@ impl WorldSession {
                 self.marks.clear();
                 self.carriers.clear();
                 self.unit_effects.clear();
+                self.emote_effects.clear();
                 self.missiles.clear();
                 self.cutscene.clear();
                 self.weather.clear();
@@ -1603,6 +1607,7 @@ impl WorldSession {
                 scene.replay_character_lead_in(&start, &chain);
             }
             self.ride = ride;
+            let emotes = self.entities.take_emotes();
             let stage = WorldStage {
                 entities: &self.entities,
                 player,
@@ -1624,6 +1629,26 @@ impl WorldSession {
                 for (&unit, &group) in &there {
                     if !self.carriers.contains(&unit) && self.casts.start_attached(unit, group, &stage) {
                         self.carriers.insert(unit);
+                    }
+                }
+                for cue in emotes {
+                    match cue {
+                        EmoteCue::Stand { unit, effect } => {
+                            if let Some(key) = self.emote_effects.remove(&unit) {
+                                self.casts.end_effect(key);
+                            }
+                            if effect != 0 {
+                                self.emote_effects.insert(unit, self.casts.start_effect_on(unit, effect, &stage));
+                            }
+                        }
+                        EmoteCue::Once { unit, sequence, effect, seed } => {
+                            if sequence != 0 {
+                                self.casts.play_once(unit, sequence, seed, &stage);
+                            }
+                            if effect != 0 {
+                                self.casts.start_effect_on(unit, effect, &stage);
+                            }
+                        }
                     }
                 }
                 self.unit_effects.tick(dt, &mut self.casts, &stage, units, |unit| scene.unit_there(unit));
