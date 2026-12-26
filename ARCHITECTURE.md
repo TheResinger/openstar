@@ -390,7 +390,8 @@ Known gaps:
   `0.45 + 0.55 · N·L`. The layers' normal maps bend the lighting normal in every combine family.
 - **UV modes.** Layer +0x120 (default 3) indexes a table of 4×4 matrices
   (`DAT_140c79e10`); entry `m` scales by `2^(m − 3)` (`scene.rs`
-  `uv_mode_scale`). Layer +0x124 is unknown (seen 0, 7, 9).
+  `uv_mode_scale`). Layer +0x124 is what it is made of, a
+  `MaterialType.tbl` id (`spec/rules/audio.md` §8.5).
 - **Skins.** Submesh `+0x1C` names a record of header slot `0x560` (`m3::Skin`): a pass that dissolves the submesh
   through a mask and a ramp, or draws a glow over it. Only the spell effect models draw theirs so far
   (`spec/rules/spell-animation.md` §5.2).
