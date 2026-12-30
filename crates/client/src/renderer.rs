@@ -55,6 +55,9 @@ pub struct GfxContext {
     /// swapchain stale, rebuilt before the next frame.
     vsync: bool,
     swapchain_stale: bool,
+    /// The window's size the swapchain was made at, which is not always its `extent`: when the window has another, the
+    /// swapchain is rebuilt ([`size_changed`]).
+    window_size: (u32, u32),
     /// The graphics quality settings ([`crate::graphics`]): the post chain's options, the scene target's scale
     /// (the depth buffer and the post chain's targets are that fraction of `extent`), the texture sampler and the
     /// view distance the scene is given.
@@ -236,6 +239,7 @@ impl GfxContext {
 
         // ---- Swapchain ------------------------------------------------
         let swapchain_loader = ash::khr::swapchain::Device::new(&instance, &device);
+        let window_size = window.inner_size().into();
         let (swapchain, surface_format, extent, images, image_views) = create_swapchain(
             &swapchain_loader,
             &device,
@@ -355,6 +359,7 @@ impl GfxContext {
             image_views,
             vsync,
             swapchain_stale: false,
+            window_size,
             graphics,
             max_anisotropy,
             command_pool,
@@ -629,6 +634,8 @@ impl GfxContext {
     fn recreate_swapchain(&mut self, window: &Window) -> Result<()> {
         unsafe { self.device.device_wait_idle()? };
         self.destroy_swapchain();
+        // Read before the swapchain is made, so that a change in between is seen at the next frame.
+        self.window_size = window.inner_size().into();
         let (swapchain, surface_format, extent, images, image_views) = create_swapchain(
             &self.swapchain_loader,
             &self.device,
@@ -719,7 +726,7 @@ impl GfxContext {
             if let Some(t) = self.gpu_timer.as_mut() {
                 t.collect(&self.device, slot);
             }
-            if self.swapchain_stale {
+            if self.swapchain_stale || size_changed(self.window_size, window.inner_size().into()) {
                 self.swapchain_stale = false;
                 self.recreate_swapchain(window)?;
             }
@@ -1009,8 +1016,16 @@ impl GfxContext {
                 .swapchains(&swapchains)
                 .image_indices(&indices);
             match self.swapchain_loader.queue_present(self.queue, &present) {
-                Ok(_) => {}
-                Err(vk::Result::ERROR_OUT_OF_DATE_KHR) | Err(vk::Result::SUBOPTIMAL_KHR) => {
+                Ok(false) => {}
+                // Suboptimal. Some compositors say so of every frame, so only a surface of another size counts.
+                Ok(true) => {
+                    let caps = self
+                        .surface_loader
+                        .get_physical_device_surface_capabilities(self.physical_device, self.surface)?;
+                    let size = caps.current_extent;
+                    self.swapchain_stale |= size.width != u32::MAX && size != self.extent;
+                }
+                Err(vk::Result::ERROR_OUT_OF_DATE_KHR) => {
                     self.recreate_swapchain(window)?;
                 }
                 Err(e) => return Err(e.into()),
@@ -1561,6 +1576,13 @@ fn pick_physical_device(
     Err(anyhow!("no suitable Vulkan device with graphics+present support"))
 }
 
+/// Whether a swapchain made for a window of size `made_for` is to be rebuilt now that it is `now`. The driver's own word
+/// (out of date) is not enough: a Wayland surface has no size, so nothing says that the window's has changed, and the
+/// picture would be stretched from the old one. A minimised window has no size and keeps what it had.
+fn size_changed(made_for: (u32, u32), now: (u32, u32)) -> bool {
+    now.0 > 0 && now.1 > 0 && now != made_for
+}
+
 #[allow(clippy::too_many_arguments)]
 fn create_swapchain(
     swapchain_loader: &ash::khr::swapchain::Device,
@@ -1611,6 +1633,18 @@ fn create_swapchain(
             height: size.height.clamp(caps.min_image_extent.height, caps.max_image_extent.height),
         }
     };
+
+    // What the UI is laid out for (the window's size) beside what is drawn into, for reports of a UI that does not fit.
+    let size = window.inner_size();
+    log::info!(
+        "swapchain {}x{} for a window of {}x{} (scale factor {}, surface {})",
+        extent.width,
+        extent.height,
+        size.width,
+        size.height,
+        window.scale_factor(),
+        if caps.current_extent.width != u32::MAX { "with a size" } else { "without a size" },
+    );
 
     let mut image_count = caps.min_image_count + 1;
     if caps.max_image_count > 0 && image_count > caps.max_image_count {
@@ -1667,6 +1701,16 @@ fn scene_extent(extent: vk::Extent2D, scale: f32) -> vk::Extent2D {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_swapchain_follows_the_window_s_size() {
+        assert!(!size_changed((1280, 800), (1280, 800)));
+        assert!(size_changed((1280, 800), (1920, 1080)));
+        assert!(size_changed((1280, 800), (1280, 720)));
+        // Minimised, and back from it.
+        assert!(!size_changed((1280, 800), (0, 0)));
+        assert!(size_changed((0, 0), (1280, 800)));
+    }
 
     #[test]
     fn textures_are_counted_by_their_folders() {
