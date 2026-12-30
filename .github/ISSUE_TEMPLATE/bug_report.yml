@@ -1,0 +1,95 @@
+name: Bug report
+description: Something in Openstar looks, sounds or behaves wrong.
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting. One problem per report, please. If the game closed by itself or showed an error box, use the **Crash report** instead.
+
+        Openstar aims to behave like the original WildStar client, so the most useful reports say what the original did in the same place.
+  - type: input
+    id: version
+    attributes:
+      label: Openstar version
+      description: The release you downloaded (for example v0.2.0), or the commit if you built it yourself.
+      placeholder: v0.2.0
+    validations:
+      required: true
+  - type: dropdown
+    id: os
+    attributes:
+      label: Operating system
+      options:
+        - Windows 10
+        - Windows 11
+        - Linux
+        - Other (say which below)
+    validations:
+      required: true
+  - type: input
+    id: gpu
+    attributes:
+      label: Graphics card and driver version
+      description: Needed for anything you can see on screen. Skip it for interface or gameplay problems.
+      placeholder: NVIDIA RTX 4070, driver 566.36
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened
+      description: What you saw. A screenshot or a short video helps a lot; drag it into this box.
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: What should have happened
+      description: How the original WildStar client behaves here, if you know. Say so if you are not sure.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      description: What to do to see it, from logging in. Say if it happens every time or only sometimes.
+      placeholder: |
+        1. Log in and enter the world with ...
+        2. Go to ...
+        3. Press ...
+    validations:
+      required: true
+  - type: input
+    id: where
+    attributes:
+      label: Where in the game
+      description: The screen (login, character select, character creation) or the zone. In the world, typing `/loc` in chat puts your position in the chat and on the clipboard.
+      placeholder: Thayd, 4239.6 -809.7 -2182.9
+  - type: input
+    id: character
+    attributes:
+      label: Race, sex and class of the character
+      description: If the problem is about a character's look, abilities or path.
+      placeholder: Mechari male Engineer, Scientist
+  - type: textarea
+    id: log
+    attributes:
+      label: Log file
+      description: |
+        Drag in the newest file from `%LOCALAPPDATA%\Openstar\logs` (Windows) or `~/.local/state/openstar/logs` (Linux). Paste that path into the address bar of a file window to open the folder.
+
+        Look through it first: it can hold folder names and character names.
+  - type: textarea
+    id: more
+    attributes:
+      label: Anything else
+      description: Addons you have installed, settings you changed, whether it worked in an earlier version.
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: Before you send
+      options:
+        - label: I searched the open issues and did not find this one.
+          required: true
+        - label: I looked through what I attached and it holds nothing I want to keep private.
+          required: true
