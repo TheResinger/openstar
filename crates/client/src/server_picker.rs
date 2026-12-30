@@ -5,6 +5,7 @@
 //! The panel edits the host, the realm port and the STS port. "Use" applies them to the next login;
 //! "Save" also writes them into the config file, keeping its comments and other keys.
 
+use crate::config::parse_port;
 use openstar_net::ServerConfig;
 
 /// The panel's text fields and the last result line.
@@ -85,13 +86,6 @@ impl ServerPicker {
         cfg.sts_port = sts_port;
         log::info!(target: "client", "server target set to {}:{} (STS {})", cfg.host, cfg.port, cfg.sts_port);
         Ok(())
-    }
-}
-
-fn parse_port(name: &str, text: &str) -> Result<u16, String> {
-    match text.trim().parse::<u16>() {
-        Ok(p) if p != 0 => Ok(p),
-        _ => Err(format!("The {name} must be a number from 1 to 65535")),
     }
 }
 

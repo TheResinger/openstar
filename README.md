@@ -180,6 +180,20 @@ connect_timeout_ms = 5000
 data_path = "C:/Games/WildStar/Patch"
 ```
 
+A launcher can choose a server for one run of the windowed client.
+
+```sh
+openstar --host game.example --port 23115 --sts-port 6600
+```
+
+Omitted fields keep their configured values. An option the client does
+not know stops it with an error.
+Use a hostname or bare IP address and ports from 1 to 65535. Sign in on
+the usual login screen. The settings stay in memory unless you click
+**Save** in the Server panel. To keep automatic sign-in tied to its
+configured server, these options cannot be combined with
+`OPENSTAR_AUTO_LOGIN`. Headless mode keeps its own options.
+
 The client needs the game data: if it can't mount any archives from that
 folder, it exits with an error that names the folder it looked in. Write
 Windows paths with forward slashes or in single quotes (`'D:\WildStar\Patch'`).
