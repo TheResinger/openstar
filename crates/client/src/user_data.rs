@@ -1,8 +1,9 @@
 //! The user's WildStar folder, shared with the real client so a player can switch between the two and keep their addons
 //! and settings: `%APPDATA%\NCSOFT\WildStar` on Windows (the client's `"%s\\%s\\%s\\%s"` of the roaming app-data
-//! folder, `NCSOFT`, the product name and a file, `FUN_1404240b0` / `FUN_140539640`), and `~/.local/share/Wildstar`
-//! elsewhere (`$XDG_DATA_HOME/Wildstar` when that is set), which holds the same layout. `OPENSTAR_USER_DIR` overrides
-//! both. A test, and a tool that plays a session of its own ([`only_a_given_folder`]), has the folder of that variable
+//! folder, `NCSOFT`, the product name and a file, `FUN_1404240b0` / `FUN_140539640`), and `~/.local/share/WildStar`
+//! elsewhere (`$XDG_DATA_HOME/WildStar` when that is set), which holds the same layout. `OPENSTAR_USER_DIR` overrides
+//! both. Nothing needs to be there beforehand: every write makes the folders it lacks ([`write_file`]), and `User.ini` and
+//! `Machine.ini` are made at startup ([`SettingsFiles::open`]). A test, and a tool that plays a session of its own ([`only_a_given_folder`]), has the folder of that variable
 //! or none: it neither reads nor writes the files of whoever runs it.
 //!
 //! What lives there and what Openstar does with it:
@@ -50,7 +51,11 @@ pub(crate) fn user_dir() -> Option<&'static Path> {
     static DIR: OnceLock<Option<PathBuf>> = OnceLock::new();
     DIR.get_or_init(|| {
         let given = std::env::var_os("OPENSTAR_USER_DIR").filter(|d| !d.is_empty()).map(PathBuf::from);
-        let dir = choose_user_dir(given, own_user_dir(), ONLY_GIVEN.load(Ordering::Relaxed));
+        let own = given.is_none();
+        let mut dir = choose_user_dir(given, own_user_dir(), ONLY_GIVEN.load(Ordering::Relaxed));
+        if own && !cfg!(windows) {
+            dir = dir.map(adopt_old_folder);
+        }
         match &dir {
             Some(d) => log::info!("user folder: {}", d.display()),
             None => log::warn!("no user folder (set OPENSTAR_USER_DIR): user addons and saved data are off"),
@@ -70,18 +75,51 @@ fn choose_user_dir(given: Option<PathBuf>, own: Option<PathBuf>, only_given: boo
     given.filter(|g| !own.is_some_and(|own| real(g).starts_with(own)))
 }
 
+/// The client's product name (`DAT_140c63788 + 0x1320`), which names the user's folder. The case matters outside Windows.
+const PRODUCT: &str = "WildStar";
+
+/// What Openstar called the folder outside Windows before it had the client's own spelling.
+const OLD_PRODUCT: &str = "Wildstar";
+
+/// `dir`, or the folder beside it under [`OLD_PRODUCT`] when only that is there: it is renamed to `dir`, so that nobody
+/// loses their addons and settings to the new spelling, and used as it is where that fails or nothing is to be written.
+fn adopt_old_folder(dir: PathBuf) -> PathBuf {
+    let old = dir.with_file_name(OLD_PRODUCT);
+    if dir.exists() || !old.is_dir() || saving_off() {
+        return if !dir.exists() && old.is_dir() { old } else { dir };
+    }
+    match std::fs::rename(&old, &dir) {
+        Ok(()) => {
+            log::info!("user folder {} renamed to {}", old.display(), dir.display());
+            dir
+        }
+        Err(e) => {
+            log::warn!("renaming {} to {}: {e}", old.display(), dir.display());
+            old
+        }
+    }
+}
+
+/// Writes a file of the user folder, making the folders it lacks first, as the client does for every file it creates
+/// (`FUN_1401b5b50` calls `FUN_1401b76d0`, a `SHCreateDirectory` of the file's folder).
+fn write_file(path: &Path, text: &str) -> std::io::Result<()> {
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    std::fs::write(path, text)
+}
+
 /// The folder the real client uses too.
 fn own_user_dir() -> Option<PathBuf> {
     if cfg!(windows) {
-        // The client's product name is `WildStar` (`DAT_140c63788 + 0x1320`).
         let appdata = std::env::var_os("APPDATA").filter(|d| !d.is_empty())?;
-        return Some(PathBuf::from(appdata).join("NCSOFT").join("WildStar"));
+        return Some(PathBuf::from(appdata).join("NCSOFT").join(PRODUCT));
     }
     let data_home = std::env::var_os("XDG_DATA_HOME")
         .filter(|d| !d.is_empty())
         .map(PathBuf::from)
         .or_else(|| std::env::var_os("HOME").filter(|d| !d.is_empty()).map(|h| PathBuf::from(h).join(".local/share")))?;
-    Some(data_home.join("Wildstar"))
+    Some(data_home.join(PRODUCT))
 }
 
 /// Where the log and crash files go (`crash.rs`): a folder of Openstar's own, not the one shared with the real client.
@@ -181,7 +219,7 @@ pub(crate) fn save_tutorials(units: &openstar_lua::Units) {
         return;
     }
     let Some(path) = user_dir().map(|d| d.join(TUTORIALS_XML)) else { return };
-    if let Err(e) = std::fs::write(&path, units.tutorials_xml()) {
+    if let Err(e) = write_file(&path, &units.tutorials_xml()) {
         log::warn!("writing {}: {e}", path.display());
     }
 }
@@ -204,7 +242,7 @@ pub(crate) fn save_level_up_unlocks(units: &openstar_lua::Units) {
         return;
     }
     let Some(path) = user_dir().map(|d| d.join(LEVEL_UP_UNLOCKS_XML)) else { return };
-    if let Err(e) = std::fs::write(&path, units.level_up_xml()) {
+    if let Err(e) = write_file(&path, &units.level_up_xml()) {
         log::warn!("writing {}: {e}", path.display());
     }
 }
@@ -223,7 +261,7 @@ pub(crate) fn load_macros(units: &openstar_lua::Units) {
 pub(crate) fn save_macros(units: &openstar_lua::Units) {
     let Some(xml) = units.take_macros_to_save().filter(|_| !saving_off()) else { return };
     let Some(path) = user_dir().map(|d| d.join(LOCAL_MACROS_XML)) else { return };
-    if let Err(e) = std::fs::write(&path, xml) {
+    if let Err(e) = write_file(&path, &xml) {
         log::warn!("writing {}: {e}", path.display());
     }
 }
@@ -238,7 +276,7 @@ pub(crate) fn save_addons_xml(runtime: &LuaRuntime) {
     }
     let Some(path) = user_dir().map(|d| d.join(ADDONS_XML)) else { return };
     let xml = runtime.addons_xml(openstar_lua::addon::INGAME_API_VERSION, &load_addons_xml());
-    if let Err(e) = std::fs::write(&path, xml.to_xml()) {
+    if let Err(e) = write_file(&path, &xml.to_xml()) {
         log::warn!("writing {}: {e}", path.display());
     } else {
         log::info!("wrote {} ({} addon(s))", path.display(), xml.entries.len());
@@ -321,10 +359,7 @@ impl SaveStore {
         let Some(path) = self.path(self.identity.folders(file.level), &file.stem, file.level) else {
             return Ok(());
         };
-        if let Some(dir) = path.parent() {
-            std::fs::create_dir_all(dir)?;
-        }
-        std::fs::write(path, &file.xml)
+        write_file(&path, &file.xml)
     }
 }
 
@@ -376,8 +411,8 @@ fn saving_off() -> bool {
 /// and its file read. `Machine.ini` and `User.ini` are read when this is made (`FUN_140017000`) and saved by
 /// [`close`](Self::close) (`FUN_140017130`).
 ///
-/// **PROVISIONAL**: when the client calls `FUN_140017130` (only at exit, or also as the Options screen closes) is
-/// not traced; here it is as the window or the headless session closes. The Character file is read on the 0x00AD that
+/// The client calls `FUN_140017130` only as it shuts down (its one caller, `FUN_140012c10`), here as the window or the
+/// headless session closes. The Character file is read on the 0x00AD that
 /// enters the world, before the world and its UI are made (`FUN_140034330`: `FUN_140016e90` closes the last
 /// character's, `FUN_140016c70` raises the layer and reads the new one's, then `FUN_1403e1400` makes the world).
 /// `OPENSTAR_NO_ADDON_SAVE=1` reads the files but never writes them.
@@ -388,11 +423,12 @@ pub(crate) struct SettingsFiles {
 }
 
 impl SettingsFiles {
-    /// Reads `Machine.ini` and `User.ini` from the user folder into `cvars`. A unit test has no folder: it would
-    /// read the settings of whoever runs it, and write what it sets into them.
+    /// Reads `Machine.ini` and `User.ini` from the user folder into `cvars`, making them first if they are not there. A
+    /// unit test has no folder: it would read the settings of whoever runs it, and write what it sets into them.
     pub fn open(cvars: &openstar_lua::ConsoleVariables) -> SettingsFiles {
         let dir = if cfg!(test) { None } else { user_dir().map(Path::to_path_buf) };
         let files = SettingsFiles { dir, open: SaveIdentity::default() };
+        files.create_missing();
         files.load(cvars, Layer::Machine, &SaveIdentity::default());
         files.load(cvars, Layer::User, &SaveIdentity::default());
         files
@@ -402,6 +438,22 @@ impl SettingsFiles {
     #[cfg(test)]
     pub(crate) fn in_dir(dir: &Path) -> SettingsFiles {
         SettingsFiles { dir: Some(dir.to_path_buf()), open: SaveIdentity::default() }
+    }
+
+    /// Makes the user folder and an empty `Machine.ini` and `User.ini` where they are missing: every setting is at its
+    /// default, and a file names only those that were set. The client makes them as it exits; made at startup, a player
+    /// finds the folder during the first run, and still does when that run does not end in order.
+    fn create_missing(&self) {
+        if saving_off() {
+            return;
+        }
+        for layer in [Layer::Machine, Layer::User] {
+            let Some(path) = self.path(layer, &SaveIdentity::default()).filter(|p| !p.exists()) else { continue };
+            match write_file(&path, "") {
+                Ok(()) => log::info!("made {}", path.display()),
+                Err(e) => log::warn!("making {}: {e}", path.display()),
+            }
+        }
     }
 
     fn path(&self, layer: Layer, id: &SaveIdentity) -> Option<PathBuf> {
@@ -415,6 +467,8 @@ impl SettingsFiles {
         log::info!("settings: {n} from {}", path.display());
     }
 
+    /// Writes a layer's file, also when no variable is set at it: the client then leaves an empty one
+    /// (`FUN_14019cc10`).
     fn save(&self, cvars: &openstar_lua::ConsoleVariables, layer: Layer, id: &SaveIdentity) {
         if saving_off() {
             return;
@@ -422,10 +476,10 @@ impl SettingsFiles {
         let Some(path) = self.path(layer, id) else { return };
         let existing = std::fs::read(&path).ok().map(|b| String::from_utf8_lossy(&b).into_owned());
         let text = cvars.borrow().save_ini(layer, existing.as_deref());
-        if existing.as_deref() == Some(text.as_str()) || (existing.is_none() && text.is_empty()) {
+        if existing.as_deref() == Some(text.as_str()) {
             return;
         }
-        if let Err(e) = std::fs::write(&path, text) {
+        if let Err(e) = write_file(&path, &text) {
             log::warn!("writing {}: {e}", path.display());
         }
     }
@@ -595,8 +649,59 @@ mod tests {
             // login.realm is not a variable Openstar keeps: its line stays.
             let text = std::fs::read_to_string(dir.join("Account.1@test.com.ini")).unwrap();
             assert_eq!(text, "login.realm=OpenStar\r\nspell.telegraphColorSet=2\r\n");
-            assert!(!dir.join("User.ini").exists());
+            // Nothing was set at these, and the client leaves them empty.
+            assert_eq!(std::fs::read(dir.join("User.ini")).unwrap(), b"");
+            assert_eq!(std::fs::read(dir.join("Machine.ini")).unwrap(), b"");
         }
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A first run on a machine that never had the game: no folder above the user's either.
+    #[test]
+    fn a_first_run_makes_the_folder_and_its_files() {
+        if saving_off() {
+            return;
+        }
+        let root = std::env::temp_dir().join(format!("openstar-first-run-{}", std::process::id()));
+        let dir = root.join("NCSOFT").join(PRODUCT);
+        SettingsFiles::in_dir(&dir).create_missing();
+        assert_eq!(std::fs::read(dir.join("User.ini")).unwrap(), b"");
+        assert_eq!(std::fs::read(dir.join("Machine.ini")).unwrap(), b"");
+        // What is there is left as it is.
+        std::fs::write(dir.join("User.ini"), "camera.fovY=70\r\n").unwrap();
+        SettingsFiles::in_dir(&dir).create_missing();
+        assert_eq!(std::fs::read(dir.join("User.ini")).unwrap(), b"camera.fovY=70\r\n");
+        std::fs::remove_dir_all(&root).unwrap();
+
+        // The folder can also go while the game runs.
+        write_file(&dir.join(ADDONS_XML), "<Addons/>").unwrap();
+        assert!(dir.join(ADDONS_XML).is_file());
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    /// The folder of an earlier Openstar outside Windows keeps its addons and settings under the client's spelling.
+    #[test]
+    fn the_folder_s_old_spelling_is_taken_over() {
+        if saving_off() {
+            return;
+        }
+        let root = std::env::temp_dir().join(format!("openstar-old-folder-{}", std::process::id()));
+        let (dir, old) = (root.join(PRODUCT), root.join(OLD_PRODUCT));
+        assert_eq!(adopt_old_folder(dir.clone()), dir, "neither is there");
+        assert!(!dir.exists());
+        std::fs::create_dir_all(&old).unwrap();
+        std::fs::write(old.join("User.ini"), "old").unwrap();
+        // Where case does not matter the two are one folder, and it stays.
+        let one_folder = dir.exists();
+        assert_eq!(adopt_old_folder(dir.clone()), dir);
+        assert_eq!(std::fs::read(dir.join("User.ini")).unwrap(), b"old");
+        if !one_folder {
+            assert!(!old.exists());
+            // With both there, the right one is used and the other left alone.
+            std::fs::create_dir_all(&old).unwrap();
+            assert_eq!(adopt_old_folder(dir.clone()), dir);
+            assert!(old.is_dir());
+        }
+        std::fs::remove_dir_all(&root).unwrap();
     }
 }

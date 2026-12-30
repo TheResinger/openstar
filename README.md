@@ -82,7 +82,7 @@ WildStar install, and it needs a WildStar-compatible server to log in to.
 - The cinematics that play in the world, as a new character's landing: the
   camera, the actors, effects, sound and subtitles. Escape skips one.
 - The same user folder as the real client (`%APPDATA%\NCSOFT\WildStar`,
-  `~/.local/share/Wildstar` on Linux): the downloaded addons in `Addons`,
+  `~/.local/share/WildStar` on Linux), made on the first run: the downloaded addons in `Addons`,
   `Addons.xml`, the addons' saved data in `AddonSaveData` and the settings
   `.ini` files, so settings carry over between the two clients.
 
