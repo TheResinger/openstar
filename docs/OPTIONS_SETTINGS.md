@@ -30,7 +30,9 @@ What the binary showed, and where it is built:
   `Account.<account>.ini`, `Realm.<account>.<realm>.ini` and `Character.<account>.<realm>.<name>.<id>.ini`. Each line
   is `name=value`, with CRLF line endings. A layer's file gets only the variables set at that layer. Lines naming
   variables Openstar does not keep (the colour ones and most strings) are carried over as they are.
-  `user_data.rs`'s `SettingsFiles` reads `User.ini` at startup. It opens and closes the other files as the session's
+  A layer with nothing set leaves an empty file, as in the client (`FUN_14019cc10`).
+  `user_data.rs`'s `SettingsFiles` reads `User.ini` at startup, and makes the folder, `User.ini` and `Machine.ini` when
+  they are missing (the client makes them as it exits). It opens and closes the other files as the session's
   account, realm and character change, the way the client's own switches do, and saves the rest on exit.
   `OPENSTAR_NO_ADDON_SAVE=1` reads them but never writes. A login with the real client's files leaves them
   byte-identical.

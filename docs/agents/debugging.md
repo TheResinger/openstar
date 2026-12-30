@@ -340,7 +340,7 @@ Document any `OPENSTAR_*` variable you add for others to use here.
   and decodes every media file, or one in `n` (about 80 s for all of them on 8 threads).
 - `OPENSTAR_USER_DIR=<dir>` overrides the user folder the in-game addons'
   `Addons`, `Addons.xml` and `AddonSaveData` come from (the real client's
-  `%APPDATA%\NCSOFT\WildStar`, `~/.local/share/Wildstar` on Linux); point it at
+  `%APPDATA%\NCSOFT\WildStar`, `~/.local/share/WildStar` on Linux); point it at
   a copy to test without touching the real client's settings.
   `OPENSTAR_NO_ADDON_SAVE=1` restores addon data and reads the settings `.ini` files but never writes them, nor `Addons.xml`.
 - The window client and `--headless` write their log to a file too, and every panic of any thread with its backtrace to
