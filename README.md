@@ -46,7 +46,7 @@ WildStar install, and it needs a WildStar-compatible server to log in to.
   - it collides with the terrain and the props' collision meshes, steps up
     low ledges and stops at walls and cliffs.
 - The client's camera: looking around the figure, turning it, zooming to first person, and staying clear of walls
-  and the ground.
+  and the ground. Hits, dashes and spells shake it, and it leans into turns.
 - Movement is sent to the server in the client's own command batches; the
   test server accepts it and saves the position.
 - The other players and creatures the server registers, drawn with their
@@ -56,7 +56,7 @@ WildStar install, and it needs a WildStar-compatible server to log in to.
   action bar with keys or mouse.
 - Interacting: a click or the Interact key walks to an NPC or object and uses it. It opens
   dialogs, takes and hands in quests, buys, sells and repairs at vendors, uses the bank and the taxis,
-  and loots.
+  and loots. It also crafts, and sends an emote, which the figure plays.
 - Spells animate their caster and targets, play their effect models and
   particles, launch their missiles and beams and draw their telegraphs on the ground.
   Units play their death and stay down, and one in stealth is see-through.
@@ -69,8 +69,10 @@ WildStar install, and it needs a WildStar-compatible server to log in to.
   - nameplates, combat floaters, and the resurrect dialog on death;
   - the inventory, the quest log and tracker, the zone map and the Primal Matrix;
   - 3D previews in the Character, Holo-Wardrobe and Collectibles windows;
-  - chat, with the server's messages, channels, movable windows and tabs, and
-    the profanity filter. `/c` and `/cc` send server console commands.
+  - chat, with the server's messages, channels, item links, movable windows and tabs, the
+    profanity filter and the client's own slash commands. `/c` and `/cc` send server console commands;
+  - mail, guilds, the group finder, the marketplace, housing and the store. Most of these were checked by tests
+    and headless sessions, not yet side by side with the real client.
 - The Options screen. Its window, display, camera, graphics quality, sound,
   telegraph and most targeting settings take effect; the others are saved but do nothing yet
   ([`docs/OPTIONS_SETTINGS.md`](docs/OPTIONS_SETTINGS.md)).
@@ -122,32 +124,29 @@ WildStar install, and it needs a WildStar-compatible server to log in to.
   events, timers and a profiler. It also has the window system that the
   game's form XML and addon Lua drive, and the `Unit` class (vitals, stats,
   cast bar, tagging, crowd control, targets) kept in step with the server.
-- 877 of the client's 1006 Lua library natives, including all 730 the stock
+- 929 of the client's 1006 Lua library natives, including all 730 the stock
   addons call ([`docs/LUA_NATIVES_TODO.md`](docs/LUA_NATIVES_TODO.md)): among
   them abilities and AMPs, groups and matchmaking, chat, friends, mail,
   guilds, housing, crafting, costumes, challenges, achievements, paths, quests
   and the communicator, NPC dialog and player-to-player trading. Some are
   partial: they may still fail in states that are not modelled yet.
-- Codecs for some 980 messages, 321 of them generated from newer specs than the
+- Codecs for some 1000 messages, 337 of them generated from newer specs than the
   imported wire crate's by `tools/gen_wire.py`.
 
 ## Not done yet
 
-- **Interacting with the world**, in part. Settler and Soldier builds, crafting, housing plots
-  and sitting are not built, and the player's own emotes are not sent
-  ([`docs/CONTROLS.md`](docs/CONTROLS.md) has the keys that do nothing yet).
-- **In-game UI.** Some natives are partial, and most of what mail, guilds, contracts, the
-  marketplace and housing need of their objects is not built. The minimap shows no interiors, the store
-  lists no offers, chat bubbles are not drawn, and some events the
-  addons wait for are never fired.
-- **Most gameplay requests.** 204 of the 386 client→server messages are
-  implemented, and 6 in part
+- **Interacting with the world**, in part. Housing decor cannot be placed with the mouse, and some keys, such as
+  sitting down and the path ability, do nothing yet ([`docs/CONTROLS.md`](docs/CONTROLS.md)).
+- **In-game UI.** Some natives are partial. The minimap shows no interiors, speech bubbles are not drawn, and
+  92 of the 1061 events the addons wait for are never fired
+  ([`docs/LUA_EVENTS_TODO.md`](docs/LUA_EVENTS_TODO.md)).
+- **Some gameplay requests.** 314 of the 386 client→server messages are
+  implemented, and 5 in part. About half of the rest are not specified yet
   ([`docs/SERVER_OPCODES_TODO.md`](docs/SERVER_OPCODES_TODO.md)).
 - **Sound.** What units shout and mutter of their own accord, and reverb.
 - **World detail:**
   - wind on the weather's particles;
-  - the wakes and ripples of what moves through water;
-  - camera shake and lean.
+  - the wakes and ripples of what moves through water.
 - **Characters.** Realm transfer, and a few open rendering issues
   ([`docs/CHARACTERS.md`](docs/CHARACTERS.md#render-issues)).
 
@@ -170,7 +169,7 @@ cargo run -p openstar-client          # the client; reads config/client.toml
 `config/client.toml`:
 
 ```toml
-host = "127.0.0.1"   # the server
+host = "localhost"   # the server
 port = 23115         # realm server
 sts_port = 6600      # STS (login) server
 connect_timeout_ms = 5000
@@ -258,6 +257,7 @@ Lua profiler.
 | [`docs/CHARACTERS.md`](docs/CHARACTERS.md) | How appearance data becomes models and textures, and the open character rendering issues. |
 | [`docs/SERVER_OPCODES_TODO.md`](docs/SERVER_OPCODES_TODO.md) | Client→server messages, as a roadmap (generated). |
 | [`docs/LUA_NATIVES_TODO.md`](docs/LUA_NATIVES_TODO.md) | The Lua library natives, as a roadmap with how often the stock addons call each (generated). |
+| [`docs/LUA_EVENTS_TODO.md`](docs/LUA_EVENTS_TODO.md) | The events the stock addons wait for, and which Openstar never fires (generated). |
 | [`AGENTS.md`](AGENTS.md) | Conventions and build commands for contributors, with an index of the details in `docs/agents/`. |
 
 ## License and credits

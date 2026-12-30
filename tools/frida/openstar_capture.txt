@@ -1,3 +1,0 @@
-[+] hooked WSASend
-[+] hooked WSARecv
-[*] capture armed — reproduce the login now

@@ -8,13 +8,13 @@
 > (and the server's reply it must parse). Do not edit the table by hand: change
 > the `DONE` / `PARTIAL` sets in the script and regenerate.
 
-**Coverage:** 301 implemented, 7 partial, 78 to do (of 386 client → server opcodes; 347 have a spec file).
+**Coverage:** 314 implemented, 5 partial, 67 to do (of 386 client → server opcodes; 347 have a spec file).
 
 Legend: `[x]` implemented in Openstar · `[~]` partial · `[ ]` not started. Status is the spec's: `verified`, `derived`, `complete`, or `unreversed` (no spec file yet).
 
 ---
 
-## Transport, login and session  (19/28 done)
+## Transport, login and session  (20/28 done)
 
 | | Opcode | Message | Dir | Status | Spec |
 |---|---|---|---|---|---|
@@ -25,7 +25,7 @@ Legend: `[x]` implemented in Openstar · `[~]` partial · `[ ]` not started. Sta
 | [x] | `0x00C0` | LogoutConfirm | `C2S` | `verified` | [`0x00C0-LogoutConfirm.md`](../spec/protocol/0x00C0-LogoutConfirm.md) |
 | [x] | `0x00F2` | WorldLoaded | `C2S` | `verified` | [`0x00F2-WorldLoaded.md`](../spec/protocol/0x00F2-WorldLoaded.md) |
 | [ ] | `0x0142` | RealmTransfer | `C2S` | `derived` | [`0x0142-RealmTransfer.md`](../spec/protocol/0x0142-RealmTransfer.md) |
-| [ ] | `0x0144` | CommitCharacterCustomization | `C2S` | `derived` | [`0x0144-CommitCharacterCustomization.md`](../spec/protocol/0x0144-CommitCharacterCustomization.md) |
+| [x] | `0x0144` | CommitCharacterCustomization | `C2S` | `derived` | [`0x0144-CommitCharacterCustomization.md`](../spec/protocol/0x0144-CommitCharacterCustomization.md) |
 | [x] | `0x0241` | PregameKeepAlive | `C2S` | `derived` | [`0x0241-PregameKeepAlive.md`](../spec/protocol/0x0241-PregameKeepAlive.md) |
 | [x] | `0x0244` | EncryptedEnvelope | `C2S` | `verified` | [`0x0244-EncryptedEnvelope.md`](../spec/protocol/0x0244-EncryptedEnvelope.md) |
 | [x] | `0x025B` | CharacterCreate | `C2S` | `derived` | [`0x025B-CharacterCreate.md`](../spec/protocol/0x025B-CharacterCreate.md) |
@@ -47,7 +47,7 @@ Legend: `[x]` implemented in Openstar · `[~]` partial · `[ ]` not started. Sta
 | [ ] | `0x081D` | SplineKeepAliveQuery | `C2S` | `derived` | [`0x081D-SplineKeepAliveQuery.md`](../spec/protocol/0x081D-SplineKeepAliveQuery.md) |
 | [ ] | `0x0823` | SteamAuthSessionTicket | `C2S` | `derived` | [`0x0823-SteamAuthSessionTicket.md`](../spec/protocol/0x0823-SteamAuthSessionTicket.md) |
 
-## Movement and control  (12/15 done)
+## Movement and control  (14/15 done)
 
 | | Opcode | Message | Dir | Status | Spec |
 |---|---|---|---|---|---|
@@ -56,10 +56,10 @@ Legend: `[x]` implemented in Openstar · `[~]` partial · `[ ]` not started. Sta
 | [x] | `0x00FB` | FallReport | `C2S` | `verified` | [`0x00FB-FallReport.md`](../spec/protocol/0x00FB-FallReport.md) |
 | [ ] | `0x00FC` | BelowWorldReport | `C2S` | `derived` | [`0x00FC-BelowWorldReport.md`](../spec/protocol/0x00FC-BelowWorldReport.md) |
 | [x] | `0x015C` | KnockdownBreak | `C2S` | `verified` | [`0x015C-KnockdownBreak.md`](../spec/protocol/0x015C-KnockdownBreak.md) |
-| [ ] | `0x0177` | SetWeaponSheathed | `C2S` | `verified` | [`0x0177-SetWeaponSheathed.md`](../spec/protocol/0x0177-SetWeaponSheathed.md) |
+| [x] | `0x0177` | SetWeaponSheathed | `C2S` | `verified` | [`0x0177-SetWeaponSheathed.md`](../spec/protocol/0x0177-SetWeaponSheathed.md) |
 | [x] | `0x017E` | Sprint | `C2S` | `derived` | [`0x017E-Sprint.md`](../spec/protocol/0x017E-Sprint.md) |
 | [x] | `0x0356` | DialogOpened | `C2S` | `verified` | [`0x0356-DialogOpened.md`](../spec/protocol/0x0356-DialogOpened.md) |
-| [ ] | `0x037E` | Emote | `C2S` | `derived` | [`0x037E-Emote.md`](../spec/protocol/0x037E-Emote.md) |
+| [x] | `0x037E` | Emote | `C2S` | `derived` | [`0x037E-Emote.md`](../spec/protocol/0x037E-Emote.md) |
 | [x] | `0x0635` | ControlAck | `C2S` | `verified` | [`0x0635-ControlAck.md`](../spec/protocol/0x0635-ControlAck.md) |
 | [x] | `0x0637` | ClientUnitCommands | `C2S` | `derived` | [`0x0637-ClientUnitCommands.md`](../spec/protocol/0x0637-ClientUnitCommands.md) |
 | [x] | `0x063A` | ZoneChanged | `C2S` | `verified` | [`0x063A-ZoneChanged.md`](../spec/protocol/0x063A-ZoneChanged.md) |
@@ -67,7 +67,7 @@ Legend: `[x]` implemented in Openstar · `[~]` partial · `[ ]` not started. Sta
 | [x] | `0x071E` | CinematicCameraSplineReport | `C2S` | `derived` | [`0x071E-CinematicCameraSplineReport.md`](../spec/protocol/0x071E-CinematicCameraSplineReport.md) |
 | [x] | `0x07EA` | SetInteraction | `C2S` | `verified` | [`0x07EA-SetInteraction.md`](../spec/protocol/0x07EA-SetInteraction.md) |
 
-## Combat, spells and abilities  (32/39 done)
+## Combat, spells and abilities  (33/39 done)
 
 | | Opcode | Message | Dir | Status | Spec |
 |---|---|---|---|---|---|
@@ -108,7 +108,7 @@ Legend: `[x]` implemented in Openstar · `[~]` partial · `[ ]` not started. Sta
 | [x] | `0x06EE` | PublicEventCastVote | `C2S` | `derived` | [`0x06EE-PublicEventCastVote.md`](../spec/protocol/0x06EE-PublicEventCastVote.md) |
 | [x] | `0x0799` | PvpLeaderboardRequest | `C2S` | `derived` | [`0x0799-PvpLeaderboardRequest.md`](../spec/protocol/0x0799-PvpLeaderboardRequest.md) |
 | [x] | `0x0801` | CancelCast | `C2S` | `derived` | [`0x0801-CancelCast.md`](../spec/protocol/0x0801-CancelCast.md) |
-| [ ] | `0x0802` | CancelBuff | `C2S` | `derived` | [`0x0802-CancelBuff.md`](../spec/protocol/0x0802-CancelBuff.md) |
+| [x] | `0x0802` | CancelBuff | `C2S` | `derived` | [`0x0802-CancelBuff.md`](../spec/protocol/0x0802-CancelBuff.md) |
 | [x] | `0x0805` | SpellInteractionResult | `C2S` | `verified` | [`0x0805-SpellInteractionResult.md`](../spec/protocol/0x0805-SpellInteractionResult.md) |
 
 ## Items, inventory, vendors and loot  (51/52 done)
@@ -168,7 +168,7 @@ Legend: `[x]` implemented in Openstar · `[~]` partial · `[ ]` not started. Sta
 | [x] | `0x090F` | CostumeUnlockItemFromInventory | `C2S` | `derived` | [`0x090F-CostumeUnlockItemFromInventory.md`](../spec/protocol/0x090F-CostumeUnlockItemFromInventory.md) |
 | [~] | `0x0943` | ItemUseRequest | `C2S` | `verified` | [`0x0943-ItemUseRequest.md`](../spec/protocol/0x0943-ItemUseRequest.md) |
 
-## Quests, paths, challenges and events  (29/37 done)
+## Quests, paths, challenges and events  (32/37 done)
 
 | | Opcode | Message | Dir | Status | Spec |
 |---|---|---|---|---|---|
@@ -183,15 +183,15 @@ Legend: `[x]` implemented in Openstar · `[~]` partial · `[ ]` not started. Sta
 | [x] | `0x035A` | QuestAbandon | `C2S` | `verified` | [`0x035A-QuestAbandon.md`](../spec/protocol/0x035A-QuestAbandon.md) |
 | [x] | `0x035B` | QuestAccept | `C2S` | `verified` | [`0x035B-QuestAccept.md`](../spec/protocol/0x035B-QuestAccept.md) |
 | [x] | `0x035D` | QuestComplete | `C2S` | `verified` | [`0x035D-QuestComplete.md`](../spec/protocol/0x035D-QuestComplete.md) |
-| [ ] | `0x035E` | QuestIgnore | `C2S` | `verified` | [`0x035E-QuestIgnore.md`](../spec/protocol/0x035E-QuestIgnore.md) |
+| [x] | `0x035E` | QuestIgnore | `C2S` | `verified` | [`0x035E-QuestIgnore.md`](../spec/protocol/0x035E-QuestIgnore.md) |
 | [x] | `0x0360` | QuestMentioned | `C2S` | `verified` | [`0x0360-QuestMentioned.md`](../spec/protocol/0x0360-QuestMentioned.md) |
 | [x] | `0x0364` | QuestTrack | `C2S` | `verified` | [`0x0364-QuestTrack.md`](../spec/protocol/0x0364-QuestTrack.md) |
 | [x] | `0x0365` | QuestRetry | `C2S` | `verified` | [`0x0365-QuestRetry.md`](../spec/protocol/0x0365-QuestRetry.md) |
 | [ ] | `0x03CD` | FortunesFlipCardRequest | `C2S` | `derived` | [`0x03CD-FortunesFlipCardRequest.md`](../spec/protocol/0x03CD-FortunesFlipCardRequest.md) |
 | [ ] | `0x03D3` | FortunesOpenSessionRequest | `C2S` | `derived` | [`0x03D3-FortunesOpenSessionRequest.md`](../spec/protocol/0x03D3-FortunesOpenSessionRequest.md) |
 | [ ] | `0x03D4` | FortunesSpendCoinRequest | `C2S` | `derived` | [`0x03D4-FortunesSpendCoinRequest.md`](../spec/protocol/0x03D4-FortunesSpendCoinRequest.md) |
-| [ ] | `0x045E` | QuestShareResponse | `C2S` | `verified` | [`0x045E-QuestShareResponse.md`](../spec/protocol/0x045E-QuestShareResponse.md) |
-| [ ] | `0x045F` | QuestShare | `C2S` | `verified` | [`0x045F-QuestShare.md`](../spec/protocol/0x045F-QuestShare.md) |
+| [x] | `0x045E` | QuestShareResponse | `C2S` | `verified` | [`0x045E-QuestShareResponse.md`](../spec/protocol/0x045E-QuestShareResponse.md) |
+| [x] | `0x045F` | QuestShare | `C2S` | `verified` | [`0x045F-QuestShare.md`](../spec/protocol/0x045F-QuestShare.md) |
 | [x] | `0x066A` | AttemptScientistExperiment | `C2S` | `verified` | [`0x066A-AttemptScientistExperiment.md`](../spec/protocol/0x066A-AttemptScientistExperiment.md) |
 | [x] | `0x0670` | RequestSettlerBuildTier | `C2S` | `verified` | [`0x0670-RequestSettlerBuildTier.md`](../spec/protocol/0x0670-RequestSettlerBuildTier.md) |
 | [x] | `0x067D` | RequestHoldoutBuild | `C2S` | `verified` | [`0x067D-RequestHoldoutBuild.md`](../spec/protocol/0x067D-RequestHoldoutBuild.md) |
@@ -210,7 +210,7 @@ Legend: `[x]` implemented in Openstar · `[~]` partial · `[ ]` not started. Sta
 | [x] | `0x07CE` | ClaimRewardTrackPoint | `C2S` | `derived` | [`0x07CE-ClaimRewardTrackPoint.md`](../spec/protocol/0x07CE-ClaimRewardTrackPoint.md) |
 | [ ] | `0x07CF` | ChooseActiveRewardTrack | `C2S` | `derived` | [`0x07CF-ChooseActiveRewardTrack.md`](../spec/protocol/0x07CF-ChooseActiveRewardTrack.md) |
 
-## Chat and social  (61/68 done)
+## Chat and social  (67/68 done)
 
 | | Opcode | Message | Dir | Status | Spec |
 |---|---|---|---|---|---|
@@ -233,7 +233,7 @@ Legend: `[x]` implemented in Openstar · `[~]` partial · `[ ]` not started. Sta
 | [x] | `0x01BA` | ChatChannelJoinRequest | `C2S` | `derived` | [`0x01BA-ChatChannelJoinRequest.md`](../spec/protocol/0x01BA-ChatChannelJoinRequest.md) |
 | [x] | `0x01BD` | ChatChannelKick | `C2S` | `derived` | [`0x01BD-ChatChannelKick.md`](../spec/protocol/0x01BD-ChatChannelKick.md) |
 | [x] | `0x01BE` | ChatChannelLeave | `C2S` | `derived` | [`0x01BE-ChatChannelLeave.md`](../spec/protocol/0x01BE-ChatChannelLeave.md) |
-| [~] | `0x01C3` | ChatSend | `C2S` | `derived` | [`0x01C3-ChatSend.md`](../spec/protocol/0x01C3-ChatSend.md) |
+| [x] | `0x01C3` | ChatSend | `C2S` | `derived` | [`0x01C3-ChatSend.md`](../spec/protocol/0x01C3-ChatSend.md) |
 | [x] | `0x01CD` | ChatChannelSetModerator | `C2S` | `derived` | [`0x01CD-ChatChannelSetModerator.md`](../spec/protocol/0x01CD-ChatChannelSetModerator.md) |
 | [x] | `0x01CE` | ChatChannelSetMute | `C2S` | `derived` | [`0x01CE-ChatChannelSetMute.md`](../spec/protocol/0x01CE-ChatChannelSetMute.md) |
 | [x] | `0x01CF` | ChatChannelPassOwner | `C2S` | `derived` | [`0x01CF-ChatChannelPassOwner.md`](../spec/protocol/0x01CF-ChatChannelPassOwner.md) |
@@ -259,9 +259,9 @@ Legend: `[x]` implemented in Openstar · `[~]` partial · `[ ]` not started. Sta
 | [x] | `0x03BD` | FriendshipInvitesMarkSeen | `C2S` | `derived` | [`0x03BD-FriendshipInvitesMarkSeen.md`](../spec/protocol/0x03BD-FriendshipInvitesMarkSeen.md) |
 | [x] | `0x03BF` | FriendshipGetLocationsRequest | `C2S` | `derived` | [`0x03BF-FriendshipGetLocationsRequest.md`](../spec/protocol/0x03BF-FriendshipGetLocationsRequest.md) |
 | [x] | `0x03C1` | FriendshipRemoveByIdentity | `C2S` | `derived` | [`0x03C1-FriendshipRemoveByIdentity.md`](../spec/protocol/0x03C1-FriendshipRemoveByIdentity.md) |
-| [ ] | `0x03C2` | FriendshipRemoveByName | `C2S` | `derived` | [`0x03C2-FriendshipRemoveByName.md`](../spec/protocol/0x03C2-FriendshipRemoveByName.md) |
+| [x] | `0x03C2` | FriendshipRemoveByName | `C2S` | `derived` | [`0x03C2-FriendshipRemoveByName.md`](../spec/protocol/0x03C2-FriendshipRemoveByName.md) |
 | [x] | `0x03C7` | FriendshipSetNoteByIdentity | `C2S` | `derived` | [`0x03C7-FriendshipSetNoteByIdentity.md`](../spec/protocol/0x03C7-FriendshipSetNoteByIdentity.md) |
-| [ ] | `0x03C8` | FriendshipSetNoteByName | `C2S` | `derived` | [`0x03C8-FriendshipSetNoteByName.md`](../spec/protocol/0x03C8-FriendshipSetNoteByName.md) |
+| [x] | `0x03C8` | FriendshipSetNoteByName | `C2S` | `derived` | [`0x03C8-FriendshipSetNoteByName.md`](../spec/protocol/0x03C8-FriendshipSetNoteByName.md) |
 | [x] | `0x0481` | GuildCreate | `C2S` | `derived` | [`0x0481-GuildCreate.md`](../spec/protocol/0x0481-GuildCreate.md) |
 | [x] | `0x0490` | GuildInviteRespond | `C2S` | `derived` | [`0x0490-GuildInviteRespond.md`](../spec/protocol/0x0490-GuildInviteRespond.md) |
 | [x] | `0x04A6` | GuildModifyStandard | `C2S` | `derived` | [`0x04A6-GuildModifyStandard.md`](../spec/protocol/0x04A6-GuildModifyStandard.md) |
@@ -275,13 +275,13 @@ Legend: `[x]` implemented in Openstar · `[~]` partial · `[ ]` not started. Sta
 | [x] | `0x0693` | PlayedTimeRequest | `C2S` | `derived` | [`0x0693-PlayedTimeRequest.md`](../spec/protocol/0x0693-PlayedTimeRequest.md) |
 | [x] | `0x06C5` | ReportPlayerSpamOrAbuse | `C2S` | `derived` | [`0x06C5-ReportPlayerSpamOrAbuse.md`](../spec/protocol/0x06C5-ReportPlayerSpamOrAbuse.md) |
 | [x] | `0x06D1` | SubmitSupportTicket | `C2S` | `derived` | [`0x06D1-SubmitSupportTicket.md`](../spec/protocol/0x06D1-SubmitSupportTicket.md) |
-| [ ] | `0x071B` | RandomRollRequest | `C2S` | `derived` | [`0x071B-RandomRollRequest.md`](../spec/protocol/0x071B-RandomRollRequest.md) |
+| [x] | `0x071B` | RandomRollRequest | `C2S` | `derived` | [`0x071B-RandomRollRequest.md`](../spec/protocol/0x071B-RandomRollRequest.md) |
 | [x] | `0x076F` | GuildRecruitmentSubscribe | `C2S` | `derived` | [`0x076F-GuildRecruitmentSubscribe.md`](../spec/protocol/0x076F-GuildRecruitmentSubscribe.md) |
 | [x] | `0x078E` | SetCharacterTitle | `C2S` | `derived` | [`0x078E-SetCharacterTitle.md`](../spec/protocol/0x078E-SetCharacterTitle.md) |
 | [x] | `0x0830` | ReportBug | `C2S` | `derived` | [`0x0830-ReportBug.md`](../spec/protocol/0x0830-ReportBug.md) |
 | [x] | `0x0831` | SupportStuck | `C2S` | `verified` | [`0x0831-SupportStuck.md`](../spec/protocol/0x0831-SupportStuck.md) |
-| [ ] | `0x0833` | SubmitSuggestion | `C2S` | `derived` | [`0x0833-SubmitSuggestion.md`](../spec/protocol/0x0833-SubmitSuggestion.md) |
-| [~] | `0x0959` | WhoRequest | `C2S` | `derived` | [`0x0959-WhoRequest.md`](../spec/protocol/0x0959-WhoRequest.md) |
+| [x] | `0x0833` | SubmitSuggestion | `C2S` | `derived` | [`0x0833-SubmitSuggestion.md`](../spec/protocol/0x0833-SubmitSuggestion.md) |
+| [x] | `0x0959` | WhoRequest | `C2S` | `derived` | [`0x0959-WhoRequest.md`](../spec/protocol/0x0959-WhoRequest.md) |
 
 ## Groups, matching and instances  (41/42 done)
 

@@ -85,6 +85,11 @@ The chain from a physical key to an input action follows the client and uses the
      client's order (depth bands, then left to right), and F1–F5 the player and the party. The previous-target,
      nearest-target and Assist actions work too but have no key in the base map. Every change goes through the client's `SetTarget`: 0x0185 to the server and
      `TargetUnitChanged` to the addons.
+   - CastObjectiveAbility (48) casts, as the key comes up, what the quests, objectives, public event objectives and
+     challenges offer (`Units::objective_key`, `FUN_14039b930(world, 0x1e)`): a spell with a target first, and one of a
+     quest that is not tracked last. A ground reticle is not shown: such a spell is cast where the player stands.
+   - The Stun Breakout keys (200–203) break out of a stun when tapped as the prompt asks
+     ([stun_breakout.rs](../crates/lua/src/stun_breakout.rs), `spec/rules/stun-breakout.md`).
    - VacuumLoot (34) asks for the loot around the player (0x01AD) while there is some to vacuum
      ([loot.rs](../crates/lua/src/loot.rs)).
    - ToggleInterface (109) and `GameLib.ShowUI` hide the in-game UI's draw
@@ -105,8 +110,7 @@ acts on them here:
 | 38 ToggleSit | sit (`FUN_1404db6d0`) | the request to the server, and sitting in `play.rs` |
 | 9 Control | flips `world + 0x70a8` on the release | what that state is |
 | 154–161 target marks | marks the target (`FUN_1406020b0`, 0x0432) | the key's call of `target_marker` |
-| 35 PathAction, 48 CastObjectiveAbility | the path ability, the objective ability | the key's call: `PlayerPathLib.PathAction` has the first for a Scientist (`Units::path_action`), the second is built: as the key comes up it casts what the quests, objectives, public event objectives and challenges offer (`Units::objective_key`, `FUN_14039b930(world, 0x1e)`), a spell with a target first and one of a quest that is not tracked last; a ground reticle is not shown, such a spell is cast where the player stands |
-| 41–44 look keys | turn the camera's look offset | the camera (§5) |
+| 35 PathAction | the path ability | the key's call of `Units::path_action`, which `PlayerPathLib.PathAction` already makes for all four paths |
 | 198 UsePotion, 134–139 and 218, and 190 on | the potion shortcut, the floating and the pet bar's slots (`action_bar.rs` `button_action`) | activating those shortcuts |
 
 The client also drops every action but Escape while `FUN_1405ccde0(world + 0x7198)` reports a modal state. We do
@@ -149,7 +153,8 @@ The context bits, the mouse's press, release and lookup, the unit under the curs
 - **The unit under the cursor** is found against each drawn unit's model triangles (a box a metre wide and two
   high for a figure), as placed but not posed. The client casts into its physics world against the units'
   collision shapes (**PROVISIONAL**). Its filter (`FUN_1403a2290`, spec §6.10.3) is built, except that stealth is not tested. A click
-  on the ground or sky does not reach the world yet (`GameClickSky`).
+  on nothing tells the addons of the ground or the sky it met (`GameClickWorld`, `GameClickSky`); one on a prop does not
+  fire `GameClickProp`, as props are not picked.
 - **Interacting.** The activation rows nothing decides yet (listed in `activation.rs`), the arrow Interact shows for a
   challenge (a quest's and the nav point's are drawn), and the class's basic attack spell, its range and the walk to it:
   DefaultAttack sends 0x00E3 as is.
@@ -181,6 +186,4 @@ The context bits, the mouse's press, release and lookup, the unit under the curs
   `input.clickTime` are not read: the dispatch keeps their defaults.
 - The cursor is hidden and held in place during mouse look.
 
-What is left of falls, gravity and the figure's sprint is in the GitHub issues
-([#669](https://github.com/TheResinger/openstar/issues/669), [#670](https://github.com/TheResinger/openstar/issues/670),
-[#672](https://github.com/TheResinger/openstar/issues/672)).
+Ground with low gravity is not applied yet ([#672](https://github.com/TheResinger/openstar/issues/672)).

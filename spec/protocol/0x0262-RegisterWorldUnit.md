@@ -230,7 +230,7 @@ Kinds `3` and `9` share body reader `FUN_140096750` and use setup branches `0x14
 
 Both setup branches insert each passenger entry into `unit + 0x190` (`count` at `unit + 0x198`) and, if `rider_unit_id` is already registered, write `rider + 0xc0 = unit_id`, `+0xc4 = seat_type`, `+0xc8 = seat_index` and call `FUN_14039e4d0(rider, rider)` (without firing Lua `"Mount"(true)`). Spawning with `passenger_count = 0` and attaching the rider via [0x086F VehiclePassengerAdd](0x086F-VehiclePassengerAdd.md) updates both sides and also fires `"Mount"(true)`.
 
-Verified taxi candidates from `Creature2.tbl` / `UnitVehicle.tbl` (`CreationTypeEnum == 9`, `vehicleTypeEnum == 5`, `numberPassengers == 1`, `seat_type = 1, seat_index = 0`; see [_TAXI.md](_TAXI.md#41-takeoff-packet-sequence)):
+Verified taxi candidates from `Creature2.tbl` / `UnitVehicle.tbl` (`CreationTypeEnum == 9`, `vehicleTypeEnum == 5`, `numberPassengers == 1`, `seat_type = 1, seat_index = 0`; see [_TAXI.md](_TAXI.md#41-takeoff-packet-sequence-codetableinferred)):
 - **DTA Dropship:** `creature_record_id = 6578`, `unit_vehicle_id = 335` (`soundEventIdTakeoff = 60621`, `soundEventIdLanding = 60620`), `faction_id = initial_faction_id = 219`, `display_info_id = 22110`, `outfit_info_id = 7617`.
 - **World Taxi Speeder:** `creature_record_id = 37280`, `unit_vehicle_id = 335`, `faction_id = initial_faction_id = 219`, `display_info_id = 27805`, `outfit_info_id = 0`.
 - **Settler Hover Taxi:** `creature_record_id = 26671` (or `36244`), `unit_vehicle_id = 473`, `faction_id = initial_faction_id = 219`, `display_info_id = 29207`, `outfit_info_id = 0`.

@@ -33,6 +33,7 @@ The crate does no I/O. `docs/LUA_API.md` has the reverse-engineered API and the 
 - `window_class`: the enum globals of the window classes such as `ZoneMapWindow`.
 - `window_catalog`: which methods of the window classes (`generated/window_classes.rs`) are built: the others are logged no-ops, listed by the headless `unbuilt` and `docs/LUA_NATIVES_TODO.md`.
 - `apollo`: the `Apollo` library (with `SetNavTextAnchor`'s anchor) and the `ApolloTimer` class.
+- `client_sort`: the client's own unstable sort (`FUN_1405a3db0`), for lists whose equal entries are to come in its order.
 - `color`, `ccolor`, `vector`: `ApolloColor`, `CColor` and `Vector3`.
 - `pregame`: `PreGameLib`, with the license window and the credits, and `ActorLooks`, through which `CreateCharacter` reads an actor's looks (`spec/rules/character-creation.md`).
 - `stage`: `PreGameLib.uScene`, the PreGame screens' 3D stage: the manager's and the actors' natives, their events, and the windows that hang from actors (`ActorFixedWindow`); the host lends it the models (`spec/rules/screen-model-stage.md`).

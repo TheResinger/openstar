@@ -324,17 +324,28 @@ DONE = {
     0x059C,  # RealmNameLookupRequest
     0x068E,  # PetSetStance
     0x0693,  # PlayedTimeRequest
+    0x01C3,  # ChatSend, with its item and quest links
+    0x0959,  # WhoRequest
+    0x0144,  # CommitCharacterCustomization (the CommitCustomizationChanges confirm button)
+    0x0177,  # SetWeaponSheathed (the ToggleWeapons key)
+    0x037E,  # Emote (an emote's slash command)
+    0x0802,  # CancelBuff (a right click on a buff's icon)
+    0x035E,  # QuestIgnore (Quest:ToggleIgnored)
+    0x045E,  # QuestShareResponse (Quest:AcceptShare / RejectShare)
+    0x045F,  # QuestShare (Quest:Share)
+    0x03C2,  # FriendshipRemoveByName (/unfriend with a name)
+    0x03C8,  # FriendshipSetNoteByName (/friendNote with a name)
+    0x071B,  # RandomRollRequest (/roll)
+    0x0833,  # SubmitSuggestion (/suggest)
     0x06E8,  # InitiatePTRCharacterCopyInWorld
     0x03BF,  # FriendshipGetLocationsRequest
 }
 PARTIAL = {
     0x0000,  # Ping: sent as an in-world keepalive
-    0x01C3,  # ChatSend: Say lines without item/quest link formats
     0x012B,  # SetPlayerPreferenceOption: option 1 (GameLib.SetSharedChallengePreference) only
     0x0943,  # ItemUseRequest: from a bag, without the ground reticle and world-target modes
     0x07EA,  # SetInteraction: only {0, 0x65} from GameLib.OnClosedInstanceSettings
     0x0525,  # RequestPlugCatalog: the vendor list (kind 0), not a warplot's upkeep (kind 1)
-    0x0959,  # WhoRequest: levels and words, without the keywords before a word
 }
 
 # Topic groups, first match wins: (title, regex on the spec name).

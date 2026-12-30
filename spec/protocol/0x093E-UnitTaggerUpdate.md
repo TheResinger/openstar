@@ -45,7 +45,7 @@ Types: `bits` = unsigned value of that many bits, LSB first in the stream; `u32`
   5. **World interaction gating (`FUN_140479560` at `0x1404796ec` & `0x1404798ec`):** when `FUN_140482450(unit) != 0`, returns early at `0x1404796f3` before evaluating creature/node/prop activations (`Interact`, `Harvest`, `Collect`, quests, paths, services), blocking non-taggers from interacting with a tapped unit `[code]`.
   6. **Corpse callouts (`FUN_140609d70` at `0x140609e0b..0x140609e65`) & combat loop audio (`FUN_14062d3f0` at `0x14062d423..0x14062d45a`):** `FUN_140609d70` checks `+0x130 / +0x124 / +0x128` on dead units (`unit + 0x250 != 0`) to gate corpse callouts `0x59`/`0x5a` to eligible taggers, and `FUN_14062d3f0` plays `Creature2.soundCombatLoopId` when a live in-combat creature is tagged by the player or the player's group even while targeting another tank `[code][table]`.
 
-See [rules/creature-presentation.md](../rules/creature-presentation.md#34-faction-resolution-disposition-colours-affiliationtitles-and-tagging) and [_COMBAT.md](_COMBAT.md#creature-engagement-and-leaving-combat) for server send timing (first hit, group changes, evade reset, and corpse persistence until [0x0355 UnitDestroy](0x0355-UnitDestroy.md)).
+See [rules/creature-presentation.md](../rules/creature-presentation.md#34-faction-resolution-disposition-colours-affiliationtitles-and-tagging-codetablelua) and [_COMBAT.md](_COMBAT.md#creature-engagement-and-leaving-combat) for server send timing (first hit, group changes, evade reset, and corpse persistence until [0x0355 UnitDestroy](0x0355-UnitDestroy.md)).
 
 ## Confidence and open questions
 
