@@ -8,7 +8,13 @@ body:
       value: |
         Thanks for reporting. The two files Openstar writes are what make a crash fixable, so please attach them.
 
-        They are in `%LOCALAPPDATA%\Openstar\logs` on Windows and `~/.local/state/openstar/logs` on Linux. Paste that path into the address bar of a file window to open the folder. Each run writes a `.log` file, and a crash adds a `.crash.txt` beside it with the same name.
+        Each run writes a `.log` file, and a crash adds a `.crash.txt` beside it with the same name.
+
+        Where the files are:
+        - Windows: `%LOCALAPPDATA%\Openstar\logs`
+        - Linux: `~/.local/state/openstar/logs`
+
+        Paste the path into the address bar of a file window to open the folder.
   - type: input
     id: version
     attributes:
@@ -77,6 +83,12 @@ body:
       label: Crash file and log file
       description: |
         Drag in the `.crash.txt` and the `.log` of the run that crashed. If there is no `.crash.txt`, attach the log alone and say so: some crashes, such as one inside the graphics driver, leave only the log.
+
+        Where the files are:
+        - Windows: `%LOCALAPPDATA%\Openstar\logs`
+        - Linux: `~/.local/state/openstar/logs`
+
+        Paste the path into the address bar of a file window to open the folder.
 
         Look through them first: they can hold folder names and character names.
     validations:
