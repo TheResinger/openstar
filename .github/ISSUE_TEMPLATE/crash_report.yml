@@ -1,0 +1,97 @@
+name: Crash report
+description: Openstar closed by itself, froze, or showed an error box.
+title: "[Crash]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting. The two files Openstar writes are what make a crash fixable, so please attach them.
+
+        They are in `%LOCALAPPDATA%\Openstar\logs` on Windows and `~/.local/state/openstar/logs` on Linux. Paste that path into the address bar of a file window to open the folder. Each run writes a `.log` file, and a crash adds a `.crash.txt` beside it with the same name.
+  - type: input
+    id: version
+    attributes:
+      label: Openstar version
+      description: The release you downloaded (for example v0.2.0), or the commit if you built it yourself. The crash file's first lines have it too.
+      placeholder: v0.2.0
+    validations:
+      required: true
+  - type: dropdown
+    id: os
+    attributes:
+      label: Operating system
+      options:
+        - Windows 10
+        - Windows 11
+        - Linux
+        - Other (say which below)
+    validations:
+      required: true
+  - type: input
+    id: gpu
+    attributes:
+      label: Graphics card and driver version
+      placeholder: NVIDIA RTX 4070, driver 566.36
+    validations:
+      required: true
+  - type: dropdown
+    id: when
+    attributes:
+      label: When it happened
+      options:
+        - On starting, before the login screen
+        - On the login, realm or character screens
+        - While loading into the world
+        - In the world
+        - On closing the game
+    validations:
+      required: true
+  - type: dropdown
+    id: kind
+    attributes:
+      label: What you saw
+      options:
+        - An error box, then the game closed
+        - The game closed with no message
+        - The game froze and had to be ended
+        - The whole computer froze or restarted
+    validations:
+      required: true
+  - type: textarea
+    id: message
+    attributes:
+      label: The error message
+      description: The text of the error box, if there was one.
+      render: text
+  - type: textarea
+    id: doing
+    attributes:
+      label: What you were doing
+      description: The last things you did before it happened, and where you were. Say if you can make it happen again, and how.
+    validations:
+      required: true
+  - type: textarea
+    id: files
+    attributes:
+      label: Crash file and log file
+      description: |
+        Drag in the `.crash.txt` and the `.log` of the run that crashed. If there is no `.crash.txt`, attach the log alone and say so: some crashes, such as one inside the graphics driver, leave only the log.
+
+        Look through them first: they can hold folder names and character names.
+    validations:
+      required: true
+  - type: textarea
+    id: more
+    attributes:
+      label: Anything else
+      description: Addons you have installed, settings you changed, other programs drawing over the game (overlays, recorders), whether it worked in an earlier version.
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: Before you send
+      options:
+        - label: I searched the open issues and did not find this crash.
+          required: true
+        - label: I looked through what I attached and it holds nothing I want to keep private.
+          required: true
