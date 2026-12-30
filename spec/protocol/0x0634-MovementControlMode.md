@@ -28,7 +28,7 @@ the field's offset in the client's in-memory struct, which is how the codec addr
 
 ## Behaviour
 
-- **Default (`mode == 0`):** `FUN_1403a25c0` forces the toggle flag `*(int *)(world + 0x70a8) = 0` every frame (`0x1403a29bc`) and uses normal ground/water/air physics. Flying quest vehicles (`UnitVehicle.vehicleTypeEnum` in `{2, 3, 7}`) do **not** use `0x0634` (`FUN_14039e130`; see [_VEHICLES.md](_VEHICLES.md#7-control-movement-physics-and-camera)) `[code]`.
+- **Default (`mode == 0`):** `FUN_1403a25c0` forces the toggle flag `*(int *)(world + 0x70a8) = 0` every frame (`0x1403a29bc`) and uses normal ground/water/air physics. Flying quest vehicles (`UnitVehicle.vehicleTypeEnum` in `{2, 3, 7}`) do **not** use `0x0634` (`FUN_14039e130`; see [_VEHICLES.md](_VEHICLES.md#7-control-movement-physics-speed-and-camera)) `[code]`.
 - **Free-fly mode (`mode != 0`):** releasing `InputAction 9` (`'Control'` in `InputAction.tbl`, `case 9` in `FUN_1404d7a10` at `0x1404d7aa9`) toggles `*(u32 *)(world + 0x70a8)` between `0` and `1`; while `1`, `FUN_1403a25c0` bypasses root/snare checks (`FUN_14045e630`, `FUN_14045e6d0`), enables vertical ascend/descend in air domain `3` at speed tier `5`, and skips floor snap (`0x1403a5d2d`) `[code][table]`.
 - **Noclip (`mode == 2`):** in addition to `mode != 0` free-fly, `FUN_1403a25c0` skips the terrain heightmap clamp (`0x1403a494b`, `*(int *)(world + 0x70a4) != 2`) `[code]`.
 

@@ -13,7 +13,7 @@ date: 2026-11-18
 
 Plays the taxi vehicle's landing sound effect (`UnitVehicle.soundEventIdLanding`) on the local player while the player is still seated in a kind-9 taxi.
 
-**Where in the flow:** in world: sent as a taxi flight approaches / reaches its destination, **before** detaching the passenger with [0x08C7 VehiclePassengerRemove](0x08C7-VehiclePassengerRemove.md) and destroying the taxi unit with [0x0355 UnitDestroy](0x0355-UnitDestroy.md). See [_TAXI.md](_TAXI.md#44-landing--dismount-sequence).
+**Where in the flow:** in world: sent as a taxi flight approaches / reaches its destination, **before** detaching the passenger with [0x08C7 VehiclePassengerRemove](0x08C7-VehiclePassengerRemove.md) and destroying the taxi unit with [0x0355 UnitDestroy](0x0355-UnitDestroy.md). See [_TAXI.md](_TAXI.md#44-landing--dismount-sequence-codeinferred).
 
 ## Fields in wire order
 
