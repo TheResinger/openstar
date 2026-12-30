@@ -76,7 +76,13 @@ body:
     attributes:
       label: Log file
       description: |
-        Drag in the newest file from `%LOCALAPPDATA%\Openstar\logs` (Windows) or `~/.local/state/openstar/logs` (Linux). Paste that path into the address bar of a file window to open the folder.
+        Drag in the newest `.log` file of the run that showed the problem.
+
+        Where the files are:
+        - Windows: `%LOCALAPPDATA%\Openstar\logs`
+        - Linux: `~/.local/state/openstar/logs`
+
+        Paste the path into the address bar of a file window to open the folder.
 
         Look through it first: it can hold folder names and character names.
   - type: textarea
