@@ -582,6 +582,10 @@ impl App {
         session.set_particle_scale(graphics.particle_scale);
         session.settings = play::PlaySettings::read(self.lua.cvars());
         session.telegraphs.settings = telegraph::TelegraphSettings::read(self.lua.cvars());
+        // The session before this one goes with the sounds' ends it had not handed over yet.
+        if let Some(sound) = self.sound.as_mut() {
+            sound.leave_world();
+        }
         self.world = Some(session);
         self.enter_scene_world();
     }
@@ -617,6 +621,9 @@ impl App {
         self.game = None;
         self.tables_load.prepare();
         if self.world.take().is_some() {
+            if let Some(sound) = self.sound.as_mut() {
+                sound.leave_world();
+            }
             if let Some(scene) = self.gfx.as_mut().and_then(GfxContext::scene_idle) {
                 scene.leave_world();
                 scene.clear_character();

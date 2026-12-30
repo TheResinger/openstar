@@ -5,7 +5,7 @@
 //!
 //! Not there yet: the zones' reverb, and `Sound.PlayFile`.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::Arc;
 use std::time::Instant;
 
@@ -255,6 +255,26 @@ impl Posted {
     }
 }
 
+/// The game objects of the units and missiles that are there. A world's end takes its session with it, and with that
+/// what the session had still to say of them, so what is to fall silent then is known here.
+#[derive(Default)]
+struct Emitters(HashSet<u64>);
+
+impl Emitters {
+    fn placed(&mut self, objects: impl Iterator<Item = u64>) {
+        self.0.extend(objects);
+    }
+
+    fn gone(&mut self, object: u64) {
+        self.0.remove(&object);
+    }
+
+    /// Every one that is left, which are gone with this.
+    fn take_all(&mut self) -> HashSet<u64> {
+        std::mem::take(&mut self.0)
+    }
+}
+
 /// Posts events by their `SoundEvent` IDs.
 struct Events<'a> {
     system: &'a AudioSystem,
@@ -317,6 +337,7 @@ pub struct Sound {
     /// The sounds the units' models have going on, by unit and their start and stop events, each with its handle while it
     /// is near enough to play.
     loops: HashMap<(u32, u32, u32), Option<Handle>>,
+    emitters: Emitters,
     kits: Kits,
     /// The kits of the `SoundContext` rows that name one (type 6), which `PreGameLib.SetMusic` picks from.
     contexts: HashMap<u32, Kit>,
@@ -415,6 +436,7 @@ impl Sound {
             loading: false,
             dead: None,
             loops: HashMap::new(),
+            emitters: Emitters::default(),
             kits,
             contexts: zone_contexts,
             first_loading,
@@ -611,13 +633,23 @@ impl Sound {
         self.cinematic_kit = now.kit;
     }
 
+    /// The world is left, for another or for the PreGame screens: what plays on its units and missiles fades out.
+    pub fn leave_world(&mut self) {
+        self.loops.clear();
+        for object in self.emitters.take_all() {
+            self.system.forget(object, GONE_FADE_MS);
+        }
+    }
+
     /// Place the units and play what they ask for. Called every frame in the world.
     pub fn play_units(&mut self, audio: UnitAudio) {
         let places: HashMap<u32, Heard> =
             audio.places.iter().map(|&(unit, at)| (unit, audio.listener.place(at))).collect();
         let missiles = audio.missiles.iter().map(|&(missile, at)| (MISSILES | missile as u64, audio.listener.place(at)));
         let units = places.iter().map(|(&unit, &place)| (UNITS | unit as u64, place));
-        self.system.set_places(units.chain(missiles).collect());
+        let placed: Vec<(u64, Heard)> = units.chain(missiles).collect();
+        self.emitters.placed(placed.iter().map(|p| p.0));
+        self.system.set_places(placed);
         let now = self.started.elapsed().as_millis() as u64;
         for command in audio.commands {
             match command {
@@ -663,6 +695,7 @@ impl Sound {
                 }
                 UnitSoundCommand::Gone { unit } => {
                     self.loops.retain(|l, _| l.0 != unit);
+                    self.emitters.gone(UNITS | unit as u64);
                     self.system.forget(UNITS | unit as u64, GONE_FADE_MS);
                 }
                 UnitSoundCommand::MissilePost { missile, event } => {
@@ -670,7 +703,10 @@ impl Sound {
                     let mut events = Events { system: &self.system, table: self.events.as_ref() };
                     events.post(event, MISSILES | missile as u64);
                 }
-                UnitSoundCommand::MissileGone { missile } => self.system.forget(MISSILES | missile as u64, GONE_FADE_MS),
+                UnitSoundCommand::MissileGone { missile } => {
+                    self.emitters.gone(MISSILES | missile as u64);
+                    self.system.forget(MISSILES | missile as u64, GONE_FADE_MS);
+                }
             }
         }
         // **PROVISIONAL**: what the client does with one that is out of its radius when it starts, or goes out of it, is not
@@ -799,6 +835,16 @@ mod tests {
         // As a capture has them: one for the targets of a frame, and the next 63 ms later.
         assert!(posted.just_now(7148, 1000) && posted.just_now(7148, 1050) && !posted.just_now(43868, 1000));
         assert!(!posted.just_now(7148, 1051));
+    }
+
+    #[test]
+    fn what_is_still_there_goes_with_the_world() {
+        let mut emitters = Emitters::default();
+        emitters.placed([UNITS | 7, UNITS | 8, MISSILES | 7].into_iter());
+        emitters.placed([UNITS | 7, UNITS | 8].into_iter());
+        emitters.gone(UNITS | 8);
+        assert_eq!(emitters.take_all(), HashSet::from([UNITS | 7, MISSILES | 7]));
+        assert!(emitters.take_all().is_empty());
     }
 
     #[test]
