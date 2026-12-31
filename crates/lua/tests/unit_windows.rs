@@ -20,6 +20,10 @@ const FORMS: &str = r#"<Forms>
     <Event Name="WorldLocationOnScreen" Function="OnScreen"/>
   </Form>
   <Form Class="WorldFixedWindow" Name="Marker" AutoDestroyWithUnit="1"/>
+  <Form Class="WorldFixedWindow" Name="Mixed" LAnchorPoint="SELF" TAnchorPoint="0" RAnchorPoint="1" BAnchorPoint="1"
+        LAnchorOffset="-200" TAnchorOffset="-75" RAnchorOffset="200" BAnchorOffset="75" RelativeToClient="1">
+    <Control Class="Window" Name="Name" LAnchorPoint="0" TAnchorPoint="0" RAnchorPoint="1" BAnchorPoint="0" BAnchorOffset="20"/>
+  </Form>
   <Form Class="Window" Name="Plain"/>
 </Forms>"#;
 
@@ -338,6 +342,21 @@ fn a_window_goes_with_its_unit_when_the_form_says_so() {
     g.units.remove(5);
     g.rt.place_world_windows(&View::default(), Placing::All);
     assert_eq!(g.eval("return W:IsValid()"), "Boolean(false)");
+}
+
+/// As TwinkiePlates makes its nameplates: what is in one is arranged before it has a place, and only one edge says `SELF`.
+#[test]
+fn a_window_anchored_to_itself_has_its_size_before_it_is_placed() {
+    let g = game();
+    g.units.insert(5, UnitState::default());
+    g.units.set_unit_positions([(5, [500.0, 400.0, 0.5])].into_iter());
+    g.rt.exec("Test", "w.lua", b"W = Plate('Mixed') W:SetUnit(GameLib.GetUnitById(5), 1) N = W:FindChild('Name')").unwrap();
+    assert_eq!(g.eval("return W:GetWidth(), W:GetHeight()"), "Integer(400) Integer(150)");
+    g.eval("W:ArrangeChildrenVert(1)");
+    assert_eq!(g.eval("return select(2, N:GetPos())"), "Integer(65)");
+    g.rt.place_world_windows(&View::default(), Placing::All);
+    assert_eq!(g.eval("return W:GetPos()"), "Integer(300) Integer(325)");
+    assert_eq!(g.eval("return select(2, N:GetPos())"), "Integer(65)");
 }
 
 #[test]

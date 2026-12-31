@@ -1985,6 +1985,12 @@ pub fn parse_anchor_point(v: &str) -> (f32, Option<String>) {
     }
 }
 
+/// The attributes of the four edges' anchor points.
+const ANCHOR_POINTS: [&str; 4] = ["LAnchorPoint", "TAnchorPoint", "RAnchorPoint", "BAnchorPoint"];
+
+/// Where a window anchored to a point of its own (`SELF`) hangs until it is placed (the end of FUN_1400d45e0).
+const SELF_ANCHOR: [f32; 3] = [700.0, 350.0, 0.0];
+
 /// Keeps an edge that is whole but for the rounding of what was added up to it from losing a pixel to the cut.
 const CUT_SLACK: f32 = 1.0 / 512.0;
 
@@ -2045,10 +2051,20 @@ fn window_from_node(node: &FormNode, handler: Option<u32>, template: String, res
 
     let class = lua_class(&node.class);
     let mut w = Window::new(class, &node.name);
-    for (i, key) in ["LAnchorPoint", "TAnchorPoint", "RAnchorPoint", "BAnchorPoint"].iter().enumerate() {
+    for (i, key) in ANCHOR_POINTS.iter().enumerate() {
         let (point, name) = parse_anchor_point(a(key).unwrap_or(""));
         w.anchor_points[i] = point;
         w.anchor_names[i] = name;
+    }
+    // One edge that says `SELF` makes the whole anchor a point (FUN_1400d45e0 sets bit 0 of the anchor's `+0x50`): every
+    // edge starts from it and the points and names of the others count for nothing (FUN_14014e9c0). So such a window has
+    // its own size before it is placed. **PROVISIONAL**: for the classes that are placed alone; `SELF` on another class's
+    // form stays point 0 of its parent.
+    let own = |key: &&str| a(key) == Some("SELF");
+    if matches!(class, "WorldFixedWindow" | "ActorFixedWindow") && ANCHOR_POINTS.iter().any(own) {
+        w.anchor_points = [0.0; 4];
+        w.anchor_names = [None, None, None, None];
+        w.world_anchor = Some(SELF_ANCHOR);
     }
     w.anchor_offsets = [
         num("LAnchorOffset"),
