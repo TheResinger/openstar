@@ -5,6 +5,8 @@ use std::collections::HashMap;
 use std::rc::Rc;
 
 use openstar_lua::action_bar::{slot_of_action, ActionBarSettings};
+use openstar_lua::escape::{escape, Escape};
+use openstar_lua::ground_reticle::GroundPlace;
 use openstar_lua::innate::ClassInnate;
 use openstar_lua::openstar_rules::{FormulaRow, Formulas, SpellCast, SpellCasts};
 use openstar_lua::openstar_wire::{
@@ -56,7 +58,7 @@ fn store_with(debounce_ms: Option<u32>, row: u32) -> Rc<Units> {
         (STRIKE, SpellCast { cooldown_ids: [0, STRIKE_GROUP, 0], ..class(STRIKE_BASE, 0, [0; 5]) }),
         (SLOW, SpellCast { cast_time_ms: 2000, cast_bar_type: 1, ..Default::default() }),
         (SOOTHE, SpellCast { cast_method: 2, threshold_time_ms: 2000, ..class(900, 0, [0; 5]) }),
-        (RETICLE, class(RETICLE_BASE, 4, [0; 5])),
+        (RETICLE, SpellCast { max_range: 20.0, ..class(RETICLE_BASE, 4, [0; 5]) }),
         (TAGGED, class(TAGGED_BASE, 0, [10, 0, 0, 0, 0])),
         (AIMED, class(AIMED_BASE, 1, [0; 5])),
     ]);
@@ -102,6 +104,7 @@ fn sent(units: &Units) -> Vec<(&'static str, u16, bool)> {
         .filter_map(|r| match r {
             ClientRequest::AbilityButton(m) => Some(("04DB", m.ability_index, m.pressed)),
             ClientRequest::CastAbilitySlot(m) => Some(("009A", m.slot, true)),
+            ClientRequest::CastAbilitySlotAtPosition(m) => Some(("009B", m.slot, true)),
             _ => None,
         })
         .collect()
@@ -176,16 +179,103 @@ fn a_quick_tap_again_waits_for_the_debounce() {
 }
 
 #[test]
-fn reticle_and_tagged_spells_cast_with_0x009a() {
+fn tagged_spells_cast_with_0x009a() {
     let units = store(None);
-    // A ground-reticle spell casts on the press.
-    units.action_bar_key(1, true, HOLD, 0);
-    assert_eq!(sent(&units), [("009A", 4, true)]);
     // A spell tagged 3, 4, 5 or 10 casts on the release.
     units.action_bar_key(2, true, HOLD, 1000);
     assert!(sent(&units).is_empty());
     units.action_bar_key(2, false, HOLD, 1100);
     assert_eq!(sent(&units), [("009A", 5, true)]);
+}
+
+/// The place under the mouse, `x` metres off.
+fn aim(units: &Units, x: f32) {
+    units.set_ground_place(Some(GroundPlace { at: [x, 0.0, 1.0], in_sight: true }));
+}
+
+/// `store` with the ground reticle armed by a tap at 0 ms, and its debounce over.
+fn armed() -> Rc<Units> {
+    let units = store(None);
+    units.action_bar_key(1, true, HOLD, 0);
+    units.action_bar_key(1, false, HOLD, 50);
+    units.action_bar_tick(HOLD, 1000);
+    units
+}
+
+#[test]
+fn a_ground_spell_waits_for_its_place() {
+    let units = armed();
+    assert!(sent(&units).is_empty());
+    assert_eq!(units.ground_reticle().map(|r| (r.index, r.spell4_id)), Some((4, RETICLE)));
+    // The second press casts under the mouse.
+    aim(&units, 12.0);
+    assert!(units.ground_place_valid());
+    units.action_bar_key(1, true, HOLD, 1000);
+    let at = |r| match r {
+        ClientRequest::CastAbilitySlotAtPosition(m) => Some((m.slot, m.position.x, m.position.z)),
+        _ => None,
+    };
+    assert_eq!(units.drain_requests().into_iter().filter_map(at).collect::<Vec<_>>(), [(4, 12.0, 1.0)]);
+    assert_eq!(units.ground_reticle(), None);
+}
+
+#[test]
+fn a_click_casts_a_ground_spell() {
+    let units = armed();
+    aim(&units, 12.0);
+    assert!(units.reticle_clicked());
+    assert_eq!(sent(&units), [("009B", 4, true)]);
+    // The next click is the world's.
+    assert!(!units.reticle_clicked());
+    // Without hold-to-continue it is the release that arms it.
+    let off = ActionBarSettings { hold_to_continue: false, ..HOLD };
+    let units = store(None);
+    units.action_bar_key(1, true, off, 0);
+    assert_eq!(units.ground_reticle(), None);
+    units.action_bar_key(1, false, off, 50);
+    assert!(units.reticle_clicked());
+    assert_eq!(sent(&units), [("009B", 4, true)]);
+}
+
+#[test]
+fn a_place_too_far_or_out_of_sight_is_refused() {
+    let units = armed();
+    aim(&units, 30.0);
+    assert!(!units.ground_place_valid());
+    // A press is refused and leaves the reticle, which goes with the key: a refused press starts no debounce.
+    units.action_bar_key(1, true, HOLD, 1000);
+    assert_eq!((refused(&units), units.ground_reticle().is_some()), (vec![105], true));
+    units.action_bar_key(1, false, HOLD, 1050);
+    assert_eq!(units.ground_reticle(), None);
+    // So does a refused click.
+    let units = armed();
+    units.set_ground_place(Some(GroundPlace { at: [5.0, 0.0, 0.0], in_sight: false }));
+    assert!(!units.ground_place_valid());
+    assert!(units.reticle_clicked());
+    assert_eq!((refused(&units), units.ground_reticle()), (vec![166], None));
+    assert!(sent(&units).iter().all(|m| m.0 != "009B"));
+}
+
+#[test]
+fn what_cancels_the_reticle() {
+    // Escape, before it closes a window or drops the target.
+    let units = armed();
+    units.update(PLAYER, |u| u.target = 99);
+    let mut tree = openstar_ui::WindowTree::new(&["Default"]);
+    assert_eq!(escape(&units, &mut tree, true), Escape::CancelledReticle);
+    assert_eq!((units.ground_reticle(), units.player_target()), (None, 99));
+    // Letting go of its key after the debounce.
+    let units = store(None);
+    units.action_bar_key(1, true, HOLD, 0);
+    units.action_bar_tick(HOLD, 400);
+    assert!(units.ground_reticle().is_some());
+    units.action_bar_key(1, false, HOLD, 400);
+    assert_eq!((sent(&units), units.ground_reticle()), (vec![("04DB", 4, false)], None));
+    // Another cast, which goes out as ever.
+    let units = armed();
+    units.action_bar_key(2, true, HOLD, 1000);
+    units.action_bar_key(2, false, HOLD, 1050);
+    assert_eq!((sent(&units), units.ground_reticle()), (vec![("009A", 5, true)], None));
 }
 
 #[test]
@@ -311,8 +401,8 @@ fn nothing_is_kept_of_a_queued_press() {
     units.apply(&cooldown(0, 0, 400));
     // Another ability pressed while one is queued goes out as well: which of them is cast is the server's choice.
     tap(&units, 0, 500, 0);
-    units.action_bar_key(1, true, HOLD, 0);
-    assert_eq!(sent(&units), [("04DB", 3, true), ("04DB", 3, false), ("009A", 4, true)]);
+    tap(&units, 2, 500, 0);
+    assert_eq!(sent(&units), [("04DB", 3, true), ("04DB", 3, false), ("009A", 5, true)]);
     // The cooldown running out, or being cleared, sends nothing by itself.
     units.set_clock(400);
     units.action_bar_tick(HOLD, 400);
@@ -321,7 +411,7 @@ fn nothing_is_kept_of_a_queued_press() {
     assert!(sent(&units).is_empty());
     // A server that says it queued the cast raises no error.
     units.drain_ui_events();
-    let queued = SpellCastResult { client_cast_id: 1, spell4_id: RETICLE, reason: 317 };
+    let queued = SpellCastResult { client_cast_id: 1, spell4_id: TAGGED, reason: 317 };
     units.apply(&AnyMessage::SpellCastResult(queued));
     assert!(units.drain_ui_events().iter().all(|e| e.name != "SpellCastFailed"));
 }
@@ -336,6 +426,7 @@ fn a_cast_on_release_is_checked_too() {
     assert!(sent(&units).is_empty());
     assert!(refused(&units).iter().all(|&r| r == 15));
     units.set_clock(500);
+    units.action_bar_tick(HOLD, 1000);
     units.action_bar_key(2, true, HOLD, 1000);
     units.action_bar_key(2, false, HOLD, 1010);
     assert_eq!(sent(&units), [("009A", 5, true)]);
@@ -365,8 +456,8 @@ fn start(spell4_id: u32, caster_unit_id: u32) -> AnyMessage {
 fn a_0x009a_cast_starts_the_global_cooldown_and_holds_the_next_back() {
     let units = store_with(None, GLOBAL_ROW);
     units.set_clock(0);
-    units.action_bar_key(1, true, HOLD, 0);
-    assert_eq!(sent(&units), [("009A", 4, true)]);
+    tap(&units, 2, 500, 0);
+    assert_eq!(sent(&units), [("009A", 5, true)]);
     assert_eq!(global_left(&units), Some(GLOBAL_MS));
     // A 0x04DB press goes out all the same. A 0x009A cast with no more than the queue left is sent, and queued, so it
     // starts nothing.
@@ -375,8 +466,8 @@ fn a_0x009a_cast_starts_the_global_cooldown_and_holds_the_next_back() {
     assert!(refused(&units).is_empty());
     assert!(sent(&units).contains(&("04DB", 3, true)));
     units.set_clock(750);
-    units.action_bar_key(1, true, HOLD, 2000);
-    assert_eq!(sent(&units), [("009A", 4, true)]);
+    tap(&units, 2, 500, 2000);
+    assert_eq!(sent(&units), [("009A", 5, true)]);
     assert_eq!(global_left(&units), Some(500));
 }
 
@@ -385,7 +476,7 @@ fn a_queued_cast_starts_the_global_cooldown_when_the_server_starts_it() {
     let units = store_with(None, GLOBAL_ROW);
     units.set_clock(0);
     units.apply(&cooldown(0, 0, 400));
-    units.action_bar_key(1, true, HOLD, 0);
+    tap(&units, 2, 500, 0);
     let id = units
         .drain_requests()
         .into_iter()

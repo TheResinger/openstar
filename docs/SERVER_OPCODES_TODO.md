@@ -8,7 +8,7 @@
 > (and the server's reply it must parse). Do not edit the table by hand: change
 > the `DONE` / `PARTIAL` sets in the script and regenerate.
 
-**Coverage:** 314 implemented, 5 partial, 67 to do (of 386 client → server opcodes; 347 have a spec file).
+**Coverage:** 315 implemented, 5 partial, 66 to do (of 386 client → server opcodes; 347 have a spec file).
 
 Legend: `[x]` implemented in Openstar · `[~]` partial · `[ ]` not started. Status is the spec's: `verified`, `derived`, `complete`, or `unreversed` (no spec file yet).
 
@@ -67,7 +67,7 @@ Legend: `[x]` implemented in Openstar · `[~]` partial · `[ ]` not started. Sta
 | [x] | `0x071E` | CinematicCameraSplineReport | `C2S` | `derived` | [`0x071E-CinematicCameraSplineReport.md`](../spec/protocol/0x071E-CinematicCameraSplineReport.md) |
 | [x] | `0x07EA` | SetInteraction | `C2S` | `verified` | [`0x07EA-SetInteraction.md`](../spec/protocol/0x07EA-SetInteraction.md) |
 
-## Combat, spells and abilities  (33/39 done)
+## Combat, spells and abilities  (34/39 done)
 
 | | Opcode | Message | Dir | Status | Spec |
 |---|---|---|---|---|---|
@@ -77,7 +77,7 @@ Legend: `[x]` implemented in Openstar · `[~]` partial · `[ ]` not started. Sta
 | [x] | `0x0098` | ActivateUnit | `C2S` | `verified` | [`0x0098-ActivateUnit.md`](../spec/protocol/0x0098-ActivateUnit.md) |
 | [x] | `0x0099` | CastTableSpell | `C2S` | `verified` | [`0x0099-CastTableSpell.md`](../spec/protocol/0x0099-CastTableSpell.md) |
 | [x] | `0x009A` | CastAbilitySlot | `C2S` | `derived` | [`0x009A-CastAbilitySlot.md`](../spec/protocol/0x009A-CastAbilitySlot.md) |
-| [ ] | `0x009B` | CastAbilitySlotAtPosition | `C2S` | `verified` | [`0x009B-CastAbilitySlotAtPosition.md`](../spec/protocol/0x009B-CastAbilitySlotAtPosition.md) |
+| [x] | `0x009B` | CastAbilitySlotAtPosition | `C2S` | `verified` | [`0x009B-CastAbilitySlotAtPosition.md`](../spec/protocol/0x009B-CastAbilitySlotAtPosition.md) |
 | [x] | `0x009D` | CastSpell | `C2S` | `verified` | [`0x009D-CastSpell.md`](../spec/protocol/0x009D-CastSpell.md) |
 | [x] | `0x00B1` | RequestActionSetChanges | `C2S` | `verified` | [`0x00B1-RequestActionSetChanges.md`](../spec/protocol/0x00B1-RequestActionSetChanges.md) |
 | [x] | `0x00B3` | ActivateUnitNoSpell | `C2S` | `verified` | [`0x00B3-ActivateUnitNoSpell.md`](../spec/protocol/0x00B3-ActivateUnitNoSpell.md) |

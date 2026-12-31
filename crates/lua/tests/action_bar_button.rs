@@ -428,6 +428,7 @@ fn sent(units: &Units) -> Vec<(&'static str, u16, bool)> {
         .filter_map(|r| match r {
             ClientRequest::AbilityButton(m) => Some(("04DB", m.ability_index, m.pressed)),
             ClientRequest::CastAbilitySlot(m) => Some(("009A", m.slot, true)),
+            ClientRequest::CastAbilitySlotAtPosition(m) => Some(("009B", m.slot, true)),
             _ => None,
         })
         .collect()

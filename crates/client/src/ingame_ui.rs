@@ -360,6 +360,7 @@ pub(crate) fn send_request(net: &NetHandle, request: ClientRequest) {
         ClientRequest::ItemSalvage(m) => net.send(&m),
         ClientRequest::AbilityButton(m) => net.send(&m),
         ClientRequest::CastAbilitySlot(m) => net.send(&m),
+        ClientRequest::CastAbilitySlotAtPosition(m) => net.send(&m),
         ClientRequest::Dash(m) => net.send(&m),
         ClientRequest::KnockdownBreak(m) => net.send(&m),
         ClientRequest::Target(m) => net.send(&m),

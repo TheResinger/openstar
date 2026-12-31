@@ -95,7 +95,8 @@ the Apollo events they raise are queued by `Units::apply` and fired by `LuaRunti
 - `collectibles`: `CollectiblesLib.GetMountList` over the tag-5 spells and the Ability Book, `GetVanityPetList` and `HasPurchasedAllStorePets` over the tag-10 ones, `PetCustomizationLib.CanCustomize`, `GetUnlockedPetFlairByType` and `GetCustomization`, the unlocked pet flair from 0x012E / 0x068D / 0x023B, and the `Game.PetCustomization` and `Game.PetFlair` objects with the 0x07ED flair requests. `GetSlotsByFlairType` and a flair's description and icon serve the scanbot's customization.
 - `combat_floater`: The `CombatFloater` library and the floater requests it queues.
 - `datacube`: The datacube manager and `DatacubeLib`: the faction views of `Datacube.tbl` / `DatacubeVolume.tbl` and the progress from 0x00E0 / 0x00E1 / 0x00E2 (`spec/rules/lore.md` §3).
-- `escape`: The world's Escape (`FUN_1404d8a90`): the focused edit box, escapable windows, the player's cast, the target, then the Options screen (`spec/rules/key-bindings.md` §6.8).
+- `ground_reticle`: The place a ground spell is aimed at: arming, the check of the place, the click and what cancels it (0x009B, `spec/rules/ground-reticle.md`).
+- `escape`: The world's Escape (`FUN_1404d8a90`): the focused edit box, an armed ground reticle, escapable windows, the player's cast, the target, then the Options screen (`spec/rules/key-bindings.md` §6.8).
 - `floater`: The text floaters being shown (`FloaterLayer`): their life, key frames, motion, collision and place on the
   screen, written into the UI's draw list. The host gives it the world through `FloaterStage`.
 - `commodity_order`: The `Game.CommodityOrder` object, its tax and count cap, the 0x0093 cancel request, and the exchange's messages (0x064C, 0x024C, 0x06DB, 0x024A, 0x024B) with their events.

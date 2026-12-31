@@ -261,8 +261,7 @@ player's own figure, at the time of the sequence it plays; with them the eye is 
 - which of several blended sequences the client reads the heights at, and how it reads between two keys; a vehicle's
   or a creature's heights are not used (the player's own figure alone is followed);
 
-- in automatic mouse mode no window hears the mouse's presses and wheel; no spell waits for its place to be picked, so
-  `mouseLookWhilePositionalAOESpell` does nothing; a passenger does not move;
+- in automatic mouse mode no window hears the mouse's presses and wheel; a passenger does not move;
 - an effect of type 2 on the vehicle the player rides does not play, nor one that finds its seven channels taken;
 - the camera of a passenger does not lean with the vehicle;
 - the sphere is sized for our near plane (0.25 m, the client's is 0.1) in a 16:9 window. So it can touch the wall a

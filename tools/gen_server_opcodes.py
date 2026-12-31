@@ -51,6 +51,7 @@ DONE = {
     0x0184,  # ItemFromSupplySatchel (Item:TakeFromSupplySatchel)
     0x017E,  # Sprint (the sprint key in combat / headless `sprint`)
     0x009A,  # CastAbilitySlot (headless `cast`)
+    0x009B,  # CastAbilitySlotAtPosition (a ground spell at its circle / headless `castat`)
     0x04DB,  # AbilityButton (headless `press`)
     0x0001,  # Pong: net answers every server Ping
     0x015A,  # ResurrectRequest (Unit:Resurrect / headless `rez`)

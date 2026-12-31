@@ -187,10 +187,11 @@ impl Units {
     /// What of the target refuses `spell4_id` on its button (`FUN_1403ae8c0`, `FUN_1403b0880`, `FUN_1403b2240`), the last
     /// failure the client lists. `target` is the unit the cast names, 0 for none.
     ///
-    /// **PROVISIONAL**, not looked at: the line of sight and the spell's angle, the target's group, duels between players,
-    /// and the place a ground reticle was last at. Whether a cast on its own caster asks if they are invulnerable was not
+    /// **PROVISIONAL**, not looked at: the line of sight and the spell's angle, the target's group and duels between
+    /// players. Whether a cast on its own caster asks if they are invulnerable was not
     /// read, so it is asked of another unit only.
-    fn target_failure(&self, caster: u32, target: u32, spell: &SpellCast, rules: &CastRules) -> Option<u16> {
+    fn target_failure(&self, caster: u32, target: u32, spell4_id: u32, rules: &CastRules) -> Option<u16> {
+        let spell = self.spells.get(spell4_id)?;
         // A cast round its caster: its telegraph finds its targets, so none of them can be missing or too far.
         let round_caster = spell.is_self();
         let needs = rules.mechanic_flags & rules::MECHANIC_NEEDS_TARGET != 0;
@@ -203,9 +204,10 @@ impl Units {
         if self.get(target).is_some() && rules.valid_targets & rules::VALID_ONLY_PARTY != 0 && !self.same_party(caster, target) {
             return Some(rules::TARGET_MUST_BE_PARTY);
         }
-        if matches!(spell.target_type, 4 | 7 | 8) || self.get(target).is_none() {
-            return None;
+        if matches!(spell.target_type, 4 | 7 | 8) {
+            return self.place_failure(spell4_id);
         }
+        self.get(target)?;
         if caster != target && self.cannot_be_target(target) {
             return Some(rules::TARGET_INVULNERABLE);
         }
@@ -294,7 +296,7 @@ impl Units {
             let id = Some(checks.target_prerequisite).filter(|&id| id != 0 && target != 0)?;
             (self.check_prerequisite_about(target, player, id) == Some(false)).then_some(PREREQ_TARGET_CAST)
         };
-        self.target_failure(player, target, spell, &checks)
+        self.target_failure(player, target, spell4_id, &checks)
             .or_else(|| self.caster_prerequisite_failure(player, target, spell))
             .or_else(of_target)
     }

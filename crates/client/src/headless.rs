@@ -204,6 +204,7 @@ commands:
   target [<id>|nearest|none]  the unit our casts aim at (no argument: show it)
   approach [<m>]        walk to within <m> metres (default 3) of our target, round what is in the way
   cast <index> [<id>]   cast the ability at that list index (0x009A CastAbilitySlot)
+  castat <index> <x> <y> <z>  cast the ability at that list index at a place (0x009B CastAbilitySlotAtPosition)
   press <index> [<id>]  press and release its action-bar button (0x04DB AbilityButton)
   interact [<id>|list|end]  act on the unit the Interact key would, or on that one, as a click does (0x07EA, 0x0097,
                         ...), walking there first when it is out of reach; list what the units nearby offer; end the
@@ -1351,6 +1352,21 @@ impl Session {
                 match (index, target, args.len() <= 2) {
                     (Some(index), Some(target), true) => self.cast(index, target, cmd == "press"),
                     _ => println!("usage: {cmd} <index> [<unit id>]"),
+                }
+            }
+            "castat" => {
+                let index = args.first().and_then(|a| a.parse::<u16>().ok());
+                let at: Vec<f32> = args.iter().skip(1).filter_map(|a| a.parse().ok()).collect();
+                match (index.and_then(|i| self.units.request_cast(i, 0)), &at[..]) {
+                    (Some(m), &[x, y, z]) => {
+                        self.net.send(&openstar_protocol::wire::CastAbilitySlotAtPosition {
+                            client_cast_id: m.client_cast_id,
+                            slot: m.slot,
+                            position: openstar_protocol::wire::Vector3 { x, y, z },
+                        });
+                        println!("cast {} ability index {} at ({x}, {y}, {z})", m.client_cast_id, m.slot);
+                    }
+                    _ => println!("usage: castat <index> <x> <y> <z>"),
                 }
             }
             "combat" => match rest {

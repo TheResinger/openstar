@@ -291,6 +291,7 @@ impl Units {
             // FUN_1403b9920: a set id of 0 hides the bar, any other shows it with how many shortcuts it has; one without an
             // `ActionBarShortcutSet.tbl` row hides it and fires nothing (`spec/protocol/0x016C-ActionBarShortcutBar.md`).
             AnyMessage::ActionBarShortcutBar(m) if usize::from(m.bar_index) < SHORTCUT_BARS => {
+                self.cancel_reticle();
                 let count = self.pet_bar_from_set(m);
                 let shown = m.shortcut_set_id != 0 && count.is_some();
                 a.shortcut_bars[usize::from(m.bar_index)] = shown;
@@ -301,6 +302,7 @@ impl Units {
             }
             // FUN_1403b9c60: an empty list, or any zero object id, hides the bar.
             AnyMessage::ActionBarShortcutDynamic(m) if usize::from(m.bar_index) < SHORTCUT_BARS => {
+                self.cancel_reticle();
                 self.pet_bar_dynamic(m);
                 let count = m.object_ids.len().min(12);
                 if m.object_ids.iter().any(|&id| id == 0) {

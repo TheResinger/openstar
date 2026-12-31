@@ -22,13 +22,16 @@
 //!     a 0x009A CastAbilitySlot (`FUN_1403bd6d0`), after the same check;
 //!   - 1 and 3 (the mouse's up): only remembered, as the shortcut's last state (`+0x110`).
 //! - **Press** (`FUN_1403bd3d0`): passes the ability's debounce, then with hold-to-continue on and no such tag: a
-//!   ground-reticle spell (`Spell4TargetMechanics.targetType` 4) casts with 0x009A; an ability already held
+//!   ground-reticle spell (`Spell4TargetMechanics.targetType` 4) arms its reticle, or casts at the place of an armed one
+//!   with 0x009B ([`crate::ground_reticle`]), and passes the debounce as a release does; an ability already held
 //!   (`world + 0x6368`) is not sent again; otherwise 0x04DB AbilityButton `pressed = 1` on the target, and the ability
 //!   is held.
 //! - **Queue** (`spec/rules/ability-queue.md`): a cooldown with no more than `player.abilityQueueMax` ms left does not
 //!   refuse a press, and a cast in progress never does (§2.1). The request goes out at once and the server holds it;
 //!   nothing is kept here, so there is nothing to replace or to clear.
-//! - **Release** (`FUN_1403bd8b0`): passes the debounce, sends 0x04DB `pressed = 0` and lets the ability go.
+//! - **Release** (`FUN_1403bd8b0`): passes the debounce, sends 0x04DB `pressed = 0`, lets the ability go and cancels an
+//!   armed ground reticle. The debounce holds back the release of a tap, so a tap leaves the reticle armed, and holding the
+//!   key longer does not.
 //! - **Debounce** (`FUN_1403a1630(base_id, release)`, records at `world + 0x6d28`): the first press or release of an
 //!   ability passes and starts a timer of `GameFormula` 1138's `dataint0` ms (150 without the row). Until it fires, a
 //!   press after a release is held back (state 2) and a release after a press passes once. When it fires
@@ -58,6 +61,7 @@ use openstar_ui::ShortcutSignal;
 use openstar_wire::AbilityButton;
 
 use crate::cast::{Cast, CombatEvent};
+use crate::ground_reticle::TARGET_TYPE_RETICLE;
 use crate::ui_event::EventArg;
 use crate::unit::{ClientRequest, Units};
 
@@ -87,8 +91,6 @@ const SLOTS: u32 = 48;
 const DEBOUNCE_FORMULA: u32 = 1138;
 /// The debounce without the row.
 const DEBOUNCE_DEFAULT_MS: u32 = 150;
-/// `Spell4TargetMechanics.targetType` of a ground-reticle spell.
-const TARGET_TYPE_RETICLE: u32 = 4;
 /// The spell tags `FUN_1403d8c10` looks for.
 const CAST_NOW_TAGS: [u32; 4] = [3, 4, 5, 10];
 /// The unit kind of a vehicle whose cast counts as its rider's (`FUN_14039df50`).
@@ -577,7 +579,7 @@ impl Units {
             0 => {
                 if !tagged && settings.hold_to_continue && last == 2 {
                     self.release_ability(base_id, now);
-                } else {
+                } else if self.debounce(base_id, true, now) {
                     self.cast_ability(index, spell4_id, settings);
                 }
             }
@@ -599,7 +601,10 @@ impl Units {
             return;
         }
         if spell.target_type == TARGET_TYPE_RETICLE {
-            self.cast_ability(index, spell4_id, settings);
+            // FUN_1403bd6d0, with a debounce of its own.
+            if self.debounce(base_id, true, now) {
+                self.cast_ability(index, spell4_id, settings);
+            }
             return;
         }
         if self.action_bar.borrow().held.contains(&base_id) {
@@ -628,18 +633,55 @@ impl Units {
             pressed: false,
         }));
         self.action_bar.borrow_mut().held.retain(|&id| id != base_id);
+        self.cancel_reticle();
     }
 
     /// `FUN_1403bd6d0`: a 0x009A CastAbilitySlot for the ability at `index`, which casts `spell4_id`, when the cast
     /// check lets it out (`FUN_14039a040`). A cast that is not queued starts the global cooldown at once
     /// (`FUN_1403988d0`); a queued one, and a 0x04DB press, when the server starts it ([`Units::own_cast_started`]).
+    ///
+    /// A ground-reticle spell only arms its reticle when none is armed, whatever its cooldown and costs. With one armed, be
+    /// it another ability's, any cast cancels it, and a ground-reticle spell goes to its place with 0x009B.
     pub(crate) fn cast_ability(&self, index: u16, spell4_id: u32, settings: ActionBarSettings) {
-        if self.mount_again(index, spell4_id) || self.disembark_for(spell4_id, crate::vehicle::Held::Cast(index)) {
+        if self.mount_again(index, spell4_id) {
+            return;
+        }
+        let on_ground = self.spells.get(spell4_id).filter(|s| s.target_type == TARGET_TYPE_RETICLE);
+        if let (Some(spell), None) = (on_ground, self.ground_reticle()) {
+            let failure = self
+                .mount_in_water(spell4_id)
+                .or_else(|| self.out_of_charges(spell).then_some(openstar_rules::cast_rules::NO_CHARGES));
+            return match failure {
+                Some(reason) => self.cast_refused(spell4_id, reason),
+                None => self.arm_reticle(index, spell4_id),
+            };
+        }
+        let (place, place_failure) = (self.ground_place(), self.place_failure(spell4_id));
+        self.cancel_reticle();
+        if self.disembark_for(spell4_id, crate::vehicle::Held::Cast(index)) {
+            // It waits, still following the mouse, until the player is off.
+            if on_ground.is_some() {
+                self.arm_reticle(index, spell4_id);
+                self.set_ground_place(Some(place));
+            }
             return;
         }
         let Some(queued) = self.may_cast(spell4_id, settings) else { return };
+        if let Some(reason) = place_failure.filter(|_| on_ground.is_some()) {
+            return self.cast_refused(spell4_id, reason);
+        }
         if let Some(m) = self.request_cast(index, self.cast_target(spell4_id)) {
-            self.push_request(ClientRequest::CastAbilitySlot(m));
+            self.push_request(if on_ground.is_some() {
+                let [x, y, z] = place.at;
+                log::debug!(target: "action_bar", "spell {spell4_id}: cast at ({x:.1}, {y:.1}, {z:.1})");
+                ClientRequest::CastAbilitySlotAtPosition(openstar_wire::CastAbilitySlotAtPosition {
+                    client_cast_id: m.client_cast_id,
+                    slot: m.slot,
+                    position: openstar_wire::Vector3 { x, y, z },
+                })
+            } else {
+                ClientRequest::CastAbilitySlot(m)
+            });
             if !queued {
                 self.start_global_cooldown(self.spell(spell4_id).starts_global_cooldown_when_sent());
             }
@@ -659,7 +701,7 @@ impl Units {
     }
 
     /// `FUN_14039b930(world, mask)`: casts the first it can of the spells the context shortcuts (0x0176) of the owner
-    /// types in `mask` offer. Those whose `castMethod` is neither 0 nor 4 go first, in the order of the shortcuts, then
+    /// types in `mask` offer. Those whose `targetType` is neither 0 nor 4 (`0x14039ba2a`) go first, in the order of the shortcuts, then
     /// the others, with those of a quest in the log that is not tracked last ([`Units::context_owner_untracked`]).
     /// With nothing cast `SpellCastFailed` tells why: when there is one shortcut in all, of whatever owner, the reason it
     /// was refused for (nothing if it is not one of the mask's), else `SpellGlobalCooldown` without a spell, also when
@@ -675,7 +717,7 @@ impl Units {
             .iter()
             .filter(|s| mask >> (u32::from(s.owner_type) & 0x1f) & 1 != 0 && self.spells.get(s.spell).is_some())
             .collect();
-        let (aimed, plain): (Vec<_>, Vec<_>) = offered.into_iter().partition(|s| self.spell(s.spell).cast_method & !4 != 0);
+        let (aimed, plain): (Vec<_>, Vec<_>) = offered.into_iter().partition(|s| self.spell(s.spell).target_type & !4 != 0);
         let (last, first): (Vec<_>, Vec<_>) = plain.into_iter().partition(|s| self.context_owner_untracked(s));
         let mut refused = None;
         for spell4_id in aimed.into_iter().chain(first).chain(last).map(|s| s.spell) {
@@ -692,8 +734,8 @@ impl Units {
     }
 
     /// `FUN_14039b340`: 0x009D for the spell of a context shortcut (0x0176), or why it is refused here. The player gets off
-    /// what they ride first if the spell asks for that. The debounce, the walk into range and the ground reticle of a
-    /// `castMethod` 4 are not built: such a spell is cast where the player stands (**PROVISIONAL**).
+    /// what they ride first if the spell asks for that. The debounce, the walk into range and the reticle of a
+    /// ground spell (`targetType` 4) are not built: such a spell is cast where the player stands (**PROVISIONAL**).
     pub(crate) fn cast_context_spell(&self, spell4_id: u32) -> Result<(), u16> {
         /// `UnableToCreateSpell`.
         const NOT_OFFERED: u16 = 1;

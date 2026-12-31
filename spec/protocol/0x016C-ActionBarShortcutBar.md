@@ -33,7 +33,7 @@ Types: `bits` = unsigned value of that many bits, LSB first in the stream; `bool
 - **Held-ability flush (`FUN_1403bda00`, [code]):** if `bar_index` is `0`, `7`, or `8`, calls `FUN_1403bda00(world)` first, sending [0x04DB AbilityButton](0x04DB-AbilityButton.md) release (`pressed = false`) for any held LAS abilities in `world + 0x6368`.
 - **Clear path (`shortcut_set_id == 0`, [code]):**
   - Sets `world + 0x10c0[bar_index] = 0`.
-  - Iterates slots `0..11` of `world + 0x10e8[bar_index]`: if an armed ground-reticle decal (`world + 0x6ce8`, `FUN_1403a1600`) belongs to that slot's spell (`slot + 0x114`), cancels the reticle (`FUN_1403a1510`), then releases and zeroes the slot pointer.
+  - Iterates slots `0..11` of `world + 0x10e8[bar_index]`: if an armed ground-reticle spell (`world + 0x6ce8`, `FUN_1403a1600`) belongs to that slot's spell (`slot + 0x114`), cancels the reticle (`FUN_1403a1510`), then releases and zeroes the slot pointer.
 - **Populate path (`shortcut_set_id != 0`, [code]+[table]):**
   - Looks up `row = ActionBarShortcutSet[shortcut_set_id]` via `FUN_1401eae20(msg[1])` (`0x1403b994d MOV ECX, [RDI+0x4]` stays live across `JNZ 0x1403b9a24` into `CALL 0x1401eae20`, which queries `ActionBarShortcutSet.tbl` — `541` rows, IDs `1..1666`). If missing, sets `world + 0x10c0[bar_index] = 0`, logs an error passing `msg[1]`, and returns `0x80004005` without firing `ShowActionBarShortcut`.
   - Sets `world + 0x10c0[bar_index] = 1` and iterates `slot = 0..11`:

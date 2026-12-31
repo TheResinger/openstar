@@ -727,7 +727,8 @@ The handler takes the first step that applies `[code]`:
    modal state, nothing else happens.
 2. An edit box with the focus (`ui = world + 0x7340`, `ui + 0xd38`) is offered the key (`vtable + 0x178`) and, if it
    does not take it, loses the focus (`FUN_1400e9a00`, which raises window event `0x1b` with its text).
-3. `world + 0x6ce8` set: `FUN_1403a1510` clears that pending state and its list at `world + 0x6348`.
+3. A ground reticle armed (`world + 0x6ce8`): `FUN_1403a1510` cancels it, with its telegraphs at `world + 0x6348`, and
+   nothing else happens ([ground-reticle.md](ground-reticle.md)).
 4. `world + 0x6648 < 11`: it is set to 11.
 5. `FUN_1400ed670(ui)` closes every shown escapable window: for each stratum (`ui + 0xc80`, count `+0xc88`) and each
    window in it, `FUN_1400cb050` walks a window that is shown (`+0x288 > 0` and `+0x1c` bit 0), its children first,
@@ -867,7 +868,7 @@ The unit is stored at `world + 0x64c4` with the cursor at `+0x64d4`. Each world 
 
 | Action | Handler |
 |---|---|
-| 10 Select | `FUN_1404d8db0`, every dispatch. The cursor is copied to `+0x759c`. Pending placements (`world + 0x6ce8` kinds 4, 7, 8) take the click first. With nothing under the mouse: the target is cleared unless `player.stickyTargeting`, the world listeners (`+0x7520`) are told, and (no trade open) the world is raycast: `GameClickSky` on a miss, else the listeners with the point. Over a unit: unless `FUN_1404daeb0(world, 0)` holds and automatic mouse mode is off, it becomes the target; the listeners are told. |
+| 10 Select | `FUN_1404d8db0`, every dispatch. The cursor is copied to `+0x759c`. A ground reticle (`world + 0x6ce8`, `targetType` 4, 7, 8) takes the click first ([ground-reticle.md](ground-reticle.md)). With nothing under the mouse: the target is cleared unless `player.stickyTargeting`, the world listeners (`+0x7520`) are told, and (no trade open) the world is raycast: `GameClickSky` on a miss, else the listeners with the point. Over a unit: unless `FUN_1404daeb0(world, 0)` holds and automatic mouse mode is off, it becomes the target; the listeners are told. |
 | 11 MouseInteract | `FUN_1404d9740`, on the release. No living player (or `world + 0x6748`): Interact with down 1. Over a unit: it becomes the target and game command 3 (ActivateTarget, `DAT_140c89d98`) is activated with 0. |
 | 12 Interact | `FUN_1404d9450(world, down)`: the interact target `world + 0x6720` becomes the target, and on the press it is activated (`FUN_14039d2c0`); else the prompts at `+0x7f20`. |
 | 13 HostileInteract | `FUN_1404d9690`, on the release. With a living player, no `world + 0x6748` and not `FUN_1404daf50`: the unit under the mouse becomes the target; a living one gets game command 1 (DefaultAttack, `DAT_140c89d88`), a dead one command 3; with none, Interact with down 1. |
@@ -915,7 +916,7 @@ The sort is `FUN_1401d3110`; whether it is stable is not known.
   the real client's velocity disagree, the `out` of `FUN_1407ba0d0`, and what keeps the real client from climbing 51° to 53° ground
   after a slide or from a stand.
 - What the held-flag timers of §6.6 (GameFormula 493) change in §6.7's directions.
-- Escape's steps that touch `world + 0x6ce8`, `world + 0x6648` and `DAT_140c659f8 + 200` (§6.8): what those
+- Escape's steps that touch `world + 0x6648` and `DAT_140c659f8 + 200` (§6.8): what those
   states are. (Action 205 is ExplicitMouseLookHold, [camera.md](camera.md) §2.1.)
 - The record `+0x84` a save tests: `FUN_1406f4860` does not write it, so for the Keybind addon's records it is whatever the
   stack held (Openstar tests the action's category).

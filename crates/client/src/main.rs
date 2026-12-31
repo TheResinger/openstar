@@ -2514,6 +2514,8 @@ fn target_action(
 ) {
     use openstar_lua::targeting::{pick_tab_target, ClickOutcome, TargetAction};
     let outcome = match action {
+        // The ground reticle's, before anything is targeted.
+        TargetAction::Select if units.reticle_clicked() => ClickOutcome::Done,
         TargetAction::Select => {
             units.select(settings.sticky_targeting, settings.mouse_turning(input), session.auto_looking());
             if units.clicks_world() {

@@ -21,6 +21,9 @@ use crate::{cast::method, column, Error, Formulas};
 pub mod flags {
     /// Hit volumes the client never draws (`FUN_140542d90`).
     pub const HIDDEN: u32 = 0x140;
+    /// Of those, the shapes of the ground reticle ([`super::Telegraphs::reticle_of`]), and the ones not even it shows.
+    pub const RETICLE: u32 = 0x100;
+    pub const NEVER: u32 = 0x40;
     /// The player's hit radius is not added to the size.
     pub const EXACT_SIZE: u32 = 0x200;
     /// Anchored at 0x07FF / 0x07F4 `positions_a`.
@@ -142,6 +145,18 @@ impl TelegraphRow {
             _ => true,
         };
         !self.has(flags::HIDDEN) && self.display & by_stage != 0 && viewer && self.drawable()
+    }
+
+    /// Whether the row is a shape of the ground reticle and not of the cast (`FUN_14053a210`).
+    pub fn of_reticle(&self) -> bool {
+        self.has(flags::RETICLE) && !self.has(flags::NEVER)
+    }
+
+    /// How a row of the ground reticle is drawn: in full, with no wave, flash or pulse, as no cast is behind it
+    /// (`FUN_14054b1b0`, tel `+0x128`).
+    pub fn reticle_look(&self, looks: &Looks) -> Look {
+        let peak = self.opacity(looks) * (LEVEL_HIGH - LEVEL_LOW) + LEVEL_LOW;
+        Look { base: LEVEL_LOW, peak: peak.clamp(LEVEL_LOW, LEVEL_HIGH), wave: 1.0, wave_strength: 0.0 }
     }
 
     /// The rows `FUN_14054b1b0` accepts.
@@ -567,6 +582,8 @@ pub fn in_half(level: f32, upper: bool) -> f32 {
 #[derive(Debug, Clone, Default)]
 pub struct Telegraphs {
     by_spell: HashMap<u32, Vec<TelegraphRow>>,
+    /// The rows of the ground reticle.
+    reticles: HashMap<u32, Vec<TelegraphRow>>,
 }
 
 impl Telegraphs {
@@ -604,24 +621,40 @@ impl Telegraphs {
                 display: u(display),
                 opacity_modifier: u(opacity),
             };
-            if !row.has(flags::HIDDEN) && row.display & (SHOW_CASTING | SHOW_EXECUTING) != 0 && row.drawable() {
+            let shown = !row.has(flags::HIDDEN) && row.display & (SHOW_CASTING | SHOW_EXECUTING) != 0;
+            if (shown || row.of_reticle()) && row.drawable() {
                 rows.insert(row.id, row);
             }
         }
         let s = spell4_telegraph;
         let (spell, telegraph) = (column(s, "spell4Id")?, column(s, "telegraphDamageId")?);
-        let mut by_spell: HashMap<u32, Vec<TelegraphRow>> = HashMap::new();
+        let mut all = Telegraphs::default();
         for r in 0..s.row_count {
             if let Some(row) = rows.get(&s.u32(r, telegraph)) {
-                by_spell.entry(s.u32(r, spell)).or_default().push(*row);
+                all.add(s.u32(r, spell), *row);
             }
         }
-        Ok(Telegraphs { by_spell })
+        Ok(all)
     }
 
     /// Telegraphs given row by row, for tests.
     pub fn from_rows(rows: impl IntoIterator<Item = (u32, Vec<TelegraphRow>)>) -> Telegraphs {
-        Telegraphs { by_spell: rows.into_iter().collect() }
+        let mut all = Telegraphs::default();
+        for (spell, rows) in rows {
+            rows.into_iter().for_each(|row| all.add(spell, row));
+        }
+        all
+    }
+
+    fn add(&mut self, spell4_id: u32, row: TelegraphRow) {
+        let rows = if row.of_reticle() { &mut self.reticles } else { &mut self.by_spell };
+        rows.entry(spell4_id).or_default().push(row);
+    }
+
+    /// The shapes of the spell's ground reticle (`FUN_14053a210`). **PROVISIONAL**: a row's `prerequisiteIdCaster` is not
+    /// asked; no reticle row of the shipped data has one.
+    pub fn reticle_of(&self, spell4_id: u32) -> &[TelegraphRow] {
+        self.reticles.get(&spell4_id).map_or(&[], Vec::as_slice)
     }
 
     pub fn of(&self, spell4_id: u32) -> &[TelegraphRow] {

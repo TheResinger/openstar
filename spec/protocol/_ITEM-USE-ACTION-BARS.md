@@ -67,7 +67,7 @@ Every bag right-click (`FUN_1406d34c0`), drag-onto-world (`FUN_1406d9bf0`), item
 5. **Item prerequisite (`item_def + 0x198`, `Item2.prerequisiteId`):** validated via `FUN_1405a0ca0(DAT_140c659a0, prereq_id, controlled_unit, controlled_unit)`. On failure, fires `"PrereqFailureMessage"` and `"SpellCastFailed"` (`0x11 = 17`, `SpellPreRequisites`).
 6. **Spell activation (`spell4IdOnActivate != 0`):**
    - Resolves `Spell4` via `FUN_1407a0fd0`.
-   - If `Spell4Base.castMethod == 4` (freeform ground reticle) and `world + 0x6cf4 != 1` (reticle not yet confirmed), arms **ground-reticle mode `1`** (`FUN_1403a16e0`): sets `world + 0x6cf4 = 1`, stores `item_loc` (`u64`) at `world + 0x6cf8`, spawns the ground decal (`world + 0x6ce8`), and returns `0` without sending a packet yet.
+   - If `Spell4TargetMechanics.targetType == 4` (freeform ground reticle) and `world + 0x6cf4 != 1` (reticle not yet confirmed), arms **ground-reticle mode `1`** (in `FUN_1403998e0` itself; [ground-reticle.md](../rules/ground-reticle.md)): sets `world + 0x6cf4 = 1`, stores `item_loc` (`u64`) at `world + 0x6cf8`, keeps the spell at `world + 0x6ce8`, and returns `0` without sending a packet yet.
    - Otherwise calls **`FUN_140398cc0`** to validate and transmit **`C2S 0x0943 ItemUseRequest`**.
 7. **Non-spell fallbacks (`spell4IdOnActivate == 0`):**
    - **`item_def->quest2IdActivation != 0` (`+0x1b0`):** calls `FUN_14039c8a0(world, item)`:
@@ -86,7 +86,7 @@ Before or during `FUN_1403998e0`, the client handles four distinct `Spell4Base.c
 |---|---|---|---|
 | `0` (Self / Instant / Aura / Directional) | `FUN_1406d34c0` -> `FUN_1403998e0(world, &loc, 0, NULL)` | Current target unit (`controlled + 0x108`) if spell allows/uses one, else `0` | `target_unit_id = cast+0x158` (`0` or unit), `target_item_location = (300, -1)`, `position = world+0x6d10` |
 | `1` (Unit-targeted, e.g. Q3619 Surveying Device) | `FUN_1406d34c0` tests current target via `FUN_1403986f0` | If current target is valid, casts immediately (`mode = 2`); else starts `"DDUseItemWithTarget"` cursor mode (`FUN_1406d5750` world click on hovered unit `world + 0x6708`, `mode = 3`) | `target_unit_id = chosen_unit_id`, `target_item_location = (300, -1)`, `position = world+0x6d10` |
-| `4` (Ground-reticle AoE, e.g. thrown quest bomb/trap) | `FUN_1403998e0` arms reticle mode `1` (`world + 0x6cf4 = 1`, `world + 0x6cf8 = loc`) | World left-click in `FUN_1404d8db0` writes ground hit to `world + 0x6d10..+0x6d18` and re-calls `FUN_1403998e0(world, world+0x6cf8, 0, NULL)` | `target_unit_id = 0`, `target_item_location = (300, -1)`, `position = ground_hit_xyz` |
+| `4` (Ground-reticle AoE, e.g. thrown quest bomb/trap) | `FUN_1403998e0` arms reticle mode `1` (`world + 0x6cf4 = 1`, `world + 0x6cf8 = loc`) | World left-click in `FUN_1404d8db0` re-calls (`FUN_14053a210` keeps `world + 0x6d10..+0x6d18`) `FUN_1403998e0(world, world+0x6cf8, 0, NULL)` | `target_unit_id = 0`, `target_item_location = (300, -1)`, `position = ground_hit_xyz` |
 | `6` (Item-targeted, e.g. dye, rune/unlock tool) | `FUN_1406d34c0` starts `"DDUseItemWithInventory"` drag | Clicking a target bag slot in `FUN_1406d50f0` resolves target item (`0x5a TargetUnknown` if empty) and calls `FUN_1403998e0(world, &src_loc, 1, &dst_loc)` (`0x05`/`0x5b` if not `castMethod 6`) | `target_unit_id = 0`, `target_item_location = dst_loc`, `position = world+0x6d10` |
 
 ### 2.4 Quest, Objective & Checklist Validation in `FUN_140398cc0` [code]
@@ -166,15 +166,15 @@ All five client-consumed `owner_type` values (`0..4` in the 3-bit wire field) ar
 2. **Pressing `CastObjectiveAbility` (input action `0x30`, default `'T'`):**
    - `FUN_1404d7a10` (`0x1404d8028`) calls **`FUN_14039b930(world, 0x1e)`**, where mask `0x1e = 0b11110` selects **`owner_type` `1, 2, 3, 4`** (Quest, QuestObjective, PublicEventObjective, Challenge).
    - When multiple context shortcuts are active simultaneously, `FUN_14039b930` selects among them in three priority passes:
-     1. **Targeted / non-self, non-reticle spells (`(Spell4Base.castMethod & ~4) != 0`):** tries entries matching `mask` in tree order; the first spell whose target/range/prereq check (`FUN_1403988d0`) succeeds (or returns `0x13d`) is cast via `FUN_14039b340`. (Target-unit nameplates/icons in `RewardIcons.lua` via `Unit:GetRewardInfo` `FUN_140655100` surface `TSpell` prompts on units eligible for these spells.)
-     2. **Self (`castMethod == 0`) or ground-reticle (`castMethod == 4`) spells on tracked quests or events/challenges:** prefers entries where `owner_type` is `3` or `4`, or `owner_type` is `1` or `2` and the owning quest is **tracked** (`(active_quest + 0x6c) & 2 != 0` via `FUN_14054f480`).
+     1. **Targeted / non-self, non-reticle spells (`(Spell4TargetMechanics.targetType & ~4) != 0`):** tries entries matching `mask` in tree order; the first spell whose target/range/prereq check (`FUN_1403988d0`) succeeds (or returns `0x13d`) is cast via `FUN_14039b340`. (Target-unit nameplates/icons in `RewardIcons.lua` via `Unit:GetRewardInfo` `FUN_140655100` surface `TSpell` prompts on units eligible for these spells.)
+     2. **Self (`targetType == 0`) or ground-reticle (`targetType == 4`) spells on tracked quests or events/challenges:** prefers entries where `owner_type` is `3` or `4`, or `owner_type` is `1` or `2` and the owning quest is **tracked** (`(active_quest + 0x6c) & 2 != 0` via `FUN_14054f480`).
      3. **Fallback:** untrackable/untracked self or ground-reticle entries matching `mask`.
 3. **Pressing `PathAction` (input action `0x23`):**
    - `FUN_14056f9f0` calls **`FUN_14039b930(world, 0x01)`** (`mask = 0b00001`, `owner_type == 0` `PathMission` only) for a Soldier alone; the other paths have actions of their own ([paths.md](../rules/paths.md) §1.3).
 4. **Checks & ground-reticle handling inside `FUN_14039b340` (`0x009D` sender):**
    - **Shortcut-tree membership gate:** `FUN_14039b340` scans `world + 0x1480` for `node->spell4_id == spell4_id`; if the spell is not currently registered by `0x0176`, it aborts locally with error `1` (`UnableToCreateSpell`) without sending `0x009D`.
    - **Debounce:** enforces a `200` ms per-`Spell4Base` cast debounce (`FUN_1403a1630` / `FUN_1403a1690`).
-   - **Ground reticle (`castMethod == 4`):** arms **ground-reticle mode `5`** (`world + 0x6cf4 = 5`, `world + 0x6cfc = spell4_id`); left-clicking the world in `FUN_1404d8db0` re-calls `FUN_14039b340` and sends `0x009D` with `target_unit_id = 0` and `position = world + 0x6d10`.
+   - **Ground reticle (`targetType == 4`):** arms **ground-reticle mode `5`** (`world + 0x6cf4 = 5`, `world + 0x6cfc = spell4_id`); left-clicking the world in `FUN_1404d8db0` re-calls `FUN_14039b340` and sends `0x009D` with `target_unit_id = 0` and `position = world + 0x6d10`.
    - **Stand-up / dismount deferral & auto-approach:** queues executor action **`world + 0x6648 = 5`** (`world + 0x6650 = spell4_id`) when sitting/mounted, and uses auto-approach mode **`7`** (`FUN_140559920`) on out-of-range `0x69`.
    - **Wire payload ([0x009D CastSpell](0x009D-CastSpell.md)):** `{u32 client_cast_id, 18b spell_id, u32 target_unit_id, Vector3 position}` (`target_unit_id` and `target->position` when targeted, else `0` and `world + 0x6d10`). No `owner_type` or `owner_id` is sent on the wire; the server resolves encounter/quest credit from `spell_id` and target/location **[code]+[inferred]**.
 
@@ -279,8 +279,8 @@ In addition to the 4 persistent 48-slot player action sets at `world + 0xac0` (p
 
 #### `0x0096` Activation & Ground-Reticle Modes (`2`, `3`, `4`) [code]
 - Shortcut types `6`, `7`, and `10` fire **on mouse click or key-up (`param_2 == 0`)**, never sending a press/release pair like `0x04DB`. Before calling `FUN_14039ac90`, types `6` and `10` copy the controlled unit's current target (`*(u32 *)(*(world + 0x6490) + 0x108)`) onto the player unit (`player + 0x108`).
-- When a bar spell has `Spell4Base.castMethod == 4` (ground-reticle AoE, e.g. Set `12` *Bomb Deployment Bar*):
-  - `FUN_14039ac90` arms **ground-reticle mode `2`** (when `caster == local_player`), **`3`** (when `caster == controlled_unit != local_player`, e.g. vehicle), or **`4`** (other auxiliary unit, storing `caster_unit_id` at `world + 0x6d08`), saving `bar_group` at `world + 0x6cf8`, `slot_index` at `world + 0x6cfc`, and `spell4_id` at `world + 0x6d00`.
+- When a bar spell has `Spell4TargetMechanics.targetType == 4` (ground-reticle AoE, e.g. Set `12` *Bomb Deployment Bar*):
+  - `FUN_14039ac90` arms **ground-reticle mode `2`** (when `caster == local_player`), **`3`** (when `caster == controlled_unit != local_player`, e.g. vehicle), or **`4`** (other auxiliary unit, storing `caster_unit_id` at `world + 0x6cf0`), saving the slot at `world + 0x6cfc`, the bar group at `world + 0x6d00` and the spell at `world + 0x6ce8`.
   - World left-click in `FUN_1404d8db0` writes the ground hit position to `world + 0x6d10..+0x6d18` and re-invokes `FUN_14039ac90`, sending **`C2S 0x0096 CastIndexedAction`** with `position = ground_hit_xyz`.
 - Notice the **wire field order difference** between spell slots and pet command slots on the same bar **[code]**:
   - `0x0096 CastIndexedAction`: `4b slot_index` **first**, `4b bar_group` **second**.

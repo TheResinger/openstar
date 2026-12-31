@@ -80,8 +80,8 @@ What the binary showed, and where it is built:
 - **Shake.** `camera.shake` has hits, dashes and spells move the camera (`camera_shake.rs`, `spec/rules/camera.md` §8).
 - **Lean.** `camera.lean` moves the camera to the inside of a turn made at a run.
 - **Mouse look by itself.** `player.mouseLookWhileIdle`, `...Moving`, `...Combat` and `...UI` have the mouse turn the
-  figure with no button held (`spec/rules/camera.md` §2.1). `player.mouseLookWhilePositionalAOESpell` has nothing to act
-  on yet.
+  figure with no button held (`spec/rules/camera.md` §2.1). It stops while a
+  ground spell waits for its place, unless `player.mouseLookWhilePositionalAOESpell` is on.
 
 **Movement and targeting.**
 - `player.doubleTapToDash` and `player.directionalDashBackward` (`crates/client/src/play/dash.rs`; `docs/CONTROLS.md`).

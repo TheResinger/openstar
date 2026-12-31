@@ -4,20 +4,21 @@
 //! 1. An edit box with the keyboard focus (`ui + 0xd38`) is offered the key, and loses the focus if it does not use
 //!    it (`FUN_1400e9a00`). The host's window tree does this before the key reaches the bindings, so a focused edit
 //!    box never lets Escape through to here.
-//! 2. Every shown escapable window closes (`FUN_1400ed670`, [`WindowTree::close_escapable`]). If any did, the input
+//! 2. An armed ground reticle goes ([`Units::cancel_reticle`]), and nothing else happens.
+//! 3. Every shown escapable window closes (`FUN_1400ed670`, [`WindowTree::close_escapable`]). If any did, the input
 //!    manager's `+0x5c` is cleared and, with a trade open (`world + 0x6718`), 0x018F P2PTradeCancel is sent.
-//! 3. The player's cast in progress is cancelled (`FUN_14039cce0(world, cast + 0x5c, 6)`): 0x0801 CancelCast with
+//! 4. The player's cast in progress is cancelled (`FUN_14039cce0(world, cast + 0x5c, 6)`): 0x0801 CancelCast with
 //!    `Spell4CastResult` 6 (`SpellCancelled`) and the cast bar stopped.
-//! 4. The player's target (`unit + 0x108`) is cleared (`FUN_14055b0e0(world, 0)`, [`Units::target_unit`]).
-//! 5. A decor being edited (`DAT_140c659f8 + 200`) is given up (`FUN_1404b8050`, [`Units::cancel_decor_edit`]).
-//! 6. On the press, the Options screen opens (`FUN_140016560`), the input manager having disabled every action but
+//! 5. The player's target (`unit + 0x108`) is cleared (`FUN_14055b0e0(world, 0)`, [`Units::target_unit`]).
+//! 6. A decor being edited (`DAT_140c659f8 + 200`) is given up (`FUN_1404b8050`, [`Units::cancel_decor_edit`]).
+//! 7. On the press, the Options screen opens (`FUN_140016560`), the input manager having disabled every action but
 //!    205 (`vtable + 0xa0` / `+0xa8`) and dropped the held state of the rest (`+0x78`).
 //!
 //! A scripted cinematic (`world + 0x7198`) takes Escape before all of this; the host asks it first
 //! (`spec/rules/cinematics.md` §3).
 //!
-//! **PROVISIONAL**: these are not modelled: the pending state at `world + 0x6ce8` that Escape clears (`FUN_1403a1510`),
-//! and the `world + 0x6648 < 11` step, which raises it to 11 and stops. The cast test is the bar cast our store keeps
+//! **PROVISIONAL**: the `world + 0x6648 < 11` step after the reticle's, which raises it to 11 and stops, is not
+//! modelled. The cast test is the bar cast our store keeps
 //! for the player, where the client reads `FUN_1404695e0(player) + 0x50`.
 
 use openstar_ui::WindowTree;
@@ -31,6 +32,7 @@ pub const CAST_RESULT_SPELL_CANCELLED: u16 = 6;
 /// Which step Escape took.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Escape {
+    CancelledReticle,
     ClosedWindows,
     CancelledCast,
     ClearedTarget,
@@ -62,6 +64,9 @@ impl Units {
 
 /// Escape going down (`down`) or up, with the in-game windows in `tree`.
 pub fn escape(units: &Units, tree: &mut WindowTree, down: bool) -> Escape {
+    if units.cancel_reticle() {
+        return Escape::CancelledReticle;
+    }
     if tree.close_escapable() {
         if units.trade().is_some() {
             units.push_request(ClientRequest::CancelTrade(P2PTradeCancel {}));

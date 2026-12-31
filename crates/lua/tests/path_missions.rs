@@ -64,7 +64,7 @@ impl Game {
             .with_cast_results(HashMap::from([(14, CastResultRow { text: "No".into(), ..Default::default() })]))
             .with_spells(SpellCasts::from_spells([
                 (PLAIN, SpellCast { base_id: 50, ..Default::default() }),
-                (AIMED, SpellCast { base_id: 51, cast_method: 3, ..Default::default() }),
+                (AIMED, SpellCast { base_id: 51, target_type: 1, ..Default::default() }),
             ]))
             .with_path_rewards(rewards);
         units.insert(PLAYER, UnitState { kind: 20, path: path.into(), name: "Me".into(), ..Default::default() });

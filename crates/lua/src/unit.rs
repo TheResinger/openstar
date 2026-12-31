@@ -780,6 +780,9 @@ pub struct Units {
     pub(crate) auto_look: Cell<bool>,
     /// The units' hit radii, as the host last said ([`Units::set_hit_radii`]).
     pub(crate) hit_radii: RefCell<HashMap<u32, f32>>,
+    /// The ability waiting for a place, and the place under the mouse ([`crate::ground_reticle`]).
+    pub(crate) ground_reticle: Cell<Option<crate::ground_reticle::GroundReticle>>,
+    pub(crate) ground_place: Cell<Option<crate::ground_reticle::GroundPlace>>,
     /// Where the dialog's NPC has its speech bubble's point on the screen (`crate::world_window`).
     pub(crate) overhead_anchor: Cell<(u32, [f32; 2])>,
     /// The world's camera of the last frame (`world + 0x71a0`, `crate::world_window`).
@@ -801,6 +804,8 @@ pub enum ClientRequest {
     AbilityButton(openstar_wire::AbilityButton),
     /// 0x009A, an action bar cast ([`crate::action_bar`]).
     CastAbilitySlot(openstar_wire::CastAbilitySlot),
+    /// 0x009B, a cast at a place on the ground ([`crate::ground_reticle`]).
+    CastAbilitySlotAtPosition(openstar_wire::CastAbilitySlotAtPosition),
     /// 0x0177, the weapon drawn or sheathed by its key ([`Units::toggle_weapon`]).
     SetWeaponSheathed(openstar_wire::SetWeaponSheathed),
     /// 0x00DE, an evade dash ([`crate::dash`]).
@@ -1617,6 +1622,8 @@ impl Units {
             walk_settings: Cell::default(),
             auto_look: Cell::default(),
             hit_radii: RefCell::default(),
+            ground_reticle: Cell::default(),
+            ground_place: Cell::default(),
             taxi_routes: Vec::new(),
             overhead_anchor: Cell::default(),
             camera: Cell::default(),
@@ -1858,6 +1865,7 @@ impl Units {
     pub fn clear(&self) {
         self.all_units_destroyed();
         self.drop_csi();
+        self.cancel_reticle();
         self.units.borrow_mut().clear();
         self.casts.borrow_mut().clear();
         self.hits.borrow_mut().clear();

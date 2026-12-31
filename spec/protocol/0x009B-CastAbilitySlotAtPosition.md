@@ -5,7 +5,7 @@ direction: C2S
 client_functions:
   write: FUN_140093950
   size: FUN_140093940
-  sender: FUN_14039a040 (same call sites as 0x009A, castMethod == 4 branch)
+  sender: FUN_14039a040 (same call sites as 0x009A, targetType == 4 branch)
   send: FUN_1403f4900
 status: verified
 date: 2026-11-19
@@ -15,7 +15,7 @@ date: 2026-11-19
 
 Ground-targeted spell cast request by `world + 0xA90` ability-list index with a `Vector3` world position instead of a target unit `[code]`. Sent through `FUN_1403f4900`: `0x0244{0x038C{frame}}` with `0x038C` selector `3` `[code]`. `client_cast_id` is the client's per-cast counter (`DAT_140c1e71c`, incremented in `FUN_14053c500`, stored at `cast_object + 0x60`) `[code]`.
 
-**Where in the flow:** in world — ground-reticle (`Spell4Base.castMethod == 4`) cast of an ability in `world + 0xA90`, confirmed on world click (`FUN_1404d8db0` -> `FUN_14039a040`) `[code]`.
+**Where in the flow:** in world — ground-reticle (`Spell4TargetMechanics.targetType == 4`) cast of an ability in `world + 0xA90`, sent on a click (`FUN_1404d8db0` -> `FUN_14039a040`) or on the ability's second press; the first press only arms the reticle and sends nothing ([ground-reticle.md](../rules/ground-reticle.md)) `[code]`.
 
 ## Fields in wire order
 
@@ -31,7 +31,7 @@ the field's offset in the client's in-memory struct, which is how the codec addr
 
 ## Behaviour
 
-- Selected inside `FUN_14039a040` whenever `Spell4Base.castMethod == 4` (`spell + 0x70 -> +0x7C == 4`); see [0x009A CastAbilitySlot](0x009A-CastAbilitySlot.md) for pre-cast validation, stand-up deferral, and movement flush `[code]`.
+- Selected inside `FUN_14039a040` whenever `Spell4TargetMechanics.targetType == 4` (`spell + 0x70 -> +0x7C == 4`) and a reticle was armed; the position is the place under the mouse, which `FUN_14053a210` keeps each frame; see [0x009A CastAbilitySlot](0x009A-CastAbilitySlot.md) for pre-cast validation, stand-up deferral, and movement flush `[code]`.
 
 ## Evidence
 

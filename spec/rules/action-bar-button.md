@@ -521,7 +521,7 @@ the art shows while it is above 0, its frames from the start.
 ## Open
 
 - Of the check (§6.2) Openstar leaves out: the instance's and the zone's bans, the recent event (17), an item's level, reagents, costs in the vitals
-  20 to 24, how the target moves, its group, duels between players, the angle and the line of sight, and a ground reticle's place. Of the 5565 `Spell4` rows of
+  20 to 24, how the target moves, its group, duels between players, the angle and the line of sight to a unit. Of the 5565 `Spell4` rows of
   class abilities (`Spell4Base.spell4SpellTypesIdSpellType` 5) none has a zone, a reagent, an event to follow or a target that must not move, and 27 (conditions 38) a
   target that must not swim `[table]`; of the 1544 aimed at a unit whose angle is asked, 89 have a
   `Spell4TargetAngle` row with one (87 of them 180 degrees), the rest row 1, which has none.
