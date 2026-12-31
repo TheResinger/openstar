@@ -35,7 +35,7 @@ use openstar_lua::saved_data::{self, SaveIdentity, SaveLevel};
 use openstar_lua::{GameInfo, LuaRuntime};
 
 /// The data path user addons are read under, as `<USER_ADDONS>/<folder>/...`: it names no archive folder.
-pub(crate) const USER_ADDONS: &str = "User/Addons";
+pub(crate) use openstar_lua::openstar_ui::resources::USER_ADDONS;
 
 /// Whether only a folder that `OPENSTAR_USER_DIR` names is used, as in every test.
 static ONLY_GIVEN: AtomicBool = AtomicBool::new(cfg!(test));
@@ -146,6 +146,19 @@ pub(crate) fn user_addon_path(path: &str) -> Option<&str> {
 pub(crate) fn read_user_addon_file(rel: &str) -> Option<Vec<u8>> {
     let path = resolve_ignoring_case(&user_dir()?.join("Addons"), rel)?;
     std::fs::read(path).ok()
+}
+
+/// The names of the files in the folder `rel` of the user's `Addons` folder, sorted.
+pub(crate) fn list_user_addon_folder(rel: &str) -> Vec<String> {
+    let Some(dir) = user_dir().and_then(|d| resolve_ignoring_case(&d.join("Addons"), rel)) else { return Vec::new() };
+    let Ok(entries) = std::fs::read_dir(dir) else { return Vec::new() };
+    let mut names: Vec<String> = entries
+        .filter_map(Result::ok)
+        .filter(|e| e.path().is_file())
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .collect();
+    names.sort();
+    names
 }
 
 fn resolve_ignoring_case(base: &Path, rel: &str) -> Option<PathBuf> {

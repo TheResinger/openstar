@@ -3,14 +3,18 @@
 //! the way the client's UI start-up does (path strings near 0x1409ed33e and
 //! 0x140a16316 in `WildStar64.exe`).
 
+use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
 
 use crate::color::ColorTable;
 use crate::cursor::CursorTable;
 use crate::font::{FontTable, Fonts};
-use crate::sprite::SpriteLibrary;
+use crate::sprite::{texture_path, SpriteLibrary};
 use crate::template::{Templates, WindowTemplate};
+
+/// The data path of the user's `Addons` folder, under which [`UiFiles`] has the user addons' files.
+pub const USER_ADDONS: &str = "User/Addons";
 
 /// Read access to the UI files (`ClientData`-relative, `/`-separated paths).
 pub trait UiFiles {
@@ -107,7 +111,7 @@ impl UiResources {
         }
         sheet_files.push(CLIENT_SPRITES.to_owned());
         for path in &sheet_files {
-            load_sheet_file(&mut sprites, files, path, &colors);
+            load_sheet_file(&mut sprites, files, path, None, None, &colors);
         }
         log::info!(
             target: "ui",
@@ -127,9 +131,23 @@ impl UiResources {
         }
     }
 
-    /// Load an addon's `<SpriteXMLFile>` (or any sheet) by path.
-    pub fn load_sprite_sheet(&mut self, files: &dyn UiFiles, path: &str) {
-        load_sheet_file(&mut self.sprites, files, path, &self.colors);
+    /// Read the sprite sheet `named` by the addon in `folder` into the sheet `sheet` (`FUN_140109290`), one of the file's
+    /// name with `None`.
+    pub fn load_sprite_sheet(&mut self, files: &dyn UiFiles, named: &str, folder: Option<&str>, sheet: Option<&str>) {
+        let path = named.trim().replace('\\', "/");
+        let path = addon_file(files, folder, &path, &path).unwrap_or(path);
+        load_sheet_file(&mut self.sprites, files, &path, folder, sheet, &self.colors);
+    }
+
+    /// Read the window templates in the file `named` by the addon in `folder` (`FUN_14010dd80`).
+    pub fn load_templates(&mut self, files: &dyn UiFiles, named: &str, folder: Option<&str>) {
+        let path = named.trim().replace('\\', "/");
+        let path = addon_file(files, folder, &path, &path).unwrap_or(path);
+        match files.read(&path).map(|b| self.templates.load_xml(&text(&b))) {
+            Some(Ok(_)) => {}
+            Some(Err(e)) => log::warn!(target: "ui", "window templates {path}: {e}"),
+            None => log::warn!(target: "ui", "window templates {path} missing"),
+        }
     }
 
     /// How far a `Border` window's client rect is inset by its template (left, top, right, bottom; FUN_1400cb960):
@@ -162,18 +180,63 @@ impl UiResources {
     }
 }
 
-fn load_sheet_file(sprites: &mut SpriteLibrary, files: &dyn UiFiles, path: &str, colors: &ColorTable) {
-    let sheet = path
-        .rsplit('/')
-        .next()
-        .unwrap_or(path)
-        .trim_end_matches(".xml")
-        .trim_end_matches(".XML");
-    match files.read(path).map(|b| sprites.load_sheet(sheet, &text(&b), colors)) {
+/// The file of a sheet's texture `named` (`spec/rules/textures.md` §9): the archives' for `UI\` and `Map\`, else one under
+/// the user's `Addons`, or in the `folder` of the addon that loads the sheet. The file is taken as named where there is
+/// one, else with the extension `.tex` (`FUN_1400fe590`).
+fn texture_file(files: &dyn UiFiles, folder: Option<&str>, named: &str) -> String {
+    let path = named.trim().replace('\\', "/");
+    let tex = texture_path(&path);
+    // The archives have no `.tga` in either folder [data], so there is nothing to look for.
+    addon_file(files, folder, &path, &tex).unwrap_or(tex)
+}
+
+/// Whether `path` is the archives', whatever addon names it (`FUN_1400fe2e0`), or has its place under [`USER_ADDONS`]
+/// already.
+fn has_its_place(path: &str) -> bool {
+    ["ui/", "map/", "User/Addons/"].iter().any(|dir| path.get(..dir.len()).is_some_and(|p| p.eq_ignore_ascii_case(dir)))
+}
+
+/// The file `path` or `else_path` under the user's `Addons` or else in the addon's `folder`.
+fn addon_file(files: &dyn UiFiles, folder: Option<&str>, path: &str, else_path: &str) -> Option<String> {
+    if has_its_place(path) {
+        return None;
+    }
+    [Some(USER_ADDONS), folder]
+        .into_iter()
+        .flatten()
+        .flat_map(|dir| [format!("{dir}/{path}"), format!("{dir}/{else_path}")])
+        .find(|file| files.read(file).is_some())
+}
+
+/// Read the file `path` into the sheet `named`, or into one of the file's name.
+fn load_sheet_file(
+    sprites: &mut SpriteLibrary,
+    files: &dyn UiFiles,
+    path: &str,
+    folder: Option<&str>,
+    named: Option<&str>,
+    colors: &ColorTable,
+) {
+    // A sheet names the same few textures over and over.
+    let known: RefCell<HashMap<String, String>> = RefCell::default();
+    let texture = |named: &str| {
+        let mut known = known.borrow_mut();
+        known.entry(named.to_owned()).or_insert_with(|| texture_file(files, folder, named)).clone()
+    };
+    let file = path.rsplit('/').next().unwrap_or(path);
+    let sheet = named.unwrap_or_else(|| file.rsplit_once('.').map_or(file, |(stem, _)| stem));
+    match files.read(path).map(|b| sprites.load_sheet_with(sheet, &text(&b), colors, &texture)) {
         Some(Ok(loaded)) => {
-            for folder in &loaded.folders {
-                let listed = files.list(&folder.path);
-                let n = sprites.add_folder(sheet, folder, listed.iter().map(String::as_str));
+            for mut folder in loaded.folders {
+                let n = if has_its_place(&folder.path) {
+                    sprites.add_folder(sheet, &folder, &files.list(&folder.path), &["tex"])
+                } else {
+                    // The client lists `.bmp` and `.tga` files only for a `Path` that spells out where the user's
+                    // `Addons` folder is (`FUN_1401073a0`), which an addon cannot know. We take them with any, on
+                    // purpose, so that a `Path` like a texture's works.
+                    folder.path = format!("{USER_ADDONS}/{}", folder.path);
+                    sprites.add_folder(sheet, &folder, &files.list(&folder.path), &["tex", "bmp", "tga"])
+                };
                 if n == 0 {
                     log::debug!(target: "ui", "sprite folder {} ({}) has no textures", folder.name, folder.path);
                 }
@@ -181,5 +244,71 @@ fn load_sheet_file(sprites: &mut SpriteLibrary, files: &dyn UiFiles, path: &str,
         }
         Some(Err(e)) => log::warn!(target: "ui", "sprite sheet {path}: {e}"),
         None => log::warn!(target: "ui", "sprite sheet {path} missing"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const SHEET: &str = r#"<Sprites><Folder Name="Icon_" Path="Plates\Icons"/>
+        <Sprite Name="Bar"><Frame Texture="Bar.png" x5="4" y5="4"/></Sprite></Sprites>"#;
+
+    struct Files(&'static [&'static str]);
+
+    impl UiFiles for Files {
+        fn read(&self, path: &str) -> Option<Vec<u8>> {
+            self.0.contains(&path).then(|| match path.ends_with(".xml") {
+                true => SHEET.into(),
+                false => Vec::new(),
+            })
+        }
+
+        fn list(&self, dir: &str) -> Vec<String> {
+            let within = |f: &&&str| f.rsplit_once('/').is_some_and(|(d, _)| d == dir);
+            self.0.iter().filter(within).map(|f| f.to_string()).collect()
+        }
+    }
+
+    #[test]
+    fn an_addon_s_textures_are_looked_for_in_the_addons_folder() {
+        let files = Files(&[
+            "User/Addons/Plates/Both.tga",
+            "User/Addons/Plates/Both.tex",
+            "User/Addons/Plates/Made.tex",
+            "User/Addons/UI/Mine.tga",
+        ]);
+        let of = |named: &str| texture_file(&files, Some("User/Addons/Plates"), named);
+        assert_eq!(of("Plates\\Both.tga"), "User/Addons/Plates/Both.tga");
+        assert_eq!(of("Plates\\Made.tga"), "User/Addons/Plates/Made.tex");
+        // In the addon's own folder, which it need not name.
+        assert_eq!(of("Both.tga"), "User/Addons/Plates/Both.tga");
+        assert_eq!(texture_file(&files, None, "Both.tga"), "Both.tex");
+        // The game's own art stays in the archives.
+        assert_eq!(of("UI\\Mine.tga"), "UI/Mine.tex");
+        assert_eq!(of("Art\\Gone.tga"), "Art/Gone.tex");
+    }
+
+    #[test]
+    fn an_addon_s_sheet_is_read_with_its_folders() {
+        let files = Files(&[
+            "User/Addons/Plates/Sheet.xml",
+            "User/Addons/Plates/Bar.png",
+            "User/Addons/Plates/Icons/One.tga",
+            "User/Addons/Plates/Icons/Two.tex",
+            "User/Addons/Plates/Icons/Three.png",
+        ]);
+        let folder = Some("User/Addons/Plates");
+        // By its name in the addon's folder, and by its path under `Addons`.
+        for (named, sheet) in [("Sheet.xml", Some("Mine")), ("Plates\\Sheet.xml", None)] {
+            let mut res = UiResources::empty();
+            res.load_sprite_sheet(&files, named, folder, sheet);
+            let texture = |name: &str| res.sprites.first_frame(name).map(|f| f.texture.to_string());
+            assert_eq!(texture("Bar").as_deref(), Some("User/Addons/Plates/Bar.png"));
+            assert_eq!(texture("Icon_One").as_deref(), Some("User/Addons/Plates/Icons/One.tga"));
+            assert_eq!(texture("Icon_Two").as_deref(), Some("User/Addons/Plates/Icons/Two.tex"));
+            assert_eq!(texture("Icon_Three"), None, "no kind the client lists");
+            assert!(res.sprites.has_sheet(sheet.unwrap_or("Sheet")));
+        }
     }
 }

@@ -661,6 +661,21 @@ impl Fonts {
         let l = self.layout_text(text, &style, None);
         (l.width, l.height)
     }
+
+    /// Where the pen stands behind `text` in `font` (`FUN_1402bc620`, for `Apollo.GetTextWidth`): unlike in
+    /// [`measure`](Self::measure) blanks at the end count, and a `\n` begins no line.
+    pub fn pen_after(&mut self, text: &str, font: &str) -> f32 {
+        let style = TextStyle { font: self.table.resolve(font), color: Color::WHITE };
+        // A `\n` has no width, as no control character has.
+        let text = text.replace('\n', "");
+        let words = text.trim_end_matches(is_blank);
+        let blanks = &text[words.len()..];
+        let width = self.layout_text(words, &style, None).width;
+        let face = self.face(&style.font);
+        blanks.chars().filter(|c| !c.is_control()).fold(width, |x, c| {
+            x + face.and_then(|f| self.glyph(f, &style.font, c)).map_or(0.0, |g| g.advance)
+        })
+    }
 }
 
 /// A line of a text: its characters and its width without the blanks at its end.
@@ -897,6 +912,7 @@ mod tests {
         // The font has no space: its default character's width stands for it.
         let (mut fonts, style) = courier();
         assert_eq!(fonts.measure("A  ", "C").0, 9.0);
+        assert_eq!(["A  ", "  A", "  ", "A \n\tA \n", "A", ""].map(|t| fonts.pen_after(t, "C")), [27.0, 27.0, 18.0, 36.0, 9.0, 0.0]);
         assert_eq!(fonts.caret("A  ", &style, None), (0, 27.0));
         assert_eq!(fonts.caret("A\n", &style, None), (1, 0.0));
     }

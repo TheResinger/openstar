@@ -13,6 +13,8 @@ client_functions:
   - FUN_140286c80
   - FUN_140286aa0
   - FUN_140116a00
+  - FUN_14011fc40
+  - FUN_1402bc620
 ---
 
 # Text Layout (`WildStar64.exe` Build 16042)
@@ -91,6 +93,11 @@ width rounded up. For each character, with `pen` the line's width so far:
 `FUN_1402ba4f0` ends a line: the blanks at its end lose their advance, the line's width is the sum of the others, and
 the text's height grows by the line height (`+0x34`). That height is `tmHeight`, without the external leading
 `[measured]`: one line of Cube 13 (15 high, 1 leading) is centred as 15 pixels.
+
+`Apollo.GetTextWidth(strFont or wnd, strText)` (`FUN_14011fc40`) does not go by lines `[code]`: it asks the text object where the
+pen is behind the last character (`FUN_1402bc620`). So **blanks at the end count**, a `\n` begins no line, and the text drawn is
+narrower than the width it gives. TwinkiePlates spaces its level from the name so: "50" and three blanks, centred in a window of
+that width. Without a font or a text the width is 0.
 
 ## 5. Placement
 

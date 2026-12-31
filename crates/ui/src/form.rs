@@ -79,6 +79,10 @@ impl FormNode {
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct FormDoc {
     pub forms: Vec<Arc<FormNode>>,
+    /// The sprite sheets the document brings along, `<SpriteFile Name>`.
+    pub sprite_files: Vec<String>,
+    /// Its window templates, `<TemplateFile Name>`.
+    pub template_files: Vec<String>,
 }
 
 impl FormDoc {
@@ -91,7 +95,11 @@ impl FormDoc {
             .filter(|n| n.has_tag_name("Form"))
             .map(|n| Arc::new(parse_node(&n)))
             .collect();
-        Ok(FormDoc { forms })
+        let files = |tag: &str| {
+            let named = doc.root_element().children().filter(|n| n.has_tag_name(tag));
+            named.filter_map(|n| n.attribute("Name")).map(str::to_owned).collect()
+        };
+        Ok(FormDoc { forms, sprite_files: files("SpriteFile"), template_files: files("TemplateFile") })
     }
 
     /// The top-level form named `name` (case-sensitive, as `LoadForm` is

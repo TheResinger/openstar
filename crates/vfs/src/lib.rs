@@ -30,15 +30,18 @@ pub mod area;
 mod bc3;
 pub mod bink;
 mod compress;
+pub mod dds;
 pub mod dgn;
 pub mod i3;
 mod kcap;
 pub mod ltex;
 pub mod m3;
+pub mod picture;
 pub mod sky;
 pub mod tbl;
 pub mod tex;
 mod tex_dct;
+pub mod tga;
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};

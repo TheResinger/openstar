@@ -144,6 +144,10 @@ impl UiFiles for VfsFiles {
     }
 
     fn list(&self, dir: &str) -> Vec<String> {
+        if let Some(rel) = crate::user_data::user_addon_path(dir) {
+            let names = crate::user_data::list_user_addon_folder(rel);
+            return names.into_iter().map(|name| format!("{}/{name}", dir.trim_end_matches('/'))).collect();
+        }
         let Some(archive) = self.0.archive("ClientData") else {
             return Vec::new();
         };
@@ -1591,7 +1595,7 @@ fn alpha_test(fs: Arc<FileSystem>, res: Rc<RefCell<UiResources>>) -> AlphaTest {
         let texel = |path: &str, x: u32, y: u32| {
             let mut known = known.borrow_mut();
             let alphas = known.entry(path.to_owned()).or_insert_with(|| {
-                let texture = openstar_vfs::tex::decode(&read_ui_file(&fs, path)?).ok()?;
+                let texture = crate::textures::picture(path, &read_ui_file(&fs, path)?).ok()?;
                 Some((texture.width, texture.rgba.iter().skip(3).step_by(4).copied().collect()))
             });
             let Some((width, alphas)) = alphas else { return 1.0 };

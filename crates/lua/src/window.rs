@@ -44,7 +44,7 @@ use openstar_ui::tree::{CashCoin, Pixie, ShortcutCooldown, ShortcutState, TextFl
 use openstar_ui::fade::Opacity;
 use openstar_ui::{
     Color, DisplaySize, DragAction, DragResult, EventArg, FormDoc, FormNode, Parent, ProgressData, UiFiles, UiResources,
-    Window, WindowId, WindowTree,
+    resources::USER_ADDONS, Window, WindowId, WindowTree,
 };
 
 use crate::addon::normalize;
@@ -63,6 +63,8 @@ pub struct UiHost {
     files: Rc<dyn UiFiles>,
     /// Parsed form files by lower-cased path.
     docs: RefCell<HashMap<String, Rc<FormDoc>>>,
+    /// The form files whose own sheets and templates are read ([`load_form_s_files`]).
+    with_files: RefCell<HashSet<String>>,
     /// `LoadForm` handler tables; a window's `handler` key is index + 1.
     handlers: RefCell<Vec<(Table, Option<AddonId>)>>,
     /// `Window:SetData`.
@@ -115,6 +117,7 @@ impl UiHost {
             res,
             files,
             docs: RefCell::default(),
+            with_files: RefCell::default(),
             handlers: RefCell::default(),
             data: RefCell::default(),
             props: RefCell::default(),
@@ -1129,6 +1132,23 @@ fn with_form<R>(doc: &FormDoc, name: &str, then: impl FnOnce(&FormNode) -> R) ->
     Some(then(node))
 }
 
+/// Read the sprite sheets and the window templates that the form file at `path` names, from the file's folder: only for a
+/// user addon's, and only when `LoadForm` is given the file's name rather than an `XmlDoc` (FUN_1400f52e0, FUN_1400f5890).
+/// The client reads them at each such `LoadForm`, which gives the same as once.
+fn load_form_s_files(ui: &UiHost, path: &str, doc: &FormDoc) {
+    let Some((folder, _)) = path.rsplit_once('/').filter(|(folder, _)| folder.starts_with(USER_ADDONS)) else { return };
+    if !ui.with_files.borrow_mut().insert(path.to_ascii_lowercase()) {
+        return;
+    }
+    let mut res = ui.res.borrow_mut();
+    for name in &doc.sprite_files {
+        res.load_sprite_sheet(&*ui.files, &format!("{folder}/{name}"), Some(folder), None);
+    }
+    for name in &doc.template_files {
+        res.load_templates(&*ui.files, &format!("{folder}/{name}"), Some(folder));
+    }
+}
+
 /// `Apollo.LoadForm(xmlDocOrFile, strForm, parent, tHandler)` (FUN_14011cf30).
 pub fn load_form(
     lua: &Lua,
@@ -1140,7 +1160,10 @@ pub fn load_form(
     let ui = ui(lua)?;
     let doc = match &source {
         Value::UserData(ud) if ud.is::<XmlDoc>() => Some(Rc::clone(&ud.borrow::<XmlDoc>()?.forms)),
-        Value::String(s) => load_doc(lua, &s.to_str()?)?.map(|(_, d)| d),
+        Value::String(s) => load_doc(lua, &s.to_str()?)?.map(|(path, d)| {
+            load_form_s_files(&ui, &path, &d);
+            d
+        }),
         _ => return Err(mlua::Error::runtime("LoadForm: expected an XmlDoc or a file name")),
     };
     let Some(doc) = doc else { return Ok(None) };
@@ -1930,12 +1953,19 @@ pub(crate) fn install_apollo(lua: &Lua, t: &Table) -> mlua::Result<()> {
             Ok(out)
         })?,
     )?;
-    // PROVISIONAL (`FUN_14011fc40` was not read): nil measures 0. Nameplates hands over a unit's affiliation unchecked,
-    // which is nil for a unit without one.
+    // FUN_14011fc40: the font's name or a window, whose font it is, and the text. Anything but a text measures 0:
+    // Nameplates hands over a unit's affiliation unchecked, which is nil for a unit without one.
     t.set(
         "GetTextWidth",
-        lua.create_function(|lua, (font, text): (String, Option<String>)| {
-            Ok(ui(lua)?.res.borrow_mut().fonts.measure(&text.unwrap_or_default(), &font).0)
+        lua.create_function(|lua, (font, text): (Value, Value)| {
+            let ui = ui(lua)?;
+            let font = match wnd_arg(&font) {
+                Some(id) => ui.tree.borrow().get(id).map(|w| w.font.clone()),
+                None => lua.coerce_string(font)?.map(|s| s.to_string_lossy()),
+            };
+            let (Some(font), Some(text)) = (font, lua.coerce_string(text)?) else { return Ok(0.0) };
+            let width = ui.res.borrow_mut().fonts.pen_after(&text.to_string_lossy(), &font);
+            Ok(width)
         })?,
     )?;
     let exists = lua.create_function(|lua, name: String| {
@@ -1945,19 +1975,25 @@ pub(crate) fn install_apollo(lua: &Lua, t: &Table) -> mlua::Result<()> {
     t.set("IsSpriteLoaded", exists)?;
     t.set(
         "LoadSprites",
-        lua.create_function(|lua, (path, _rest): (String, Variadic<Value>)| {
+        // FUN_14011c970: a file or an `XmlDoc`, and the sheet its sprites go in, one without a name if left out.
+        lua.create_function(|lua, (source, sheet): (Value, Option<String>)| {
             let ui = ui(lua)?;
+            let path = match &source {
+                Value::UserData(ud) if ud.is::<XmlDoc>() => ud.borrow::<XmlDoc>()?.path.clone(),
+                Value::String(s) => s.to_str()?.to_owned(),
+                _ => return Err(mlua::Error::runtime("LoadSprites: expected an XmlDoc or a file name")),
+            };
+            // A document made in Lua has no file, and nothing in it yet that could be a sprite.
+            if path.is_empty() {
+                return Ok(());
+            }
             let h = host(lua);
             let folder = h
                 .current_addon()
                 .and_then(|id| h.addons.borrow().get(id).map(|a| a.folder.clone()));
-            let path = normalize(&path);
-            let full = match folder {
-                Some(f) if ui.files.read(&format!("{f}/{path}")).is_some() => format!("{f}/{path}"),
-                _ => path,
-            };
-            ui.res.borrow_mut().load_sprite_sheet(&*ui.files, &full);
-            Ok(true)
+            let sheet = sheet.unwrap_or_default();
+            ui.res.borrow_mut().load_sprite_sheet(&*ui.files, &normalize(&path), folder.as_deref(), Some(&sheet));
+            Ok(())
         })?,
     )?;
     t.set(
@@ -4747,6 +4783,41 @@ mod tests {
         let files = Files(HashMap::from([("UI/Test/Test.xml".to_owned(), FORMS.to_owned())]));
         rt.attach_ui(Rc::clone(&tree), res, Rc::new(files));
         (rt, tree)
+    }
+
+    #[test]
+    fn an_addon_s_sprite_sheets_are_read() {
+        let mut rt = LuaRuntime::with_profiler(ProfilerConfig::default()).unwrap();
+        let tree = Rc::new(RefCell::new(WindowTree::new(&["Top", "DefaultStratum"])));
+        let res = Rc::new(RefCell::new(UiResources::empty()));
+        let sheet = |name: &str| format!(r#"<Sprites><Sprite Name="{name}"><Frame Texture="a.tga" x5="4" y5="4"/></Sprite></Sprites>"#);
+        let forms = FORMS.replacen("<Forms>", r#"<Forms><SpriteFile Name="Own.xml"/><TemplateFile Name="Frames.xml"/>"#, 1);
+        let files = [
+            ("Plates.xml", forms),
+            ("Own.xml", sheet("Bar")),
+            ("Icons.xml", sheet("Icon")),
+            ("Frames.xml", r#"<WindowTemplates><WindowTemplate Name="Thin" UseMargins="1" LeftMargin="3"/></WindowTemplates>"#.into()),
+        ];
+        let files = files.map(|(name, xml)| (format!("User/Addons/Plates/{name}"), xml));
+        rt.attach_ui(tree, Rc::clone(&res), Rc::new(Files(HashMap::from(files))));
+        rt.exec(
+            "Test",
+            "t.lua",
+            br#"
+            assert(#{ Apollo.LoadSprites("Plates\\Icons.xml", "Mine") } == 0)
+            assert(Apollo.DoesSpriteExist("Mine:Icon") and Apollo.DoesSpriteExist("Icon"))
+            Apollo.LoadSprites("Plates\\Icons.xml")
+            local path = "User/Addons/Plates/Plates.xml"
+            assert(Apollo.LoadForm(XmlDoc.CreateFromFile(path), "Main", nil, {}))
+            assert(not Apollo.DoesSpriteExist("Bar"), "a document's files are not read")
+            assert(Apollo.LoadForm(path, "Main", nil, {}))
+            assert(Apollo.DoesSpriteExist("Own:Bar"))
+            "#,
+        )
+        .unwrap();
+        let res = res.borrow();
+        assert!(res.sprites.has_sheet("Mine") && res.sprites.has_sheet("") && !res.sprites.has_sheet("Icons"));
+        assert_eq!(res.template_margins("Thin")[0], 3.0);
     }
 
     fn eval_bool(rt: &LuaRuntime, src: &str) -> bool {
