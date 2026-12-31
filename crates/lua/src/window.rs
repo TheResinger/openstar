@@ -248,8 +248,8 @@ pub(crate) fn ui(lua: &Lua) -> mlua::Result<Rc<UiHost>> {
 }
 
 /// The `Spell4` row an AbilityItemWindow shows of ability `base_id` (`FUN_1403bad30`): its tier in the current spec,
-/// or tier 1 of one not active in it; `None` when the Ability Book lacks it. **PROVISIONAL**: the innate variant
-/// `FUN_1405a4b80` takes for its tooltip (`FUN_140565020`) is not modelled.
+/// or tier 1 of one not active in it; `None` when the Ability Book lacks it. Its tooltip shows the pet's ability while
+/// the pet it summoned lives ([`crate::unit::Units::pet_switched`]).
 fn ability_spell(u: &crate::unit::Units, base_id: u32) -> Option<u32> {
     let tier = crate::ability_book::record_tier(u, base_id).filter(|_| base_id != 0)?;
     u.spells.spell4_for(base_id, tier)
@@ -1523,7 +1523,7 @@ fn generate_tooltip(lua: &Lua, id: WindowId) -> mlua::Result<usize> {
             vec![Value::Integer(of), Value::Integer(x as i64), Value::Integer(y as i64)]
         }
         Kind::Ability(base_id) => {
-            let spell = crate::unit::units(lua).and_then(|u| ability_spell(&u, base_id));
+            let spell = crate::unit::units(lua).and_then(|u| Some(u.pet_switched(ability_spell(&u, base_id)?)));
             let Some(spell) = spell else { return Ok(0) };
             let spell = lua.create_userdata(crate::buff::LuaSpell(spell))?;
             vec![Value::Integer(generate::SPELL), Value::UserData(spell)]
@@ -3134,10 +3134,13 @@ fn add_button_methods<M: UserDataMethods<Wnd>>(m: &mut M) {
     m.add_method("GetContent", |lua, this, ()| {
         let t = lua.create_table()?;
         let (kind, id) = read(lua, this.0, |w| (w.content_type.clone(), w.content_id))?.unwrap_or_default();
-        let shortcut = crate::unit::units(lua).and_then(|u| u.button_shortcut(&kind, id));
+        let units = crate::unit::units(lua);
+        let shortcut = units.as_deref().and_then(|u| u.button_shortcut(&kind, id));
+        // The ability's own spell, also while the icon is its pet's ability's (`FUN_1405a4b80` with 0).
+        let own = units.as_deref().and_then(|u| u.button_shortcut_spell(&kind, id, false));
         t.set("strType", (!kind.is_empty()).then_some(kind))?;
         t.set("strText", "")?;
-        let spell = shortcut.as_ref().and_then(|s| s.spell4_id);
+        let spell = shortcut.as_ref().and_then(|s| own.or(s.spell4_id));
         t.set("strIcon", shortcut.map(|s| s.icon).unwrap_or_default())?;
         t.set("bReady", spell.is_some())?;
         if let Some(spell4_id) = spell {

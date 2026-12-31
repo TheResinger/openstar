@@ -367,7 +367,7 @@ impl Units {
     /// its recharge in ms, with the player's cooldown modifier; `None` for one without any. **PROVISIONAL**: an ability
     /// whose own count is 0 gets none from a bonus; whether the client has a charge record for one was not read.
     fn charge_record(&self, base_id: u32) -> Option<(u32, u32)> {
-        let spell4_id = self.ability_by_base(base_id)?.1;
+        let spell4_id = self.ability_at_tier(base_id)?.1;
         let [most, recharge_ms, _] = self.spells.get(spell4_id)?.charges;
         let modifier = self.get(self.player()?)?.props.get(prop::COOLDOWN_REDUCTION_MODIFIER);
         (most != 0).then(|| (most + self.bonus_charges(base_id), (recharge_ms as f32 * modifier) as u32))
@@ -386,7 +386,7 @@ impl Units {
     /// The charges left the server told of the ability with `base_id`, and the part of its recharge that is left.
     pub(crate) fn charges_told(&self, base_id: u32) -> Option<(u32, f32)> {
         let left = self.charges.borrow().get(&base_id)?.left;
-        let spell = self.spells.get(self.ability_by_base(base_id)?.1)?;
+        let spell = self.spells.get(self.ability_at_tier(base_id)?.1)?;
         Some((left, self.shown_charges(spell)?.2))
     }
 
