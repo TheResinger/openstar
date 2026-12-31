@@ -44,6 +44,10 @@ flate2 = "1"
 # fast decode path. About 1.6x lzma-rs on the archives' tables, models and textures, byte for byte the same output.
 lzma-rust2 = { version = "0.27", default-features = false, features = ["std", "optimization"] }
 
+# --- pictures of user addons ---
+# The `.png`, `.bmp` and `.jpg` ones (pure Rust), without the crate's other formats and its threads.
+image = { version = "0.25", default-features = false, features = ["png", "bmp", "jpeg"] }
+
 # --- movies ---
 # The Bink 2 decoder of the `.bk2` movies (Apache-2.0, pure Rust, no dependencies; NOTICE.md). Only `openstar-vfs`
 # uses it, in its `bink` module.

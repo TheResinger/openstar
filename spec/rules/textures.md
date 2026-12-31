@@ -28,6 +28,34 @@ client_functions:
   - FUN_1401e65c0
   - FUN_14037f4a0
   - FUN_140368740
+  - FUN_1400fe2e0
+  - FUN_1400fe590
+  - FUN_140108f00
+  - FUN_1402aebb0
+  - FUN_1402b0970
+  - FUN_1402b5280
+  - FUN_1402b45a0
+  - FUN_1402b4d10
+  - FUN_1402b47a0
+  - FUN_1402b56e0
+  - FUN_1402b5780
+  - FUN_1402b6d30
+  - FUN_1402b7240
+  - FUN_1402b7ca0
+  - FUN_14011c970
+  - FUN_140109290
+  - FUN_140108e80
+  - FUN_1400fddf0
+  - FUN_1401048d0
+  - FUN_1401045a0
+  - FUN_1401070b0
+  - FUN_1401073a0
+  - FUN_1401074d0
+  - FUN_1400f52e0
+  - FUN_1400f5890
+  - FUN_14010dd80
+  - FUN_140135ad0
+  - FUN_14013cc70
 ---
 
 # Textures
@@ -193,3 +221,65 @@ and the metres a pixel covers, `near.rs` §7.
 - **PROVISIONAL**: the skies' models follow `lod.textureLodMin` too. Whether the client's do was not read.
 - A figure's atlases are made by §6 only while half of the memory the client may have is taken, and for half the distance;
   else they are at their largest. Their mips are halvings of the composed picture, not composed of the pieces' mips.
+- §9 and §10 are `resources.rs` and `sprite.rs` of `openstar-ui`, `LoadSprites` and `LoadForm` in `window.rs` of
+  `openstar-lua`, and `tga`, `dds` and `picture` of `openstar-vfs`. Not yet: web addresses, and the `.dds` files §9 names. A
+  name outside `UI\` and `Map\` that is in neither addon folder is still looked for in the archives. **PROVISIONAL**: a grey
+  picture is grey, where the client's has one channel.
+- A deliberate deviation: the `.bmp` and `.tga` files of a `<Folder>` count for any `Path` under the user's `Addons`, not only
+  for one that spells the folder out (§10).
+
+## 9. A sprite's texture, and the pictures of user addons
+
+A sheet's `Texture` is a path of the archives where it starts with `UI\`, `ui\` or `Map\`, and is taken as it stands with a `:` in
+it. Any other is under the user's `Addons` folder (`FUN_1400fe2e0`), so `TwinkiePlates\Textures.tga` names its addon's folder.
+
+Whether there is such a texture (`FUN_1400fe590`): the file as named is looked for first, then the one of that name with the
+extension `.tex`. When there is neither, both are looked for again in the folder of the addon being run
+(`FUN_140108f00`; the folder is `+0x310` of `DAT_140c63650`).
+
+The extension tells how the file is read (`FUN_1402aebb0`): `.tex`, `.tga`, `.dds`, `.png`, `.bmp`, `.jpg` or `.jpeg`, any other being
+refused. A path that starts with `http` is fetched. As the UI's textures have flag `0x100` (§2), the picture gets no mips and
+keeps its size (`FUN_1402b0970`).
+
+**A `.tga`** (`FUN_1402b5280`):
+
+- Refused by its header (`FUN_1402b45a0`): a colour map, interleaving (`0xC0` of the descriptor at `+0x11`), a side of 0, types
+  other than 2 and 3 and their run-length encoded 10 and 11.
+- Types 2 and 10 have 16 (`B5G5R5A1`), 24 or 32 bits a texel, types 3 and 11 have 8 (`R8_UNORM`).
+- The first row is the lowest unless the descriptor has `0x20`, the first texel of a row the left one unless it has `0x10`.
+- A packet that goes on past its row is an error (`FUN_1402b47a0`), and so is a file that ends early.
+- If no texel of a 16 or 32-bit picture has any alpha, all of it is opaque (`FUN_1402b4720`).
+
+**A `.dds`** (`FUN_1402b6d30`, its header `FUN_1402b5780`): the magic, a header of `0x7C` bytes and a pixel format of `0x20`, else it is
+refused. With the fourCC `DX10` the `DXGI_FORMAT` is at `+0x80` and the texels at `+0x94`. Otherwise the format is the first row that
+fits of the 44 at `0x140c40860` (`FUN_1402b56e0`: 0x28 bytes, the `DXGI_FORMAT`, what to convert, and the pixel format): `DXT1` to `DXT5`,
+`BC4` and `BC5`, two packed ones, plain texels of 8 to 32 bits by their masks, grey and alpha ones, floating point ones and
+palettes. The 16-bit ones become RGBA8. Openstar reads `DXT1` to `DXT5` and the plain, grey and alpha texels of up to 8 bits a
+channel, and refuses the rest, which no picture of the UI needs.
+
+**A `.png`, `.bmp` or `.jpg`** (`FUN_1402b7ca0`): Windows' imaging component reads the first frame, by what is in the file, so the
+extension need not be the right one of the three. `FUN_1402b7240` picks the format of the texture.
+
+## 10. The sprite sheets of user addons
+
+**`Apollo.LoadSprites(file or XmlDoc, strSheet)`** (`FUN_14011c970`) returns nothing. The file is found as a texture is (§9,
+`FUN_1401048d0`). Without a name the sprites go into the library's first sheet, not into one named after the file
+(`FUN_140109290`: an empty name is the first sheet, a null one the file's name without folder and extension).
+
+After a file is read, every sprite of its sheet goes into the library's map again, by its full and by its bare name, and takes
+the place of one that has the name (`FUN_1400fddf0`). A look-up takes the full name, then the part behind the `:`
+(`FUN_140108e80`). So a bare name is the sprite of the sheet that was read into last, and `File:Name` finds a sprite that was
+loaded without a sheet's name.
+
+**A form file's own** (`FUN_1400f5890`): the `<SpriteFile Name>` and `<TemplateFile Name>` children of `<Forms>` are files in the form
+file's folder, read as sheets named after the file and as window templates (`FUN_14010dd80`). That is only for
+`LoadForm` with a file's name, and only where that file is in the user's `Addons` folder (`FUN_1400f52e0`). `LoadForm` with an
+`XmlDoc` (`FUN_14011cf30`) and the windows' own form loader (`FUN_1400d80e0`) pass 0 and read neither.
+
+**`<SpriteXMLFile>` in the `toc.xml`** loads nothing: `FUN_140135ad0` keeps the names, and `FUN_14013cc70` only takes the files' times
+for the addon's newest one. No caller of `FUN_140109290` has them.
+
+**`<Folder Name Path>`** (`FUN_1401070b0`, `FUN_1401073a0`, `FUN_1401074d0`): the sheet's folders are read before its other elements
+(`FUN_1401045a0`), so a sprite the sheet names itself wins. `Path` is resolved as a texture's (`FUN_1400fe2e0`), without a second
+look in the addon's own folder. `*.tex` files are listed, and `*.bmp` and then `*.tga` ones only if `Path` as written holds the full
+path of the user's `Addons` folder.

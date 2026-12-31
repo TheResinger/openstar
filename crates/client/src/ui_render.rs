@@ -1100,12 +1100,10 @@ fn textures_of(list: &DrawList) -> HashSet<Arc<str>> {
     paths
 }
 
-/// Read and decode a UI texture. The localised archive is tried first.
+/// Read and decode a UI texture, of the archives or a user addon's.
 fn decode_texture(fs: &FileSystem, path: &str) -> Option<openstar_vfs::tex::Levels> {
-    let bytes = ["ClientDataEN", "ClientData"]
-        .iter()
-        .find_map(|a| fs.read(&format!("{a}://{path}")).ok())?;
-    crate::textures::of_ui(&bytes).map_err(|e| log::warn!(target: "ui", "{path}: {e}")).ok()
+    let bytes = crate::lua_host::read_ui_file(fs, path)?;
+    crate::textures::of_ui(path, &bytes).map_err(|e| log::warn!(target: "ui", "{path}: {e}")).ok()
 }
 
 pub(crate) fn compile(device: &ash::Device, wgsl: &str) -> Result<vk::ShaderModule> {

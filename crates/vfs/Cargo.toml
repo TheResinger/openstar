@@ -10,6 +10,7 @@ log.workspace = true
 flate2.workspace = true
 lzma-rust2.workspace = true
 bink2.workspace = true
+image.workspace = true
 
 [dev-dependencies]
 env_logger.workspace = true

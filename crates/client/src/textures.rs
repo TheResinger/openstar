@@ -7,7 +7,8 @@ use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
 use anyhow::Result;
 use ash::vk;
-use openstar_vfs::tex::{self, Levels, Texels};
+use openstar_vfs::tex::{self, Levels, Texels, Texture};
+use openstar_vfs::{dds, picture, tga};
 
 /// Whether the device samples blocks, and how many of a world texture's largest levels are left out.
 static BLOCKS: AtomicBool = AtomicBool::new(true);
@@ -58,11 +59,31 @@ pub fn of_world(bytes: &[u8]) -> Result<Levels> {
     Ok(tex::levels(bytes, SKIP.load(Ordering::Relaxed), blocks())?)
 }
 
-/// The UI's: its one full level, which the client asks for with flag 0x100.
-pub fn of_ui(bytes: &[u8]) -> Result<Levels> {
+/// The UI's of the file `path`, by its extension: its one full level, which the client asks for with flag 0x100.
+pub fn of_ui(path: &str, bytes: &[u8]) -> Result<Levels> {
+    if !is_tex(path) {
+        let Texture { width, height, rgba } = picture(path, bytes)?;
+        return Ok(Levels { width, height, texels: Texels::Rgba8, levels: vec![rgba] });
+    }
     let mut levels = tex::levels(bytes, 0, blocks())?;
     levels.levels.truncate(1);
     Ok(levels)
+}
+
+fn is_tex(path: &str) -> bool {
+    path.to_ascii_lowercase().ends_with(".tex")
+}
+
+/// The texels of the UI's texture in the file `path`.
+pub fn picture(path: &str, bytes: &[u8]) -> Result<Texture> {
+    match path.rsplit_once('.').map(|(_, extension)| extension.to_ascii_lowercase()).as_deref() {
+        Some("tex") => Ok(tex::decode(bytes)?),
+        Some("tga") => Ok(tga::decode(bytes)?),
+        Some("dds") => Ok(dds::decode(bytes)?),
+        Some("png" | "bmp" | "jpg" | "jpeg") => Ok(picture::decode(bytes)?),
+        // The client reads no others either (`FUN_1402aebb0`).
+        _ => anyhow::bail!("not a kind of picture the client reads"),
+    }
 }
 
 /// How many metres a pixel covers a metre away, in a picture `height` pixels high (`FUN_14036e3a0`).

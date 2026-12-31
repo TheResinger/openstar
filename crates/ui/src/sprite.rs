@@ -2,9 +2,10 @@
 //!
 //! The client loads every `UI\SpriteDocs\*.xml` and `UI\Assets\Docs\Sprites\*.xml`
 //! plus `UI\ClientSprites.xml` (UTF-16 path strings near 0x140a16316 in
-//! `WildStar64.exe`), and addons add their own through toc.xml
-//! `<SpriteXMLFile>`. A sprite is named `"Sheet:Name"`, where the sheet is the
-//! file's base name (`BK3:btnHolo_Blue_Med` lives in `BK3.xml`); the forms
+//! `WildStar64.exe`), and addons add their own with `Apollo.LoadSprites` and
+//! the `<SpriteFile>`s of their forms (`spec/rules/textures.md` §10). A sprite is
+//! named `"Sheet:Name"`, where the sheet is the file's base name
+//! (`BK3:btnHolo_Blue_Med` lives in `BK3.xml`) or the one it was loaded as; the forms
 //! write sheet names in any case (`bk3:`, `BK3:`), so lookups ignore case.
 //!
 //! The element kinds:
@@ -47,7 +48,7 @@
 //! FUN_140100010, `spec/rules/sprites.md`). [`piece_source`] is the choice.
 
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use crate::color::{Color, ColorTable};
@@ -311,9 +312,13 @@ const SHOWN_AS: (&str, &str) = ("chatlogsprites:sprchatbackground", "crb_chatlog
 pub struct SpriteLibrary {
     /// Lower-case sheet name → its index in `order`.
     sheets: HashMap<String, usize>,
-    /// Each sheet's lower-case sprite name → sprite, in the order the sheets were first loaded; the last one that
-    /// has a bare name wins ([`get`](Self::get)).
+    /// Each sheet's lower-case sprite name → sprite, in the order the sheets were first loaded.
     order: Vec<HashMap<String, Arc<Sprite>>>,
+    /// The sheets' indices in the order a file was last read into them: the last one that has a bare name wins
+    /// ([`get`](Self::get)).
+    read: Vec<usize>,
+    /// The names the sheet file read last gives itself, which its folders' files do not take.
+    named: HashSet<String>,
     /// What [`get`](Self::get) gave for each name as it was asked for, since the last sheet was read.
     found: RefCell<HashMap<String, Option<Arc<Sprite>>>>,
 }
@@ -323,7 +328,7 @@ impl SpriteLibrary {
         Self::default()
     }
 
-    /// Sheet `sheet`'s sprites, a new sheet added after the others.
+    /// Sheet `sheet`'s sprites, to read a file into: a new sheet is added after the others.
     fn sheet_mut(&mut self, sheet: &str) -> &mut HashMap<String, Arc<Sprite>> {
         self.found.get_mut().clear();
         let next = self.order.len();
@@ -331,7 +336,13 @@ impl SpriteLibrary {
         if i == next {
             self.order.push(HashMap::new());
         }
+        self.read.retain(|&other| other != i);
+        self.read.push(i);
         &mut self.order[i]
+    }
+
+    pub fn has_sheet(&self, sheet: &str) -> bool {
+        self.sheets.contains_key(&sheet.to_ascii_lowercase())
     }
 
     pub fn sheet_count(&self) -> usize {
@@ -352,8 +363,19 @@ impl SpriteLibrary {
         xml: &str,
         colors: &ColorTable,
     ) -> Result<LoadedSheet, roxmltree::Error> {
+        self.load_sheet_with(sheet, xml, colors, &texture_path)
+    }
+
+    /// [`load_sheet`](Self::load_sheet), with `texture` telling which file a frame's `Texture` is.
+    pub fn load_sheet_with(
+        &mut self,
+        sheet: &str,
+        xml: &str,
+        colors: &ColorTable,
+        texture: &dyn Fn(&str) -> String,
+    ) -> Result<LoadedSheet, roxmltree::Error> {
         let doc = roxmltree::Document::parse(xml.trim_start_matches('\u{feff}'))?;
-        let map = self.sheet_mut(sheet);
+        let mut map: HashMap<String, Arc<Sprite>> = HashMap::new();
         let mut loaded = LoadedSheet::default();
         // The buttons' states, added last so that a sprite the sheet names itself wins (PROVISIONAL).
         let mut states: Vec<Sprite> = Vec::new();
@@ -372,7 +394,7 @@ impl SpriteLibrary {
                     let frames: Vec<Frame> = node
                         .children()
                         .filter(|c| c.has_tag_name("Frame"))
-                        .filter_map(|f| parse_frame(&f, colors))
+                        .filter_map(|f| parse_frame(&f, colors, texture))
                         .collect();
                     if frames.is_empty() {
                         continue;
@@ -438,7 +460,7 @@ impl SpriteLibrary {
                     // PROVISIONAL: the buttons are taken as stretching, although FUN_140104fd0 reads `Stretchy` for
                     // them and takes them not to without it. It reads both flips from `FlipX`.
                     let Some(frame) =
-                        parse_frame(&node, colors).map(|f| Frame { stretchy: true, flip_y: f.flip_x, ..f })
+                        parse_frame(&node, colors, texture).map(|f| Frame { stretchy: true, flip_y: f.flip_x, ..f })
                     else {
                         continue;
                     };
@@ -475,24 +497,28 @@ impl SpriteLibrary {
         for s in states {
             map.entry(s.name.to_ascii_lowercase()).or_insert_with(|| Arc::new(s));
         }
+        self.named = map.keys().cloned().collect();
+        self.sheet_mut(sheet).extend(map);
         Ok(loaded)
     }
 
     /// Add one sprite per texture file of `folder` to sheet `sheet`
-    /// (FUN_1401074d0, called by FUN_1401073a0 with `tex`): the sprite is
+    /// (FUN_1401074d0, called by FUN_1401073a0 per extension): the sprite is
     /// the folder's `Name` followed by the file's name up to its first `.`
     /// (`Icon_SkillEnergy_` + `UI_srcr_shckcntrp`), drawn from
-    /// `Path\<stem>.tex` as one `Width` x `Height` frame with the folder's
-    /// hotspot. `files` are the folder's file names or paths; only `.tex`
-    /// files count (the client also globs `*.bmp` and `*.tga` for sheets in
-    /// the user's Addons folder). Returns the number of sprites added.
-    pub fn add_folder<'a>(&mut self, sheet: &str, folder: &Folder, files: impl IntoIterator<Item = &'a str>) -> usize {
+    /// `Path\<stem>` and the extension as one `Width` x `Height` frame with
+    /// the folder's hotspot. `files` are the folder's file names or paths;
+    /// those with one of the `extensions` count, in the order of these, a
+    /// later file taking the name of an earlier one (FUN_1400fddf0). Returns
+    /// the number of sprites added.
+    pub fn add_folder(&mut self, sheet: &str, folder: &Folder, files: &[impl AsRef<str>], extensions: &[&str]) -> usize {
+        let named = std::mem::take(&mut self.named);
         let map = self.sheet_mut(sheet);
         let (w, h) = (folder.width as f32, folder.height as f32);
         let mut n = 0;
-        for file in files {
+        for (extension, file) in extensions.iter().flat_map(|e| files.iter().map(move |f| (e, f.as_ref()))) {
             let base = file.rsplit(['/', '\\']).next().unwrap_or(file);
-            if !base.to_ascii_lowercase().ends_with(".tex") {
+            if !base.rsplit_once('.').is_some_and(|(_, e)| e.eq_ignore_ascii_case(extension)) {
                 continue;
             }
             let stem = base.split('.').next().unwrap_or(base);
@@ -503,7 +529,7 @@ impl SpriteLibrary {
             let sprite = Sprite {
                 name: name.clone(),
                 frames: vec![Frame {
-                    texture: format!("{}/{stem}.tex", folder.path).into(),
+                    texture: format!("{}/{stem}.{extension}", folder.path).into(),
                     x: [0.0, 0.0, w, w, w, w],
                     y: [0.0, 0.0, h, h, h, h],
                     stretchy: true,
@@ -519,14 +545,16 @@ impl SpriteLibrary {
                 layers: Vec::new(),
                 icon_button: false,
             };
-            // PROVISIONAL: a sprite the sheet names itself wins over a folder file of the same name
-            // (`Icon_MapNode_Map_QuestMarkerAbove` sits beside the `Icon_MapNode_` folder); the client's
-            // order is not confirmed.
-            if let std::collections::hash_map::Entry::Vacant(e) = map.entry(name.to_ascii_lowercase()) {
-                e.insert(Arc::new(sprite));
+            // A sprite the sheet names itself wins over a folder file of the same name
+            // (`Icon_MapNode_Map_QuestMarkerAbove` sits beside the `Icon_MapNode_` folder): the client reads a sheet's
+            // folders first (FUN_1401045a0).
+            let key = name.to_ascii_lowercase();
+            if !named.contains(&key) {
+                map.insert(key, Arc::new(sprite));
                 n += 1;
             }
         }
+        self.named = named;
         n
     }
 
@@ -534,8 +562,9 @@ impl SpriteLibrary {
     /// bare name, as FUN_140108e80 looks a name up (`WindowTemplates.xml` names `Basekit3:btnHolo_Check`, and no
     /// `Basekit3` sheet exists).
     ///
-    /// **PROVISIONAL** (what fills the client's map is not read): of the sheets that have a bare name the last one
-    /// loaded wins, and [`SHOWN_AS`] is the one name known to be another sheet's sprite.
+    /// Of the sheets that have a bare name the one a file was last read into wins: the client then puts all of the
+    /// sheet's sprites into its map again, over those there (FUN_140109290, FUN_1400fddf0). **PROVISIONAL**:
+    /// [`SHOWN_AS`] is the one name known to be another sheet's sprite.
     pub fn get(&self, full: &str) -> Option<Arc<Sprite>> {
         if let Some(found) = self.found.borrow().get(full) {
             return found.clone();
@@ -560,7 +589,7 @@ impl SpriteLibrary {
             }
             None => &key,
         };
-        self.order.iter().rev().find_map(|m| m.get(bare).cloned())
+        self.read.iter().rev().find_map(|&i| self.order[i].get(bare).cloned())
     }
 
     /// The size of `name`'s first frame (an AutoButton's one state); for a composite, its first layer that
@@ -643,8 +672,8 @@ fn parse_folder(node: &roxmltree::Node, name: &str) -> Option<Folder> {
     })
 }
 
-fn parse_frame(node: &roxmltree::Node, colors: &ColorTable) -> Option<Frame> {
-    let texture = node.attribute("Texture")?;
+fn parse_frame(node: &roxmltree::Node, colors: &ColorTable, texture: &dyn Fn(&str) -> String) -> Option<Frame> {
+    let named = node.attribute("Texture")?;
     let coord = |axis: char| -> [f32; 6] {
         std::array::from_fn(|i| {
             node.attribute(format!("{axis}{i}").as_str())
@@ -664,7 +693,7 @@ fn parse_frame(node: &roxmltree::Node, colors: &ColorTable) -> Option<Frame> {
     };
     let flag = |attr: &str| node.attribute(attr).is_some_and(|v| v.trim() == "1");
     Some(Frame {
-        texture: texture_path(texture).into(),
+        texture: texture(named).into(),
         x: coord('x'),
         y: coord('y'),
         // Absent on every frame that tiles: the sheets only ever write "1".
@@ -905,7 +934,7 @@ mod tests {
         assert_eq!((archetype.width, archetype.height), (64, 64));
 
         let files = ["UI/Icon/Skill/Warrior/atomic_slash.tex", "UI/Icon/Skill/Warrior/Bulwark.tex", "UI/Icon/Skill/Warrior/notes.txt"];
-        assert_eq!(lib.add_folder("IconSprites", warrior, files), 2);
+        assert_eq!(lib.add_folder("IconSprites", warrior, &files, &["tex"]), 2);
         let s = lib.get("Icon_SkillWarrior_Bulwark").unwrap();
         assert_eq!(&*s.frames[0].texture, "UI/Icon/Skill/Warrior/Bulwark.tex");
         assert_eq!(s.frames[0].x, [0.0, 0.0, 64.0, 64.0, 64.0, 64.0]);
@@ -913,12 +942,36 @@ mod tests {
         // One that was not there when it was first asked for is once its files are read.
         assert!(lib.get("Icon_MapNode_Vendor").is_none());
 
-        assert_eq!(lib.add_folder("IconSprites", node, ["Map_Quest.tex", "Vendor.tex"]), 1);
+        assert_eq!(lib.add_folder("IconSprites", node, &["Map_Quest.tex", "Vendor.tex"], &["tex"]), 1);
         assert_eq!(&*lib.get("Icon_MapNode_Map_Quest").unwrap().frames[0].texture, "q.tex");
         assert_eq!(lib.get("Icon_MapNode_Vendor").unwrap().frames[0].hotspot, (16.0, 16.0));
 
-        lib.add_folder("IconSprites", archetype, ["UI_CRB_Tank.tex"]);
+        lib.add_folder("IconSprites", archetype, &["UI_CRB_Tank.tex"], &["tex"]);
         assert!(lib.get("Icon_ArchetypeUI_CRB_Tank").is_some());
+
+        // One name in two kinds of file is the later kind's.
+        let two = ["Tank.TGA", "Tank.tex", "Healer.tex", "Healer.txt"];
+        lib.add_folder("IconSprites", archetype, &two, &["tex", "bmp", "tga"]);
+        let texture = |name: &str| lib.first_frame(name).unwrap().texture.to_string();
+        assert_eq!(texture("Icon_ArchetypeTank"), "UI/Icon/Archetype/Tank.tga");
+        assert_eq!(texture("Icon_ArchetypeHealer"), "UI/Icon/Archetype/Healer.tex");
+    }
+
+    #[test]
+    fn a_sheet_read_again_comes_last() {
+        let mut lib = SpriteLibrary::new();
+        let mut load = |sheet: &str, name: &str, texture: &str| {
+            let xml = format!(r#"<Sprites><AutoButton Name="{name}" Texture="{texture}" x5="4" y5="4" StateBits="1"/></Sprites>"#);
+            lib.load_sheet(sheet, &xml, &ColorTable::default()).unwrap();
+        };
+        load("", "Mine", "first.tex");
+        load("Other", "Mine", "other.tex");
+        load("", "Mine", "again.tex");
+        let texture = |name: &str| lib.first_frame(name).unwrap().texture.to_string();
+        assert_eq!(texture("Mine"), "again.tex");
+        // So do the sprites of a button's states.
+        assert_eq!(texture("MineNormal"), "again.tex");
+        assert_eq!(texture("Other:Mine"), "other.tex");
     }
 
     #[test]
