@@ -23,7 +23,7 @@
 use std::f32::consts::TAU;
 
 use glam::{Mat3, Mat4, Quat, Vec3};
-use openstar_vfs::m3::{Curve, Effect, Emitter, Ribbon, Track};
+use openstar_vfs::m3::{Curve, Effect, Emitter, Ribbon, Track, GLOBAL_SEQUENCES};
 
 use crate::lights::{LightBlock, ModelLights};
 use crate::ribbons::{FieldPush, RibbonSim, Rig};
@@ -641,6 +641,7 @@ impl EmitterSim {
             blend: effect.blend,
             lighting: Lighting::of(effect, e, self.space.to_world.transform_point3(self.target)),
             fogged: effect.fogged,
+            texture_blend: TextureBlend::of(e),
         })
     }
 
@@ -1076,6 +1077,37 @@ pub struct Look {
     pub fogged: bool,
     /// How the scene's light falls on them, `None` for unlit particles (`rec+0x18` = 0).
     pub lighting: Option<Lighting>,
+    /// How their texture changes over their life, `None` when it does not (`+0x984` = 0).
+    pub texture_blend: Option<TextureBlend>,
+}
+
+/// An emitter's texture blend over its particles' life (§9.3).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct TextureBlend {
+    /// `+0x984`: 1 turns the texture into t1 through the map t2, 2 takes the alpha away through t2, 3 and 4 do the same
+    /// two with no map.
+    pub mode: u8,
+    /// Where in the life it starts (`+0x988`), 1 / how much of the life it takes (to `+0x98C`), and its sharpness
+    /// (`+0x990`).
+    pub start: f32,
+    pub rate: f32,
+    pub sharpness: f32,
+}
+
+impl TextureBlend {
+    fn of(e: &Emitter) -> Option<TextureBlend> {
+        let [start, end] = e.blend_range;
+        let mode = u8::try_from(e.texture_blend).ok().filter(|m| (1..=4).contains(m))?;
+        // No emitter of the shipped effects has an empty range.
+        let rate = if end == start { 0.0 } else { 1.0 / (end - start) };
+        Some(TextureBlend { mode, start, rate, sharpness: e.blend_sharpness })
+    }
+
+    /// Which of the emitter's textures it takes: t1 and t2.
+    fn textures(&self, e: &Emitter) -> [Option<usize>; 2] {
+        let [t1, t2, _] = e.textures.map(usize::from);
+        [matches!(self.mode, 1 | 3).then_some(t1), matches!(self.mode, 1 | 2).then_some(t2)]
+    }
 }
 
 /// The light on a lit emitter's particles (§9.2 step 7, §9.3).
@@ -1174,7 +1206,9 @@ impl FxModel {
                 let texture = emitter.map(|e| usize::from(e.texture));
                 let lit_by_map = emitter.filter(|e| fx.lighting != 0 && e.curve_mode == 1);
                 let normal_map = lit_by_map.map(|e| usize::from(e.textures[2]));
-                texture.into_iter().chain(normal_map).chain(fx.ribbon.iter().flat_map(ribbon_textures))
+                let blend = emitter.and_then(|e| Some(TextureBlend::of(e)?.textures(e)));
+                let blend = blend.into_iter().flatten().flatten();
+                texture.into_iter().chain(normal_map).chain(blend).chain(fx.ribbon.iter().flat_map(ribbon_textures))
             })
             .collect();
         let textures = model
@@ -1250,26 +1284,92 @@ impl FxModel {
     /// from the render state it takes ([`render_states`], [`StateValue::draw`]): `None` for one not drawn. `tint` is
     /// the instance's ([`crate::scene::ParticleDraw::tint`]), whose colour replaces the states' own; `root` the
     /// state the records without a parent build on ([`render_states`]).
-    pub fn submesh_states(&self, layers: &[Layer], tint: [f32; 4], root: StateValue) -> Vec<Option<EffectSubmesh>> {
-        let Some(&(time, _)) = layers.last() else { return Vec::new() };
+    pub fn submesh_states(&self, layers: &Layers, tint: [f32; 4], root: StateValue) -> Vec<Option<EffectSubmesh>> {
+        if layers.is_empty() {
+            return Vec::new();
+        }
         let tint = (tint[3] != 0.0).then(|| glam::Vec4::from_array(tint));
-        let at = At { main: time as u32, layers };
+        let at = |r: &openstar_vfs::m3::RenderState| At::layers(layers.of(self.bone_flags(r.bone.into())));
         let submeshes = &self.model.submeshes;
-        let drawn = submesh_draws(&self.model.render_states, submeshes.iter().map(|s| state_and_blend(&self.model, s)), at, tint, root);
-        let uv = |(s, draw): (_, Option<EffectSubmesh>)| Some(EffectSubmesh { uv: self.texture_rows(s, time), ..draw? });
+        let states = render_states_by(&self.model.render_states, at, tint, root);
+        let drawn = drawn_with(&states, submeshes.iter().map(|s| state_and_blend(&self.model, s)));
+        let uv = |(s, draw): (_, Option<EffectSubmesh>)| Some(EffectSubmesh { uv: self.texture_rows(s, layers), ..draw? });
         submeshes.iter().zip(drawn).map(uv).collect()
     }
 
-    /// The texture coordinates of `submesh`'s layers at model time `time_ms`, `None` when no layer's are animated. The
-    /// tracks are on the model's timeline as its bones are (`FUN_140300fd0`), so a swipe that is uncovered along its
-    /// arc is so from the play's start. **PROVISIONAL**: only the main sequence's time counts; while one fades in over
-    /// another the client mixes both in, as for the bones.
-    fn texture_rows(&self, submesh: &openstar_vfs::m3::Submesh, time_ms: f32) -> Option<[[f32; 4]; 8]> {
+    /// The flags of the render state bone `bone` takes, which say what global sequences it plays; 0 without one.
+    fn bone_flags(&self, bone: usize) -> u16 {
+        let state = self.model.bones.get(bone).map(|b| usize::from(b.render_state));
+        state.and_then(|s| self.model.render_states.get(s)).map_or(0, |s| s.flags)
+    }
+
+    /// What the model's tracks are sampled at with the instance's sequences at `playing` (oldest first, the main one last)
+    /// and its global ones `global_ms` into their loops ([`global_start`] on from its start). The bones whose render state
+    /// takes a global sequence play it over the others by the weight the header gives it at `playing`
+    /// (`FUN_1402f02e0`, `spec/rules/spell-animation.md` §5.6).
+    pub fn layers(&self, playing: impl Into<Vec<Layer>>, global_ms: f32) -> Layers {
+        let mut layers = Layers::from(playing.into());
+        if self.model.global_weights.iter().all(Vec::is_empty) {
+            return layers;
+        }
+        for state in &self.model.render_states {
+            let flags = state.flags & GLOBAL_BITS;
+            if flags != 0 && layers.over.iter().all(|(f, _)| *f != flags) {
+                let over = self.global_layers(&layers.playing, flags, global_ms);
+                layers.over.push((flags, over));
+            }
+        }
+        layers
+    }
+
+    /// [`FxModel::layers`] of the bones with `flags`.
+    fn global_layers(&self, playing: &[Layer], flags: u16, global_ms: f32) -> Vec<Layer> {
+        let at = At::layers(playing);
+        // By their shares of the whole, not over one another.
+        let mut shares: Vec<Layer> = Vec::new();
+        for (i, (track, id)) in self.model.global_weights.iter().zip(GLOBAL_SEQUENCES).enumerate() {
+            if flags & openstar_vfs::m3::RenderState::global_bit(i) == 0 || track.is_empty() {
+                continue;
+            }
+            let (weight, Some((from, to))) = (byte_at(track, at), self.window(id)) else { continue };
+            if weight >= 1e-5 {
+                shares.push((from as f32 + global_ms % ((to - from).max(1) as f32), weight));
+            }
+        }
+        let total: f32 = shares.iter().map(|s| s.1).sum();
+        if total == 0.0 {
+            return playing.to_vec();
+        }
+        if total >= 1.0 {
+            shares.iter_mut().for_each(|s| s.1 /= total);
+        } else {
+            let mut left = 1.0 - total;
+            for (i, &(time, weight)) in playing.iter().enumerate().rev() {
+                let share = if i == 0 { left } else { left * weight };
+                shares.push((time, share));
+                left -= share;
+            }
+        }
+        // The strongest last, whose sample the tracks that are not mixed take.
+        shares.sort_by(|a, b| a.1.total_cmp(&b.1));
+        let mut below = 0.0;
+        for s in &mut shares {
+            below += s.1;
+            s.1 = if below > 0.0 { s.1 / below } else { 0.0 };
+        }
+        shares
+    }
+
+    /// The texture coordinates of `submesh`'s layers with the instance's sequences at `layers`, `None` when no layer's are
+    /// animated. The tracks are on the model's timeline as its bones are (`FUN_140300fd0`), so a swipe that is uncovered
+    /// along its arc is so from the play's start.
+    fn texture_rows(&self, submesh: &openstar_vfs::m3::Submesh, layers: &Layers) -> Option<[[f32; 4]; 8]> {
         let mut rows = crate::scene::UV_IDENTITY;
         let mut animated = false;
         for (layer, &index) in submesh.uv_animations.iter().enumerate() {
             if let Some(a) = self.model.texture_animations.get(usize::from(index)) {
-                rows[2 * layer..2 * layer + 2].copy_from_slice(&crate::scene::texture_rows(a, time_ms));
+                let layers = layers.of(self.bone_flags(a.bone as usize));
+                rows[2 * layer..2 * layer + 2].copy_from_slice(&crate::scene::texture_rows(a, layers));
                 animated = true;
             }
         }
@@ -1343,8 +1443,15 @@ impl FxModel {
 
     /// Its bones' matrices in the model's space, posed from `layers` (oldest first, the main one last) as
     /// [`FxModel::advance`] poses them.
-    pub fn bones(&self, layers: &[Layer]) -> Vec<Mat4> {
-        crate::scene::blended_world_transforms(&self.model.bones, layers.iter().copied())
+    pub fn bones(&self, layers: &Layers) -> Vec<Mat4> {
+        crate::scene::compose_pose(&self.model.bones, &self.locals(layers))
+    }
+
+    /// Its bones' local poses, each from the sequences it plays.
+    fn locals(&self, layers: &Layers) -> Vec<crate::scene::LocalTransform> {
+        let sets: Vec<&[Layer]> = std::iter::once(&*layers.playing).chain(layers.over.iter().map(|o| &*o.1)).collect();
+        let state = |b: &openstar_vfs::m3::Bone| self.model.render_states.get(usize::from(b.render_state));
+        crate::scene::mixed_locals(&self.model.bones, &sets, |b| layers.set(state(b).map_or(0, |s| s.flags)))
     }
 
     /// Attachment point `id` (`ModelAttachment`) in the model's space, of `bones` from [`FxModel::bones`]: its bone's
@@ -1408,29 +1515,28 @@ impl FxModel {
         &self,
         sims: &mut FxSims,
         dt_ms: f32,
-        layers: &[Layer],
+        layers: &Layers,
         world: Mat4,
         parent: Option<MeshPose>,
         trail: Option<&Trail>,
         view: Option<View>,
     ) -> Vec<Mat4> {
-        let bones = crate::scene::facing_world_transforms(&self.model.bones, layers.iter().copied(), world, view);
+        let bones = crate::scene::standing_transforms(&self.model.bones, &self.locals(layers), world, view, &[]);
         self.advance_posed(sims, dt_ms, layers, world, &bones, parent, trail)
     }
 
     /// [`FxModel::advance`] of a model nothing holds, with the bones whose ids are in `held` standing where that says
-    /// in the world ([`crate::scene::held_world_transforms`]).
+    /// in the world ([`crate::scene::standing_transforms`]).
     pub fn advance_held(
         &self,
         sims: &mut FxSims,
         dt_ms: f32,
-        layers: &[Layer],
+        layers: &Layers,
         world: Mat4,
         held: &[(u16, Mat4)],
         view: Option<View>,
     ) -> Vec<Mat4> {
-        let layers_of = layers.iter().copied();
-        let bones = crate::scene::held_world_transforms(&self.model.bones, layers_of, world, view, held);
+        let bones = crate::scene::standing_transforms(&self.model.bones, &self.locals(layers), world, view, held);
         self.advance_posed(sims, dt_ms, layers, world, &bones, None, None)
     }
 
@@ -1505,11 +1611,14 @@ impl FxModel {
                         let e = effect.emitter.as_ref()?;
                         let lit_by_map = look.lighting.is_some_and(|l| l.normal_map);
                         let normal_map = lit_by_map.then(|| texture(usize::from(e.textures[2]))).flatten();
+                        let blend_textures =
+                            look.texture_blend.map_or([None; 2], |b| b.textures(e)).map(|t| texture(t?));
                         let texture = texture(usize::from(e.texture));
                         let (particles, scale) = (sim.placed(), sim.scale);
                         let axes = quad_axes(e.orientation, sim.bone);
                         Some(FxDraw::Particles(
-                            ParticleDraw { look, scale, axes, tint, particles, texture, normal_map }.into(),
+                            ParticleDraw { look, scale, axes, tint, particles, texture, normal_map, blend_textures }
+                                .into(),
                         ))
                     }
                     FxSim::Ribbon(sim) => Some(FxDraw::Ribbon(Box::new(RibbonDraw {
@@ -1542,6 +1651,8 @@ pub struct FxInstance {
     /// How far into the loop, ms.
     clock_ms: f32,
     time_ms: u32,
+    /// How long it has played ([`FxModel::layers`]).
+    global_ms: f32,
     /// Where it stands and its bones' skinning matrices, for its own mesh.
     world: Mat4,
     skin: Vec<Mat4>,
@@ -1559,7 +1670,7 @@ impl FxInstance {
         log::info!("particles: {path}: {} of {} effects simulated", sims.len(), fx.model.effects.len());
         let (world, skin) = (Mat4::IDENTITY, Vec::new());
         let (path, fx) = (path.into(), fx.into());
-        Ok(FxInstance { path, fx, sims, window, clock_ms: 0.0, time_ms: window.0, world, skin })
+        Ok(FxInstance { path, fx, sims, window, clock_ms: 0.0, time_ms: window.0, global_ms: 0.0, world, skin })
     }
 
     /// Advance by `dt` seconds with the model placed at `world`.
@@ -1570,6 +1681,7 @@ impl FxInstance {
         self.clock_ms = (self.clock_ms + dt_ms) % period;
         // Past the sequence's end the time holds there, where the switches are off.
         self.time_ms = start + (self.clock_ms as u32).min(end - start);
+        self.global_ms += dt_ms;
         let layers = self.layers();
         self.skin = self.fx.advance(&mut self.sims, dt_ms, &layers, world, None, None, Some(view));
         self.world = world;
@@ -1589,8 +1701,8 @@ impl FxInstance {
         })
     }
 
-    fn layers(&self) -> [Layer; 1] {
-        [(self.time_ms as f32, 1.0)]
+    fn layers(&self) -> Layers {
+        self.fx.layers([(self.time_ms as f32, 1.0)], self.global_ms)
     }
 
     /// This frame's emitters and ribbons to draw.
@@ -1771,8 +1883,19 @@ pub fn render_states(
     tint: Option<glam::Vec4>,
     root: StateValue,
 ) -> Vec<StateValue> {
+    render_states_by(records, |_| at, tint, root)
+}
+
+/// [`render_states`] with each record's tracks sampled at what `at` says of it.
+fn render_states_by<'a>(
+    records: &[openstar_vfs::m3::RenderState],
+    at: impl Fn(&openstar_vfs::m3::RenderState) -> At<'a>,
+    tint: Option<glam::Vec4>,
+    root: StateValue,
+) -> Vec<StateValue> {
     let mut out: Vec<StateValue> = Vec::with_capacity(records.len());
     for r in records {
+        let at = at(r);
         let parent = out.get(usize::from(r.parent)).copied().unwrap_or(root);
         let colour = match tint {
             Some(t) => t,
@@ -1823,7 +1946,11 @@ fn submesh_draws(
     records: &[openstar_vfs::m3::RenderState], submeshes: impl Iterator<Item = (u16, u32)>, at: At,
     tint: Option<glam::Vec4>, root: StateValue,
 ) -> Vec<Option<EffectSubmesh>> {
-    let states = render_states(records, at, tint, root);
+    drawn_with(&render_states(records, at, tint, root), submeshes)
+}
+
+/// [`submesh_draws`] from the evaluated `states`.
+fn drawn_with(states: &[StateValue], submeshes: impl Iterator<Item = (u16, u32)>) -> Vec<Option<EffectSubmesh>> {
     submeshes.map(|(state, blend)| states.get(usize::from(state)).unwrap_or(&StateValue::DEFAULT).draw(blend)).collect()
 }
 
@@ -2198,6 +2325,49 @@ fn sample<T: Copy>(track: &[(u32, T)], time: u32, zero: T, mix: impl Fn(T, T, f3
 /// tracks are sampled at the whole millisecond.
 pub type Layer = (f32, f32);
 
+/// The flags of a render state that say which global sequences its bones play ([`openstar_vfs::m3::RenderState::global_bit`]).
+const GLOBAL_BITS: u16 = 0x78;
+
+/// What a model's tracks are sampled at ([`FxModel::layers`]): the instance's sequences, as which it is read, and what the
+/// bones that take global sequences play instead. **PROVISIONAL**: its emitters, ribbons and lights go by the instance's
+/// alone.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Layers {
+    playing: Vec<Layer>,
+    /// By [`GLOBAL_BITS`].
+    over: Vec<(u16, Vec<Layer>)>,
+}
+
+impl Layers {
+    /// Which set the bones of a render state with `flags` play: 0 the instance's, `n` the `n - 1`th of `over`.
+    fn set(&self, flags: u16) -> usize {
+        self.over.iter().position(|o| o.0 == flags & GLOBAL_BITS).map_or(0, |i| i + 1)
+    }
+
+    fn of(&self, flags: u16) -> &[Layer] {
+        self.set(flags).checked_sub(1).map_or(&self.playing, |i| &self.over[i].1)
+    }
+}
+
+impl std::ops::Deref for Layers {
+    type Target = [Layer];
+    fn deref(&self) -> &[Layer] {
+        &self.playing
+    }
+}
+
+/// Of a model that plays no global sequences.
+impl From<Vec<Layer>> for Layers {
+    fn from(playing: Vec<Layer>) -> Layers {
+        Layers { playing, over: Vec::new() }
+    }
+}
+
+/// Where in their loops an instance's global sequences start, ms, from its `seed`: anywhere (`FUN_1402f9480`).
+pub fn global_start(seed: u64) -> f32 {
+    (seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) >> 48) as f32
+}
+
 /// The effect's intensity with the instance's sequences `at` (§3, record `+0x38`): the particle object's `+0x60`,
 /// which the draw multiplies the tint by (`FUN_140315e90`), all four parts. The update binds it to the track
 /// (`FUN_140313c20` → `FUN_140317ec0`): 0 without keys, the key's half float with one, else an animator blending it
@@ -2216,6 +2386,11 @@ pub struct At<'a> {
 }
 
 impl<'a> At<'a> {
+    /// With the main one last.
+    fn layers(layers: &'a [Layer]) -> At<'a> {
+        At { main: layers.last().map_or(0, |l| l.0.max(0.0) as u32), layers }
+    }
+
     pub(crate) fn of(frame: &Frame<'a>) -> At<'a> {
         At { main: frame.time_ms, layers: frame.layers }
     }
@@ -2572,6 +2747,41 @@ mod tests {
     }
 
     #[test]
+    fn a_global_sequence_plays_over_the_bones_that_take_it() {
+        use openstar_vfs::m3::{Animation, Bone, Model, RenderState};
+        // As *Nullifier*'s `Field_GridNeedleCube_10mL_10mW_GRN.m3`: its needles are shrunk away in the stand and pulse in
+        // the first global sequence, whose weight comes up in the birth.
+        let sequence = |sequence_id, start_ms, end_ms| Animation { sequence_id, start_ms, end_ms, flags: 1, ..Default::default() };
+        let bone = |render_state| Bone {
+            id: 0, name_hash: 0, parent: None, flags: 0, render_state, scale_divisor: Vec::new(), rotation: Vec::new(),
+            translation: Vec::new(), bind: Mat4::IDENTITY.to_cols_array(), inverse_bind: Mat4::IDENTITY.to_cols_array(),
+            bind_position: [0.0; 3],
+            scale: vec![(0, [0.0; 3]), (3000, [1.0; 3]), (4000, [3.0; 3]), (6000, [0.5; 3]), (7000, [0.5; 3])],
+        };
+        let mut model = Model {
+            animations: vec![sequence(1334, 0, 1000), sequence(150, 6000, 7000), sequence(7504, 3000, 4000)],
+            bones: vec![bone(0), bone(1)].into(),
+            render_states: vec![state(u16::MAX), RenderState { flags: 8, bone: 1, ..state(0) }],
+            ..Default::default()
+        };
+        model.global_weights[0] = vec![(0, 0), (1000, 255), (6000, 255)];
+        let fx = FxModel::bare(model);
+        let size = |playing: &[Layer], global_ms: f32| {
+            let bones = fx.bones(&fx.layers(playing, global_ms));
+            [bones[0].x_axis.x, bones[1].x_axis.x]
+        };
+        // In the stand the second bone is in the global sequence, which goes round.
+        assert_eq!(size(&[(6500.0, 1.0)], 500.0), [0.5, 2.0]);
+        assert_eq!(size(&[(6500.0, 1.0)], 2250.0), [0.5, 1.5]);
+        // At the birth's start it is not, and a fifth of the way on it is by a fifth.
+        assert_eq!(size(&[(0.0, 1.0)], 500.0), [0.0, 0.0]);
+        let [own, mixed] = size(&[(200.0, 1.0)], 500.0);
+        assert!((mixed - (own * 0.8 + 2.0 * 0.2)).abs() < 1e-3, "{own} {mixed}");
+        // The main sequence is still the one the rest goes by.
+        assert_eq!(*fx.layers([(6500.0, 1.0)], 0.0), [(6500.0, 1.0)]);
+    }
+
+    #[test]
     fn render_states_build_on_their_parents() {
         // 0 is the instance's own child; 1 fades over 0 and takes a colour; 2 is hidden from 100 ms.
         let mut fade = state(0);
@@ -2783,6 +2993,20 @@ mod tests {
         let l = look(&fx).unwrap();
         assert!(l.normal_map && l.specular.is_none());
         assert_eq!(l.spherical, Some(([0.0; 3], 1.0)));
+    }
+
+    #[test]
+    fn a_texture_blend_takes_the_textures_of_its_mode() {
+        let mut e = fountain(1, 100, 1000);
+        (e.textures, e.blend_range, e.blend_sharpness) = ([5, 6, 7], [0.25, 0.75], 1.5);
+        assert_eq!(TextureBlend::of(&e), None);
+        let wanted = [(1, [Some(5), Some(6)]), (2, [None, Some(6)]), (3, [Some(5), None]), (4, [None, None])];
+        for (mode, textures) in wanted {
+            e.texture_blend = mode;
+            let b = TextureBlend::of(&e).unwrap();
+            assert_eq!(b, TextureBlend { mode: mode as u8, start: 0.25, rate: 2.0, sharpness: 1.5 });
+            assert_eq!(b.textures(&e), textures);
+        }
     }
 
     /// Two submeshes in the XZ plane: a triangle of area 1/4 of the whole with two unused vertices, then one of 3/4.
@@ -3100,7 +3324,7 @@ mod tests {
     /// The draw of `fx`'s one emitter, the model at `world`, after `frames` frames of 10 ms.
     fn drawn(fx: &FxModel, sims: &mut FxSims, from: u32, frames: u32, world: Mat4) -> ParticleDraw {
         for f in from + 1..=from + frames {
-            fx.advance(sims, 10.0, &[((f * 10) as f32, 1.0)], world, None, None, None);
+            fx.advance(sims, 10.0, &vec![((f * 10) as f32, 1.0)].into(), world, None, None, None);
         }
         let mut draws = fx.draws(sims, &[(((from + frames) * 10) as f32, 1.0)], [0.0; 4]);
         match draws.remove(0) {
@@ -3193,14 +3417,14 @@ mod tests {
     fn a_models_point_has_its_inverse_bind_and_a_held_bone_does_not() {
         let mut fx = model_with(effect(fountain(1, 10, 1000)), Mat4::from_translation(Vec3::new(0.0, 0.0, 2.0)));
         fx.model.attachments = vec![openstar_vfs::m3::Attachment { id: 44, bone: 0 }];
-        let bones = fx.bones(&[(0.0, 1.0)]);
+        let bones = fx.bones(&vec![(0.0, 1.0)].into());
         assert_eq!(fx.point(&bones, 44).unwrap().w_axis.truncate(), Vec3::new(0.0, 0.0, 2.0));
         assert!(fx.point(&bones, 45).is_none());
         // A beam's end is where it is held (`0x140301cd7` writes the skinning matrix itself).
         let mut sims = fx.sims(1);
         let at = Mat4::from_translation(Vec3::new(3.0, 4.0, 5.0));
         for _ in 0..2 {
-            fx.advance_held(&mut sims, 10.0, &[(10.0, 1.0)], Mat4::IDENTITY, &[(7, at)], None);
+            fx.advance_held(&mut sims, 10.0, &vec![(10.0, 1.0)].into(), Mat4::IDENTITY, &[(7, at)], None);
         }
         let FxDraw::Particles(d) = fx.draws(&sims, &[(10.0, 1.0)], [0.0; 4]).remove(0) else { panic!() };
         assert!((Vec3::from(d.particles[0].position) - Vec3::new(3.0, 4.0, 5.0)).length() < 0.05);

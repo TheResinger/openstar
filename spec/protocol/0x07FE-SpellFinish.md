@@ -25,7 +25,7 @@ Types: `bits` = unsigned value of that many bits, LSB first in the stream; neste
 
 ## Behaviour
 
-- `FUN_14053e1b0(cast, 8, 0, 0)` sets `cast+0x34c = 8` and `cast+0x150 = 5`, starts the spell cooldown if not yet started, removes every target node (`FUN_1407177b0`, removing any buff entries owned by those nodes), and clears the caster's cast bar (`FUN_1404698a0`) while allowing cast visuals to finish naturally `[code]`.
+- `FUN_14053e1b0(cast, 8, 0, 0)` sets `cast+0x34c = 8` and `cast+0x150 = 5`, starts the spell cooldown if not yet started, removes every target node (`FUN_1407177b0`, removing any buff entries owned by those nodes), and clears the caster's cast bar (`FUN_1404698a0`) while allowing cast visuals to finish naturally; telegraphs with an end time of their own run on to it ([telegraphs.md](../rules/telegraphs.md) §1) `[code]`.
 - `FUN_140561ad0` erases the map entry, releases the cast object, and fires `SprintStateUpdated` if the cast was the local player's sprint/dash spell `[code][lua]`.
 
 ## Evidence

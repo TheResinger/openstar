@@ -210,7 +210,8 @@ pub struct Emitter {
     pub field_97c: f32,
     /// `+0x980` / `+0x982`: flip U / V: 1 = at random per particle, another non-zero value = always.
     pub flip: [u16; 2],
-    /// `+0x984`: 0 = none, 1 = blend t0 to t1 over life through the dissolve map t2, 2 = dissolve the alpha by t2.
+    /// `+0x984`: 0 = none, 1 = blend t0 to t1 over life through the dissolve map t2, 2 = dissolve the alpha by t2, 3
+    /// and 4 = the same two with no map.
     pub texture_blend: u16,
     /// `+0x988` / `+0x98C`: the blend's life range.
     pub blend_range: [f32; 2],

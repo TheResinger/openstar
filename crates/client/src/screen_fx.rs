@@ -233,7 +233,7 @@ fn play<'a>(
 
 /// This frame's mesh of `p`, at `opacity` (the instance's vtable `+0x70`).
 fn mesh_draw(p: &Playing, e: &ScreenEffect, opacity: f32) -> EffectMeshDraw {
-    let layers = p.life.layers();
+    let layers = p.life.sampled(&p.fx);
     let root = StateValue { opacity, ..StateValue::DEFAULT };
     // Its particles are not drawn, so none are simulated.
     let skin = p.fx.advance(&mut Vec::new(), 0.0, &layers, Mat4::IDENTITY, None, None, Some(screen_view()));

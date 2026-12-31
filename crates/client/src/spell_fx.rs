@@ -35,7 +35,7 @@ use openstar_lua::openstar_rules::spell_visual::{Attach, ModelPlay};
 use openstar_vfs::FileSystem;
 
 use crate::cast_anim::EffectCommand;
-use crate::particles::{FxModel, FxSims, Layer, MeshPose, SpawnMesh, StateValue, Trail, TRAIL_CENTER, TRAIL_POINTS};
+use crate::particles::{FxModel, FxSims, Layer, Layers, MeshPose, SpawnMesh, StateValue, Trail, TRAIL_CENTER, TRAIL_POINTS};
 use crate::scene::{EffectMeshDraw, EventDelay, FxDraw, UnitGlow, View};
 
 /// `Default_Stand`, played when the table names no sequence (`FUN_14071c0b0`).
@@ -221,6 +221,8 @@ pub(crate) struct Life {
     keep: bool,
     /// Time left until a timed effect ends, ms.
     timer_ms: Option<f32>,
+    /// How far its model's global sequences are ([`FxModel::layers`]).
+    global_ms: f32,
 }
 
 impl Life {
@@ -254,7 +256,12 @@ impl Life {
             Some(_) => (false, None),
         };
         let (phase, first) = if birth { (Phase::Birth, SEQ_BIRTH) } else { (Phase::Main, sequence) };
-        Life { sequence, birth, phase, playing: vec![Playing::new(first, m)], keep, timer_ms }
+        Life { sequence, birth, phase, playing: vec![Playing::new(first, m)], keep, timer_ms, global_ms: 0.0 }
+    }
+
+    /// With its global sequences started where `seed` says.
+    pub(crate) fn seeded(self, seed: u64) -> Life {
+        Life { global_ms: crate::particles::global_start(seed), ..self }
     }
 
     /// Whether ending it plays a death.
@@ -296,9 +303,14 @@ impl Life {
         }
     }
 
-    /// The playing sequences' times and weights for the model's tracks, the oldest first.
-    pub(crate) fn layers(&self) -> Vec<Layer> {
+    /// The playing sequences' times and weights, the oldest first.
+    fn layers(&self) -> Vec<Layer> {
         self.playing.iter().map(|p| (p.time(), p.weight())).collect()
+    }
+
+    /// What the tracks of the model it plays are sampled at.
+    pub(crate) fn sampled(&self, fx: &FxModel) -> Layers {
+        fx.layers(self.layers(), self.global_ms)
     }
 
     /// The playing sequence ended (`FUN_14071c730`). `false`: the effect is gone.
@@ -337,6 +349,7 @@ impl Life {
                 return None;
             }
         }
+        self.global_ms += dt_ms;
         // Every layer runs on, the ones under the top as well, looping or held at their end.
         for p in &mut self.playing {
             p.age_ms += dt_ms;
@@ -365,7 +378,7 @@ struct Run {
     sims: FxSims,
     life: Life,
     /// The playing sequences' times and weights.
-    layers: Vec<Layer>,
+    layers: Layers,
     tint: [f32; 4],
     /// Where the model stands and its bones' skinning matrices, as last advanced (for its own mesh).
     world: Mat4,
@@ -376,9 +389,9 @@ struct Run {
 
 impl Run {
     fn new(fx: Arc<FxModel>, play: &ModelPlay, seed: u64) -> Run {
-        let life = Life::new(play, &*fx);
+        let life = Life::new(play, &*fx).seeded(seed);
         let sims = fx.sims(seed);
-        let layers = life.layers();
+        let layers = life.sampled(&fx);
         let (world, skin, root) = (Mat4::IDENTITY, Vec::new(), StateValue::DEFAULT);
         Run { layers, fx, sims, life, tint: tint(play.tint), world, skin, root }
     }
@@ -393,7 +406,7 @@ impl Run {
         if self.life.advance(dt_ms, &*self.fx).is_none() {
             return false;
         }
-        self.layers = self.life.layers();
+        self.layers = self.life.sampled(&self.fx);
         let parent = parent.map(|p| MeshPose { mesh: &p.mesh, skin: &p.skin, world: p.world });
         self.skin = self.fx.advance(&mut self.sims, dt_ms, &self.layers, world, parent, trail, view);
         self.world = world;

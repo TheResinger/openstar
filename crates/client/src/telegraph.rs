@@ -2,8 +2,10 @@
 //! and 0x07F4 SpellGo say which spells are cast and where, [`openstar_rules::telegraph`] which telegraphs they draw and
 //! how those look, and [`crate::scene`] draws them.
 //!
-//! - A cast's rows are looked at every frame (`FUN_140546e60`) and each appears once, at its time, where its flags
-//!   anchor it: on a unit it then follows, where the cast started, or at one of the message's positions.
+//! - A cast's rows are looked at when its messages come and every frame (`FUN_140546e60`) and each appears once, at its
+//!   time, where its flags anchor it: on a unit it then follows, where the cast started, or at one of the message's
+//!   positions.
+//! - A cast that ends as it should lets its timed telegraphs run on ([`Ending`]).
 //! - Whose telegraph it is ([`Class`], `FUN_14054cf70`) gives its colour, and with the `spell.*TelegraphDisplay`
 //!   settings whether it shows at all (`FUN_14054abc0`).
 //!
@@ -21,7 +23,7 @@ use std::time::Instant;
 use glam::{Mat4, Vec3};
 use openstar_lua::openstar_rules::telegraph::{
     flags, target, CastClock, Class, Life, Look, Looks, Stage as CastStage, TelegraphRow, BY_ROW, COLOUR_SETS,
-    SHOWN_BY_CLASS, SHOW_EXECUTING,
+    HELD_BY_CAST, SHOWN_BY_CLASS, SHOW_EXECUTING,
 };
 use openstar_lua::openstar_rules::{cast::method, Formulas, Telegraphs};
 use openstar_lua::{CVar, ConsoleVariables, Units};
@@ -264,6 +266,8 @@ struct Live {
     method: u32,
     flags: u32,
     duration_ms: u32,
+    /// `Spell4.spellDuration`.
+    spell_duration_ms: u32,
     started_ms: u32,
     /// The last SpellGo.
     went_ms: u32,
@@ -321,11 +325,28 @@ impl Live {
     }
 }
 
+/// What becomes of a cast's telegraphs when it ends (`FUN_1405465f0`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Ending {
+    /// It ran its course: the timed ones play on to their own end without it, unless their row says otherwise.
+    LetGo,
+    /// It was cut short: all of them fade out now.
+    Cut,
+}
+
+impl Ending {
+    /// With `Spell4CastResult` row `reason`; `all` is 0x07F9's `unknown_c`, at which none are let go.
+    fn of(reason: u16, all: bool) -> Ending {
+        if !all && matches!(reason, 0 | 7 | 8 | 0xb9) { Ending::LetGo } else { Ending::Cut }
+    }
+}
+
 /// A telegraph on the ground.
 #[derive(Debug, Clone)]
 struct Shown {
     row: TelegraphRow,
-    cast: u32,
+    /// The cast it belongs to, `None` once that has let go of it ([`Ending`]).
+    cast: Option<u32>,
     caster: u32,
     method: u32,
     /// `Spell4Base.telegraphFlagsEnum` (`tel + 0x8c`).
@@ -411,23 +432,31 @@ impl GroundTelegraphs {
     }
 
     /// Take a spell message, once `units` has applied it.
-    pub fn on_message(&mut self, m: &AnyMessage, units: &Units) {
+    pub fn on_message(&mut self, m: &AnyMessage, units: &Units, stage: &dyn Stage) {
         let now = self.now();
         match m {
-            AnyMessage::SpellStart(s) => self.server_start(s.casting_id, &s.positions_a, &s.positions_b, units, now),
-            AnyMessage::SpellStartOwn(s) => self.server_start(s.casting_id, &s.positions_a, &s.positions_b, units, now),
+            AnyMessage::SpellStart(s) => {
+                self.server_start(s.casting_id, &s.positions_a, &s.positions_b, units, stage, now);
+            }
+            AnyMessage::SpellStartOwn(s) => {
+                self.server_start(s.casting_id, &s.positions_a, &s.positions_b, units, stage, now);
+            }
             AnyMessage::SpellGo(g) => {
                 if let Some(live) = self.casts.get_mut(&g.casting_id) {
                     live.take_places(&g.positions_a, &g.positions_b);
                     live.hit = g.targets.iter().map(|t| t.unit_id).collect();
                 }
-                self.go(g.casting_id, g.phase, now);
+                self.go(g.casting_id, g.phase, stage, now);
             }
-            AnyMessage::SpellFinish(f) => self.finish(f.casting_id, now),
-            AnyMessage::SpellFinishWithReason(f) => self.finish(f.casting_id, now),
-            AnyMessage::SpellFailed(f) => self.finish(f.casting_id, now),
+            AnyMessage::SpellFinish(f) => self.finish(f.casting_id, Ending::LetGo, now),
+            AnyMessage::SpellFinishWithReason(f) => {
+                self.finish(f.casting_id, Ending::of(f.reason, f.unknown_c), now);
+            }
+            AnyMessage::SpellFailed(f) => self.finish(f.casting_id, Ending::of(f.reason, false), now),
             // Its last target gone, the cast is erased (`FUN_1405a5aa0`, `FUN_14053c8e0`).
-            AnyMessage::SpellTargetsRemoved(r) if units.cast(r.casting_id).is_none() => self.finish(r.casting_id, now),
+            AnyMessage::SpellTargetsRemoved(r) if units.cast(r.casting_id).is_none() => {
+                self.finish(r.casting_id, Ending::LetGo, now);
+            }
             // `FUN_14045ec90` ends the casts of a unit that dies.
             AnyMessage::UnitHealth(h) if units.get(h.unit_id).is_some_and(|u| u.dead) => self.finish_of(h.unit_id, now),
             AnyMessage::UnitDeathState(d) if units.get(d.unit_id).is_some_and(|u| u.dead) => {
@@ -438,7 +467,16 @@ impl GroundTelegraphs {
         }
     }
 
-    fn server_start(&mut self, id: u32, a: &[SpellPositionA], b: &[SpellPositionB], units: &Units, now: u32) {
+    #[allow(clippy::too_many_arguments)]
+    fn server_start(
+        &mut self,
+        id: u32,
+        a: &[SpellPositionA],
+        b: &[SpellPositionB],
+        units: &Units,
+        stage: &dyn Stage,
+        now: u32,
+    ) {
         let Some(cast) = units.cast(id) else { return };
         let mut live = Live {
             spell4_id: cast.spell4_id,
@@ -450,6 +488,7 @@ impl GroundTelegraphs {
             method: units.spells().get(cast.spell4_id).map_or(0, |s| s.cast_method),
             flags: units.spells().get(cast.spell4_id).map_or(0, |s| s.telegraph_flags),
             duration_ms: cast.duration_ms,
+            spell_duration_ms: units.spells().get(cast.spell4_id).map_or(0, |s| s.spell_duration_ms),
             started_ms: now,
             went_ms: now,
             stage: CastStage::Casting,
@@ -459,23 +498,27 @@ impl GroundTelegraphs {
             spawned: HashSet::new(),
         };
         live.take_places(a, b);
-        self.start(id, live, now);
+        self.start(id, live, stage, now);
     }
 
-    fn start(&mut self, id: u32, live: Live, now: u32) {
+    fn start(&mut self, id: u32, live: Live, stage: &dyn Stage, now: u32) {
         // A cast id used again: the old cast's telegraphs go (`FUN_140540c10`).
-        self.finish(id, now);
+        self.finish(id, Ending::Cut, now);
         self.casts.insert(id, live);
+        self.spawn(id, stage, now);
     }
 
     /// `FUN_14053e5a0` and `FUN_140546b70`: the telegraphs of the casting stage end, unless the spell is channeled.
-    fn go(&mut self, id: u32, phase: u8, now: u32) {
+    fn go(&mut self, id: u32, phase: u8, stage: &dyn Stage, now: u32) {
         let Some(live) = self.casts.get_mut(&id) else { return };
         (live.stage, live.phase, live.went_ms) = (CastStage::Executing, phase, now);
+        // The rows due now appear with the message: an instant cast's end can come before the next frame.
+        self.spawn(id, stage, now);
+        let Some(live) = self.casts.get_mut(&id) else { return };
         if live.method == method::CHANNELED {
             return;
         }
-        for t in self.shown.iter_mut().filter(|t| t.cast == id) {
+        for t in self.shown.iter_mut().filter(|t| t.cast == Some(id)) {
             if t.row.display & SHOW_EXECUTING == 0 && t.row.end_ms == 0 {
                 t.life.end(now);
                 live.spawned.remove(&t.row.id);
@@ -483,19 +526,27 @@ impl GroundTelegraphs {
         }
     }
 
-    fn finish(&mut self, id: u32, now: u32) {
-        if self.casts.remove(&id).is_some() {
-            self.shown.iter_mut().filter(|t| t.cast == id).for_each(|t| t.life.end(now));
+    /// `FUN_1405465f0`: each telegraph of the cast is let go of or fades out. **PROVISIONAL**: one the cast had marked
+    /// (`tel + 0x80`) fades out as well in the client; what marks it is not followed.
+    fn finish(&mut self, id: u32, ending: Ending, now: u32) {
+        if self.casts.remove(&id).is_none() {
+            return;
+        }
+        for t in self.shown.iter_mut().filter(|t| t.cast == Some(id)) {
+            t.cast = None;
+            if ending == Ending::Cut || t.row.end_ms == 0 || t.row.display & HELD_BY_CAST != 0 {
+                t.life.end(now);
+            }
         }
     }
 
     fn finish_of(&mut self, unit: u32, now: u32) {
         let of_unit: Vec<u32> = self.casts.iter().filter(|(_, c)| c.caster == unit).map(|(&id, _)| id).collect();
-        of_unit.into_iter().for_each(|id| self.finish(id, now));
+        of_unit.into_iter().for_each(|id| self.finish(id, Ending::Cut, now));
     }
 
     fn demo(&mut self, step: DemoStep, stage: &dyn Stage, now: u32) {
-        let DemoStep::Start(spell4_id, spell) = step else { return self.go(DEMO_CAST, 0, now) };
+        let DemoStep::Start(spell4_id, spell) = step else { return self.go(DEMO_CAST, 0, stage, now) };
         let (Some(player), Some(t)) = (stage.player(), &self.tables) else { return };
         let Some((at, yaw)) = stage.place(player) else { return };
         // The server sends a place per row with its offset and rotation in it.
@@ -515,6 +566,7 @@ impl GroundTelegraphs {
             method: spell.cast_method,
             flags: spell.telegraph_flags,
             duration_ms: spell.duration_ms(),
+            spell_duration_ms: spell.spell_duration_ms,
             started_ms: now,
             went_ms: now,
             stage: CastStage::Casting,
@@ -523,7 +575,7 @@ impl GroundTelegraphs {
             row_places: of_rows.collect(),
             spawned: HashSet::new(),
         };
-        self.start(DEMO_CAST, live, now);
+        self.start(DEMO_CAST, live, stage, now);
     }
 
     /// This frame's telegraphs. `units` is `None` in an offline world, `demo` what its demo cast just did.
@@ -542,36 +594,40 @@ impl GroundTelegraphs {
         self.advance(units, stage, now)
     }
 
-    fn advance(&mut self, units: Option<&Units>, stage: &dyn Stage, now: u32) -> Vec<TelegraphDraw> {
-        let Some(t) = &self.tables else { return Vec::new() };
-        for (&id, live) in &mut self.casts {
-            let (since_start, since_go) = (now.wrapping_sub(live.started_ms), now.wrapping_sub(live.went_ms));
-            for row in t.telegraphs.of(live.spell4_id) {
-                if live.spawned.contains(&row.id)
-                    || !row.shown(live.stage, Some(live.caster) == stage.player())
-                    || !row.due(live.stage, live.phase, since_start, since_go)
-                {
-                    continue;
-                }
-                let from = if row.has(flags::PHASE_RELATIVE) { live.went_ms } else { live.started_ms };
-                for (unit, at, yaw) in live.anchors(row, stage) {
-                    live.spawned.insert(row.id);
-                    log::debug!("cast {id}: telegraph {} (shape {}) at {at} yaw {yaw:.2}", row.id, row.shape);
-                    self.shown.push(Shown {
-                        row: *row,
-                        cast: id,
-                        caster: live.caster,
-                        method: live.method,
-                        flags: live.flags,
-                        unit,
-                        at,
-                        yaw,
-                        life: Life::new(from.wrapping_add(row.start_ms), now),
-                    });
-                }
+    /// The rows of cast `id` that are due appear (`FUN_140546e60`).
+    fn spawn(&mut self, id: u32, stage: &dyn Stage, now: u32) {
+        let (Some(t), Some(live)) = (&self.tables, self.casts.get_mut(&id)) else { return };
+        let (since_start, since_go) = (now.wrapping_sub(live.started_ms), now.wrapping_sub(live.went_ms));
+        for row in t.telegraphs.of(live.spell4_id) {
+            if live.spawned.contains(&row.id)
+                || !row.shown(live.stage, Some(live.caster) == stage.player())
+                || !row.due(live.stage, live.phase, since_start, since_go)
+            {
+                continue;
+            }
+            let from = if row.has(flags::PHASE_RELATIVE) { live.went_ms } else { live.started_ms };
+            for (unit, at, yaw) in live.anchors(row, stage) {
+                live.spawned.insert(row.id);
+                log::debug!("cast {id}: telegraph {} (shape {}) at {at} yaw {yaw:.2}", row.id, row.shape);
+                self.shown.push(Shown {
+                    row: *row,
+                    cast: Some(id),
+                    caster: live.caster,
+                    method: live.method,
+                    flags: live.flags,
+                    unit,
+                    at,
+                    yaw,
+                    life: Life::new(from.wrapping_add(row.start_ms), now),
+                });
             }
         }
+    }
 
+    fn advance(&mut self, units: Option<&Units>, stage: &dyn Stage, now: u32) -> Vec<TelegraphDraw> {
+        let ids: Vec<u32> = self.casts.keys().copied().collect();
+        ids.into_iter().for_each(|id| self.spawn(id, stage, now));
+        let Some(t) = &self.tables else { return Vec::new() };
         let (casts, settings) = (&self.casts, &self.settings);
         let mut draws = Vec::new();
         self.shown.retain_mut(|s| {
@@ -586,8 +642,11 @@ impl GroundTelegraphs {
                     None => s.life.end(now),
                 }
             }
-            let clock =
-                casts.get(&s.cast).map(|c| CastClock { started_ms: c.started_ms, duration_ms: c.duration_ms });
+            let clock = s.cast.and_then(|id| casts.get(&id)).map(|c| CastClock {
+                started_ms: c.started_ms,
+                duration_ms: c.duration_ms,
+                spell_duration_ms: c.spell_duration_ms,
+            });
             let caster = Caster::of(s.caster, s.row.beneficial(), s.flags, stage.player(), units);
             let quick = caster.player || caster.class == Class::Own;
             let Some(mut look) = s.life.step(now, &s.row, clock, s.method, quick, &t.looks) else { return false };
@@ -660,9 +719,29 @@ mod tests {
         x.sort_by(f32::total_cmp);
         assert_eq!(x, [1.0, 9.0]);
         // Neither shows while the spell executes: both fade, and are gone.
-        g.go(DEMO_CAST, 0, 1000);
+        g.go(DEMO_CAST, 0, &at(9.0), 1000);
         g.advance(None, &at(9.0), 1001);
         assert!((1002..1500).any(|t| g.advance(None, &at(9.0), t).is_empty()));
+    }
+
+    #[test]
+    fn an_instant_casts_telegraph_outlives_it() {
+        // *Dematerialize*'s row 2784: for the executing stage alone and 500 ms long; the cast is over within a frame.
+        let timed = TelegraphRow { end_ms: 500, display: SHOW_EXECUTING, ..row(1, target::CASTER, 0) };
+        let held = TelegraphRow { id: 2, display: SHOW_EXECUTING | HELD_BY_CAST, ..timed };
+        let stage = One(Some((Vec3::ZERO, 0.0)), HashMap::new());
+        let shown = |ending, until| {
+            let mut g = with_rows(vec![timed, held]);
+            g.demo(cast(), &stage, 0);
+            g.go(DEMO_CAST, 0, &stage, 1);
+            g.finish(DEMO_CAST, ending, 2);
+            g.advance(None, &stage, until).into_iter().count()
+        };
+        // Let go of, it runs on; the one held by its cast fades, as both do when the cast is cut short.
+        assert_eq!((shown(Ending::LetGo, 3), shown(Ending::Cut, 3)), (1, 0));
+        assert_eq!(shown(Ending::LetGo, 400), 1);
+        assert_eq!((Ending::of(8, false), Ending::of(8, true), Ending::of(11, false)),
+            (Ending::LetGo, Ending::Cut, Ending::Cut));
     }
 
     #[test]

@@ -5,8 +5,7 @@
 // The particle array is read as it is laid out (0x1C bytes, 7 words): position (3 × f32), velocity (4 × f16),
 // remaining and total life (i16 each), size × 255 (i16) and the spawn counter (u16).
 //
-// Not built yet: the texture blend (+0x984, t1 and t2), the +0x998 curves and the velocity kinds 3 and 4 (drawn as 1
-// and 2).
+// Not built yet: the +0x998 curves and the velocity kinds 3 and 4 (drawn as 1 and 2).
 
 struct Sample {
     // Colour curve A's RGB and the opacity.
@@ -57,6 +56,9 @@ struct Emitter {
     fogged: vec4<f32>,
     // The axes, in the world, that a quad of orientation 3 or 4 is turned in (`quad_axes`).
     axes: array<vec4<f32>, 3>,
+    // The texture blend over the life (0 none, 1 to t1 through the map t2, 2 the alpha gone through t2, 3 and 4 the
+    // same with no map), where in the life it starts, 1 / how much of it it takes, its sharpness.
+    blend: vec4<f32>,
 };
 
 struct Params {
@@ -85,7 +87,10 @@ struct Push {
 @group(0) @binding(2) var scene_depth: texture_depth_2d;
 @group(0) @binding(3) var linear_sampler: sampler;
 @group(1) @binding(0) var t0: texture_2d<f32>;
+// The normal map t4, or in texture blend 1, which no lit emitter has, the map t2.
 @group(2) @binding(0) var t4: texture_2d<f32>;
+// The texture blend's own: t1 in 1 and 3, the map t2 in 2.
+@group(3) @binding(0) var blend_texture: texture_2d<f32>;
 
 var<immediate> push: Push;
 
@@ -101,6 +106,8 @@ struct VsOut {
     @location(5) tangent: vec3<f32>,
     // The place in the world.
     @location(6) place: vec3<f32>,
+    // Its age, 0 to 1.
+    @location(7) age: f32,
 };
 
 // The sky's ambient on normal `v` in view space (FUN_140262d50's packing: scene.wgsl `irradiance_sh`).
@@ -327,6 +334,7 @@ fn vs_main(@builtin(vertex_index) vertex: u32, @builtin(instance_index) instance
     out.clip = params.projection * vec4<f32>(view, 1.0);
     out.uv = uv;
     out.colour = vec4<f32>(colour, alpha);
+    out.age = age;
     out.depth = -view.z;
     out.view = view;
     out.normal = normal;
@@ -339,8 +347,26 @@ fn vs_main(@builtin(vertex_index) vertex: u32, @builtin(instance_index) instance
 @fragment
 fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     let e = push.emitter;
-    var c = textureSample(t0, linear_sampler, in.uv) * in.colour;
+    var c = textureSample(t0, linear_sampler, in.uv);
     let map = textureSample(t4, linear_sampler, in.uv);
+    let other = textureSample(blend_texture, linear_sampler, in.uv);
+    let turn = params.emitters[e].blend;
+    if turn.x > 0.5 {
+        // ParticlePS keys 34, 66, 98 and 130.
+        var k = (in.age - turn.y) * turn.z;
+        if turn.x < 1.5 {
+            k = k / max(map.r, 1e-6);
+        } else if turn.x < 2.5 {
+            k = k / max(other.a, 1e-6);
+        }
+        k = saturate((saturate(k) - 0.5) * turn.w + 0.5);
+        if turn.x < 1.5 || turn.x > 2.5 && turn.x < 3.5 {
+            c = mix(c, other, k);
+        } else {
+            c.a = c.a * (1.0 - k);
+        }
+    }
+    c = c * in.colour;
     let light = params.emitters[e].light;
     var shine = 0.0;
     if light.x > 1.5 {

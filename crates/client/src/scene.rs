@@ -187,17 +187,29 @@ struct TextureAnimator {
 
 impl TextureAnimator {
     fn rows(&self, elapsed_ms: f32) -> [[f32; 4]; 2] {
-        texture_rows(&self.animation, self.play.track_time(elapsed_ms))
+        texture_rows(&self.animation, &[(self.play.track_time(elapsed_ms), 1.0)])
     }
 }
 
-/// The two rows of a layer's [`MaterialUniform::uv_transform`] for texture animation `a` at model time `t` ms.
-pub(crate) fn texture_rows(a: &openstar_vfs::m3::TextureAnimation, t: f32) -> [[f32; 4]; 2] {
-    // Scale 0 has no inverse: a texture shrunk to nothing is read far past its edge.
-    const LEAST: f32 = 1e-4;
-    let scale = if a.scale.is_empty() { Vec3::ONE } else { sample_vec3(&a.scale, t) };
-    let scale = Vec3::select(scale.abs().cmplt(Vec3::splat(LEAST)), Vec3::splat(LEAST), scale);
-    let m = Mat4::from_scale_rotation_translation(scale, sample_quat(&a.rotation, t), sample_vec3(&a.translation, t));
+/// The two rows of a layer's [`MaterialUniform::uv_transform`] for texture animation `a` with the sequences at `layers`
+/// (their model times, ms, and weights, the oldest first), each track mixed over them as a bone's are.
+///
+/// A scale of 0 on any axis has no inverse. The client divides by the matrix's determinant all the same (`FUN_1401afc20`),
+/// which leaves no coordinate a number, and a texture shrunk to nothing goes: the lines of the Medic's *Quantum Cascade*
+/// are gone 200 ms in, while their model plays for two seconds (`[capture]`). **PROVISIONAL**: here the layer is read at
+/// its texture's corner then, as a GPU takes a coordinate that is not a number for 0.
+pub(crate) fn texture_rows(a: &openstar_vfs::m3::TextureAnimation, layers: &[(f32, f32)]) -> [[f32; 4]; 2] {
+    let at = |t: f32| LocalTransform {
+        scale: if a.scale.is_empty() { Vec3::ONE } else { sample_vec3(&a.scale, t) },
+        rotation: sample_quat(&a.rotation, t),
+        translation: sample_vec3(&a.translation, t),
+    };
+    let Some(((first, _), newer)) = layers.split_first() else { return [[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0]] };
+    let l = newer.iter().fold(at(*first), |l, &(t, w)| if w > 0.0 { blend_transform(&l, &at(t), w) } else { l });
+    if l.scale.x * l.scale.y * l.scale.z == 0.0 {
+        return [[0.0; 4]; 2];
+    }
+    let m = Mat4::from_scale_rotation_translation(l.scale, l.rotation, l.translation);
     let flip = Mat4::from_cols(Vec4::X, -Vec4::Y, Vec4::Z, Vec4::new(0.0, 1.0, 0.0, 1.0));
     let uv = flip * m.inverse() * flip;
     let (r0, r1) = (uv.row(0), uv.row(1));
@@ -1782,7 +1794,7 @@ impl PropAnimator {
 /// `0x80` bones 5 and 10: without the turn, the main planet's shell showed
 /// as a jagged band across its lower left. The effect models' bones take the
 /// other modes too, and hand the turn down to their children
-/// ([`facing_world_transforms`]).
+/// ([`standing_transforms`]).
 fn billboard_bones(skin: &mut [Mat4], bones: &[Bone], world: Mat4, eye: Vec3, up: Vec3) {
     let inverse_world = world.inverse();
     for (m, bone) in skin.iter_mut().zip(bones) {
@@ -1843,28 +1855,32 @@ fn turned(flags: u16, s: Mat4, view: Option<View>) -> Option<Mat4> {
     Some(Mat4::from_cols((x * a).extend(0.0), (y * b).extend(0.0), (z * c).extend(0.0), s.w_axis))
 }
 
-/// [`blended_world_transforms`] of an effect model standing at `world`, with the bones that face the camera or stand
-/// upright turned ([`turned`]). Their children build on the turn: `FUN_140300fd0` drops a turned bone's pose, and takes
-/// it back from the skinning matrix (`FUN_1402f15d0`) for the first child that asks.
-pub(crate) fn facing_world_transforms(
-    bones: &[Bone], layers: impl IntoIterator<Item = (f32, f32)>, world: Mat4, view: Option<View>,
-) -> Vec<Mat4> {
-    held_world_transforms(bones, layers, world, view, &[])
+/// The local poses of a model whose bones play different sequences: bone `b` those of `sets[set_of(b)]`.
+pub(crate) fn mixed_locals(bones: &[Bone], sets: &[&[(f32, f32)]], set_of: impl Fn(&Bone) -> usize) -> Vec<LocalTransform> {
+    let pose = |layers: &&[(f32, f32)]| stacked_pose(bones, layers.iter().copied()).unwrap_or_else(|| local_pose(bones, None));
+    let mut poses: Vec<_> = sets.iter().map(pose).collect();
+    if poses.len() == 1 {
+        return poses.remove(0);
+    }
+    bones.iter().enumerate().map(|(i, b)| poses[set_of(b)][i]).collect()
 }
 
-/// [`facing_world_transforms`] with the bones whose id is in `held` standing where that says, in the world, whatever
-/// their tracks and parents (the instance's vtable `+0x1e8` and `+0x1f0`, bone `+0x10`, `FUN_140300fd0` from
-/// `0x140301c5c`). What is held is the bone's skinning matrix (`+0x338` is written with it, `0x140301cd7` and
-/// `0x140301d47`), so its inverse bind does not move it.
-pub(crate) fn held_world_transforms(
-    bones: &[Bone], layers: impl IntoIterator<Item = (f32, f32)>, world: Mat4, view: Option<View>, held: &[(u16, Mat4)],
+/// `locals` down the hierarchy of an effect model standing at `world`, with the bones that face the camera or stand
+/// upright turned ([`turned`]). Their children build on the turn: `FUN_140300fd0` drops a turned bone's pose, and takes
+/// it back from the skinning matrix (`FUN_1402f15d0`) for the first child that asks.
+///
+/// The bones whose id is in `held` stand where that says, in the world, whatever their tracks and parents (the
+/// instance's vtable `+0x1e8` and `+0x1f0`, bone `+0x10`, `FUN_140300fd0` from `0x140301c5c`). What is held is the
+/// bone's skinning matrix (`+0x338` is written with it, `0x140301cd7` and `0x140301d47`), so its inverse bind does not
+/// move it.
+pub(crate) fn standing_transforms(
+    bones: &[Bone], locals: &[LocalTransform], world: Mat4, view: Option<View>, held: &[(u16, Mat4)],
 ) -> Vec<Mat4> {
-    let locals = stacked_pose(bones, layers).unwrap_or_else(|| local_pose(bones, None));
     if held.is_empty() && bones.iter().all(|b| b.flags & FACING_FLAGS == 0) {
-        return compose_pose(bones, &locals);
+        return compose_pose(bones, locals);
     }
     let from_world = world.inverse();
-    compose_turned(bones, &locals, |bone, pose| {
+    compose_turned(bones, locals, |bone, pose| {
         let inverse_bind = Mat4::from_cols_array(&bone.inverse_bind);
         let bind = (inverse_bind.determinant() != 0.0).then(|| inverse_bind.inverse());
         if let Some((_, at)) = held.iter().find(|(id, _)| *id == bone.id) {
@@ -5480,7 +5496,7 @@ fn stacked_pose(bones: &[Bone], layers: impl IntoIterator<Item = (f32, f32)>) ->
 
 /// One bone's local scale, rotation and translation (before its parent's).
 #[derive(Clone, Copy)]
-struct LocalTransform {
+pub(crate) struct LocalTransform {
     scale: Vec3,
     rotation: Quat,
     translation: Vec3,
@@ -5558,7 +5574,7 @@ fn blend_transform(a: &LocalTransform, b: &LocalTransform, t: f32) -> LocalTrans
 
 /// Compose local transforms down the hierarchy into model-space bone
 /// matrices, honouring the bones' no-inherit flags.
-fn compose_pose(bones: &[Bone], locals: &[LocalTransform]) -> Vec<Mat4> {
+pub(crate) fn compose_pose(bones: &[Bone], locals: &[LocalTransform]) -> Vec<Mat4> {
     compose_changed(bones, locals, |_, _, _, _| None)
 }
 
@@ -6819,7 +6835,7 @@ mod tests {
             ..Default::default()
         };
         let u = |t: f32, x: f32| {
-            let [row, _] = texture_rows(&swipe, t);
+            let [row, _] = texture_rows(&swipe, &[(t, 1.0)]);
             row[0] * x + row[3]
         };
         // The texture's end, U 1, is at this much of the arc; what is past it holds the texture's edge.
@@ -6829,8 +6845,10 @@ mod tests {
         near(u(300.0, 0.7), 1.0);
         near(u(400.0, 0.8), 0.8 / (1.0 - 33.0 / 133.0));
         assert!(u(200.0, 1.0) > 19.0);
-        // Shrunk to nothing it stays a number.
-        assert!(u(500.0, 0.5).is_finite() && u(500.0, 0.5) > 1.0);
+        // Shrunk to nothing it is gone: all of it holds the texture's corner.
+        assert_eq!(texture_rows(&swipe, &[(500.0, 1.0)]), [[0.0; 4]; 2]);
+        // Two sequences are mixed before the texture is turned back.
+        near(texture_rows(&swipe, &[(200.0, 1.0), (300.0, 0.5)])[0][0], 1.0 / 0.375);
     }
 
     #[test]
@@ -7029,7 +7047,7 @@ mod tests {
         bones[1].parent = Some(0);
         let view = View { eye: Vec3::new(5.0, 1.0, 0.0), up: Vec3::Y };
         let child = |bones: &[Bone], world: Mat4, view| {
-            let pose = facing_world_transforms(bones, [], world, view);
+            let pose = standing_transforms(bones, &local_pose(bones, None), world, view, &[]);
             (world * pose[1]).w_axis.truncate()
         };
         // Its z to the camera, whichever way the model stands and at its size; as posed without a camera.

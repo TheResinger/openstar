@@ -29,7 +29,7 @@ use openstar_vfs::sky::blend::{self, Weights};
 use openstar_vfs::sky::{Sky, MAX_PARTICULATES};
 use openstar_vfs::FileSystem;
 
-use crate::particles::{FxModel, FxSim, FxSims, Layer};
+use crate::particles::{FxModel, FxSim, FxSims, Layers};
 use crate::scene::{EffectMeshDraw, FxDraw, View, NO_TINT};
 use crate::spell_fx::{FxLoader, Playing, Slot, SEQ_STAND};
 
@@ -201,8 +201,8 @@ impl Weather {
 }
 
 impl Playback {
-    fn layers(&self) -> [Layer; 1] {
-        [(self.sequence.time(), 1.0)]
+    fn layers(&self) -> Layers {
+        self.fx.layers([(self.sequence.time(), 1.0)], self.sequence.clock_ms)
     }
 
     /// Its emitters, faded by its opacity: the client multiplies the opacity curve's samples by the instance's.

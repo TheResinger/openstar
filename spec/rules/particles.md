@@ -210,7 +210,7 @@ are keyed from 10,000 ms, where their model's first sequence starts `[data]`.
 | `+0x978` | `u16` | **texture** (t0): index into the model's textures (instance `+0x420`, `0x18` each; header `+0x1C0` the count); out of range = none |
 | `+0x97C` | `f32` | the texture's **rotation** about its centre, radians (sample `π/2`), after the flips of `+0x980` / `+0x982` (`FUN_14032f8b0`, §11.7) |
 | `+0x980`, `+0x982` | `u16` | **flip U / V**: 1 = at random per particle; another non-zero value = always (pixel constant `−1`) |
-| `+0x984` | `u16` | **texture blend** (§9.3): 0 = none; 1 = blend from t0 to t1 over life through a dissolve map (t2); 2 = dissolve the alpha by t2 |
+| `+0x984` | `u16` | **texture blend** (§9.3): 0 = none; 1 = blend from t0 to t1 over life through a dissolve map (t2); 2 = dissolve the alpha by t2; 3 and 4 = the same two with no map |
 | `+0x988` / `+0x98C` | `f32` | the blend's life range (age `0..1`) |
 | `+0x990` | `f32` | the blend's sharpness |
 | `+0x994`, `+0x996`, `+0x99A` | `u16` | textures t1, t2 and t4 (`0xFFFF` = none) |
@@ -711,9 +711,20 @@ multiplied by `cb0[20].rgb`. Alpha is not tinted. A spell's effect model takes i
 | 2 | `c × (1 − f)`, alpha out | additive (`src × alpha + dst`) |
 | 3 | `0.5 + a × (lerp(c, 0.5, f) − 0.5)` | 2× multiply |
 
-- **Texture blend** (`+0x984`): `k = saturate((a − +0x988) / (+0x98C − +0x988) / t2)`, sharpened as
-  `saturate((k − 0.5) × +0x990 + 0.5)`. Mode 1 takes `lerp(t0, t1, k)` (dissolve map `t2.r`); mode 2 takes
-  `alpha × (1 − k)` (map `t2.a`).
+- **Texture blend** (`+0x984`, keys 34, 66, 98 and 130 unlit and additive; first of all, before the vertex colour): with `a`
+  the age and `x = (a − +0x988) / (+0x98C − +0x988)`,
+
+  | Mode | `k` | Result |
+  |---:|---|---|
+  | 1 | `saturate(x / t2.r)` | `lerp(t0, t1, k')`, all four parts |
+  | 2 | `saturate(x / t2.a)` | `t0` with its alpha × `(1 − k')` |
+  | 3 | `saturate(x)` | as 1 |
+  | 4 | `saturate(x)` | as 2 |
+
+  and `k' = saturate((k − 0.5) × +0x990 + 0.5)`. The maps are read at the particle's own UV. Modes 3 and 4 are sharpened too,
+  unlike a ribbon's (§11.8). `[data]` 1,811 emitters under `Art\FX` have one: 17 have mode 1, 409 mode 2, 1,378 mode 3
+  and 7 mode 4; none has an empty range, and none of mode 1 is lit. The splash of the Medic's Fissure
+  (`PBAE_SquatCube_*_V2_GRN.m3`) is mode 2: 50 quads that grow to some 28 m, eaten away by `Water_Splash_01.tex`.
 
 ### 9.4 Checked against the client
 

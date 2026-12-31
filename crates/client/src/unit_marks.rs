@@ -140,14 +140,14 @@ impl Run {
                 _ => Life::looped(&*fx),
             };
             let sims = fx.sims(self.id);
-            self.playing = Some((fx, sims, life));
+            self.playing = Some((fx, sims, life.seeded(self.id)));
         }
         let Some((fx, sims, life)) = &mut self.playing else { return true };
         if life.advance(dt_ms, &**fx).is_none() {
             return false;
         }
         self.world = world;
-        self.skin = fx.advance(sims, dt_ms, &life.layers(), world, None, None, Some(view));
+        self.skin = fx.advance(sims, dt_ms, &life.sampled(fx), world, None, None, Some(view));
         true
     }
 
@@ -164,7 +164,7 @@ impl Run {
 
     fn draw(&self, particles: &mut Vec<FxDraw>, meshes: &mut Vec<EffectMeshDraw>) {
         let Some((fx, sims, life)) = &self.playing else { return };
-        let layers = life.layers();
+        let layers = life.sampled(fx);
         particles.extend(fx.draws(sims, &layers, NO_TINT));
         if fx.has_mesh() && !self.skin.is_empty() {
             meshes.push(EffectMeshDraw { outline: None,

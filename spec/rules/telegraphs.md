@@ -88,7 +88,12 @@ There is **no standalone S2C telegraph packet** in `WildStar64.exe` (`FUN_1403ec
 | **`cast + 0x350`** (RB-tree) | `0x07FF` / `0x07FD` / `0x07F4` (`FUN_14053d890`) | **`positions_a[]`** | `SpellPositionA` map keyed by `unit_id` (`FUN_14054dd00`); anchors **Mode 3** (`flags & 0x1000`) telegraphs `[code]`. |
 | **`cast + 0x370`** (RB-tree) | `0x07FF` / `0x07FD` / `0x07F4` (`FUN_14053d890`) | **`positions_b[]`** | `SpellPositionB` map keyed by `(telegraph_damage_id, unit_id)` (`FUN_14054ddc0`); anchors **Mode 4** (`flags & 0x4000`) telegraphs `[code]`. |
 
-When [0x07FE SpellFinish](../protocol/0x07FE-SpellFinish.md), [0x07F9 SpellFinishWithReason](../protocol/0x07F9-SpellFinishWithReason.md), or [0x07FA SpellFailed](../protocol/0x07FA-SpellFailed.md) finishes/destroys the cast (`FUN_14053ff40` -> `FUN_140546730`, `FUN_14053c8e0`), all remaining telegraphs owned by that cast transition to fade-out state `2` (`tel + 0x24 = 2`) and are freed on the next world tick (`FUN_1403e85d0` -> `FUN_14054a080`) `[code]`.
+When [0x07FE SpellFinish](../protocol/0x07FE-SpellFinish.md), [0x07F9 SpellFinishWithReason](../protocol/0x07F9-SpellFinishWithReason.md), or [0x07FA SpellFailed](../protocol/0x07FA-SpellFailed.md) ends the cast (`FUN_14053e1b0` -> `FUN_14053ff40` -> `FUN_1405465f0`), each telegraph it still owns is either let go of or fades out (state `2`, `tel + 0x24 = 2`; freed by `FUN_1403e85d0` -> `FUN_14054a080`) `[code]`:
+
+- **Let go of**: with result 0, 7, 8 or 0xb9, a telegraph with a `telegraphTimeEndMs` of its own runs on to that end without the cast, unless its row has `displayFlags & 0x10` or it is marked (`tel + 0x80`). So an instant cast's telegraph outlives it: Dematerialize's (`TelegraphDamage` 2784, 500 ms, executing only) appears as 0x07F4 comes and stays its half second though 0x07FE comes at once `[code][capture]`.
+- **Faded out at once**: every other telegraph, and all of them with any other result or with 0x07F9's `unknown_c` set.
+
+**PROVISIONAL**: what sets `tel + 0x80` was not followed.
 
 ---
 
@@ -114,7 +119,7 @@ When [0x07FE SpellFinish](../protocol/0x07FE-SpellFinish.md), [0x07F9 SpellFinis
 | `+0x4c` | `phaseFlags` | `i32` | Phase bitmask (`-1` = all phases; otherwise bit `phase` matches `0x07F4.phase`, i.e. `phase 0 -> 0x01`, `phase 1 -> 0x02`, `phase 2 -> 0x04`, `phase 3 -> 0x08`, `phase 4 -> 0x10`: `FUN_140562560` tests `phaseFlags & (1 << p)`; across the tables, 4,550 of the 4,811 multiphase spells with phase-masked rows use no bit at or above their phase count) `[code][table]`. |
 | `+0x50` | `prerequisiteIdCaster` | `u32` | Optional `Prerequisite.tbl` ID evaluated on the caster in `FUN_140546e60`; 87 of the 9,739 visible rows have one `[code][table]`. |
 | `+0x54` | `spellThresholdRestrictionFlags` | `u32` | Not followed `[unproven]`. |
-| `+0x58` | `displayFlags` | `u32` | Stage & viewer filter (`0x01` local-player caster only, `0x02` non-local caster, **`0x04` show during `0x07FF`/`0x07FD` casting**, **`0x08` show during `0x07F4` executing**) `[code][table]`. |
+| `+0x58` | `displayFlags` | `u32` | Stage & viewer filter (`0x01` local-player caster only, `0x02` non-local caster, **`0x04` show during `0x07FF`/`0x07FD` casting**, **`0x08` show during `0x07F4` executing**, `0x10` ends with its cast, §1) `[code][table]`. |
 | `+0x5c` | `opacityModifier` | `u32` | `0`, `1`, `2` pick `GameFormula` `0x381` `datafloat0`, `01`, `02` (0.75, 0.5, 0.25); anything else (`-1` on most rows) draws in full (`FUN_14054ceb0`) `[code][table]`. |
 | `+0x60` | `displayGroup` | `u32` | Not followed `[unproven]`. |
 
@@ -260,7 +265,7 @@ Model to world: `T(anchor) * Ry(yaw) * T(-xOffset, yOffset, -zOffset) * Ry(rotat
 ### 6.2 Life and strength (`FUN_14054b1b0`, `FUN_14054dbc0`)
 
 1. **Fades.** In, full, out. A row with an end goes out `rampOut` before it and fades 0.1 to 1 and back over `max(ramp, 100)` ms; one without an end is at full strength until it goes. `opacityModifier` scales it.
-2. **Wave.** Progress is the age over the row's length, or over the cast's duration without an end. The wave runs out from the inner edge to the outer one, and past it for up to a fifth of the time it took while it dies out. It runs inward (reversed) for cast methods 1, 2, 3, 10 (`FUN_14054a430`) and flag `0x400000`, unless flag `0x200000`; those also come up in strength over the first 2 s, or half of a shorter duration: `clamp(log10(progress / min(0.5, 2000 / duration)) + 1, 0.1, 1)`.
+2. **Wave.** Progress is the age over the row's length, or over the cast's duration without an end; for cast method 10 without an end it is the telegraph's own age over `Spell4.spellDuration` (the 6 s of the Medic's Nullifier), 0 when that is -1 `[code][capture]`. The wave runs out from the inner edge to the outer one, and past it for up to a fifth of the time it took while it dies out. It runs inward (reversed) for cast methods 1, 2, 3, 10 (`FUN_14054a430`) and flag `0x400000`, unless flag `0x200000`; those also come up in strength over the first 2 s, or half of a shorter duration: `clamp(log10(progress / min(0.5, 2000 / duration)) + 1, 0.1, 1)`.
 3. **Flash.** 100 ms before completion the telegraph brightens for 100 ms, then falls over 10 ms (the player's own or a player's) or 300 ms. A telegraph with no foreseeable end flashes when it completes. Flag `0x2000000` turns the flash off, `0x1000000` the wave and the flash.
 4. **Highlight.** Flag `0x80000` or a reversed wave, unless `0x100000`: other tile textures, an edge that shakes by 0.25 m, and a pulse of `GameFormula` `0x418` `datafloat0` (2 per second) by `datafloat01` (0.1).
 
@@ -308,4 +313,4 @@ The class's own variable first: `spell.enemyTelegraphDisplay` (classes 0 and 3),
 
 ### 6.6 Not followed `[unproven]`
 
-A charged spell's wave (method 7 has a ramp texture per tier), the progress of methods 2 and 10, the highlight of `FUN_14054ae10` (§2.3), and a display's own `hitRadius`.
+A charged spell's wave (method 7 has a ramp texture per tier), the progress of method 2, the highlight of `FUN_14054ae10` (§2.3), and a display's own `hitRadius`.

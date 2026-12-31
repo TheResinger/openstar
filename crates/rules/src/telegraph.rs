@@ -6,7 +6,7 @@
 //! - [`Life`]: the fades, the wave and the flash at the end (`FUN_14054b1b0`).
 //! - [`Class`] and [`COLOUR_SETS`]: whose telegraph it is and its colour (`FUN_14054cf70`, `FUN_140548db0`).
 //!
-//! **PROVISIONAL**: a charged spell's wave (method 7, one ramp per tier), the progress of methods 2 and 10, and the
+//! **PROVISIONAL**: a charged spell's wave (method 7, one ramp per tier), the progress of method 2, and the
 //! highlight of an interruptible multiphase cast (`FUN_14054ae10`) are not followed; those telegraphs use the plain
 //! wave over their duration. A row's `prerequisiteIdCaster` is not checked.
 
@@ -53,6 +53,8 @@ const SHOW_OWN: u32 = 1;
 const SHOW_OTHERS: u32 = 2;
 const SHOW_CASTING: u32 = 4;
 pub const SHOW_EXECUTING: u32 = 8;
+/// It ends with its cast, even when it has an end of its own (`FUN_1405465f0`).
+pub const HELD_BY_CAST: u32 = 0x10;
 
 /// `Spell4Base.telegraphFlagsEnum` (`tel + 0x8c`): the telegraph is an ally's when its row is beneficial and an enemy
 /// creature's when not, whoever casts it (`FUN_14054cf70`), as a mine's is.
@@ -376,6 +378,8 @@ enum Flash {
 pub struct CastClock {
     pub started_ms: u32,
     pub duration_ms: u32,
+    /// `Spell4.spellDuration`, `u32::MAX` for one that lasts until it is ended.
+    pub spell_duration_ms: u32,
 }
 
 /// How a telegraph is drawn this frame.
@@ -463,8 +467,15 @@ impl Life {
             if length > 0 {
                 progress = age as f32 / length as f32;
             } else if let Some(c) = cast {
-                duration = c.duration_ms;
-                progress = if duration == 0 { 1.0 } else { since(c.started_ms) as f32 / duration as f32 };
+                // One of a lasting cast runs for the spell's own duration, from when it appeared (`FUN_14054b1b0`).
+                let lasting = cast_method == method::AURA;
+                let from = if lasting { self.started_ms } else { c.started_ms };
+                duration = if lasting { c.spell_duration_ms } else { c.duration_ms };
+                progress = match duration {
+                    0 => 1.0,
+                    u32::MAX if lasting => 0.0,
+                    d => since(from) as f32 / d as f32,
+                };
             }
             if progress >= 1.0 && self.complete_ms.is_none() {
                 self.complete_ms = Some(now);
@@ -710,7 +721,7 @@ mod tests {
     fn one_with_no_end_lasts_as_long_as_its_cast() {
         let r = row(0, &[5.0]);
         let mut life = Life::new(0, 0);
-        let cast = Some(CastClock { started_ms: 0, duration_ms: 2000 });
+        let cast = Some(CastClock { started_ms: 0, duration_ms: 2000, spell_duration_ms: 0 });
         assert_eq!(life.step(1000, &r, cast, 0, true, &Looks::default()).unwrap().wave, 0.5);
         life.end(1010);
         assert!(life.step(1010, &r, None, 0, true, &Looks::default()).is_none());
@@ -718,6 +729,22 @@ mod tests {
         let mut life = Life::new(0, 0);
         let look = life.step(500, &r, cast, method::CHANNELED, true, &Looks::default()).unwrap();
         assert_eq!(look.wave, 0.75);
+    }
+
+    #[test]
+    fn one_of_a_lasting_cast_runs_for_the_spells_duration() {
+        // *Nullifier*'s field (Spell4 58868): no cast time, a duration of 6 s and a row without an end.
+        let r = row(0, &[5.0]);
+        let run = |spell_duration_ms, now| {
+            let cast = Some(CastClock { started_ms: 0, duration_ms: 0, spell_duration_ms });
+            let mut life = Life::new(1000, 1000);
+            life.step(1000, &r, cast, method::AURA, true, &Looks::default()).unwrap();
+            life.step(now, &r, cast, method::AURA, true, &Looks::default()).unwrap()
+        };
+        // Halfway, the wave running inward.
+        assert_eq!((run(6000, 4000).wave, run(6000, 4000).wave_strength), (0.5, 1.0));
+        // One without an end stays at its start.
+        assert_eq!(run(u32::MAX, 60_000).wave, 1.0);
     }
 
     #[test]
