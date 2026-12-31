@@ -3,6 +3,9 @@ title: The ActionBarButton's Paint, States and Mouse (icon, key, count, refusals
 status: derived
 date: 2026-12-26
 client_functions:
+  - FUN_1405a4b80
+  - FUN_1403a8000
+  - FUN_140565020
   - FUN_14039a040
   - FUN_1405c8130
   - FUN_140398400
@@ -83,6 +86,28 @@ The control draws the key under its icon itself. The stock ActionBarFrame addon 
 - Without a shortcut (`FUN_1406c5440`) only `FUN_1406c72a0` runs: no icon, key or count.
 - Otherwise: the icon (`+0x708`) and its overlays over the content rect, then `FUN_1406c6db0` (§3, §4),
   `FUN_1406c7370` and `FUN_1406c72a0`.
+
+## 1a. The spell a button is `[code]`
+
+An ability shortcut (types 4 and `0xd`) keeps a `Spell4Base` id (`+0x118`). `FUN_1405a4b80(ability, switched)` gives the
+spell it is at the moment:
+
+1. The ability's `Spell4` at its tier in the current spec (`FUN_1403bad30`; none when the Ability Book lacks it).
+2. With `switched` set and `Spell4.spell4IdPetSwitch` (`+0x194`) not 0, it looks in the pet map (`world + 0x6fa0`) for a pet
+   summoned by that very `Spell4` (`FUN_1403a8000`, [0x0068](../protocol/0x0068-PetSpawned.md)).
+3. If one lives, the spell is the ability of the switch spell's `Spell4Base` at **its** tier in the Ability Book
+   (`FUN_140565020`), not the row the column names. When the book lacks that ability the summon stays.
+
+- `switched` is 1 for the refresh (`FUN_1405c8600`: icon, prompts, charges), the state and the cooldown, the activate
+  (`FUN_1405c9900`), the press and the cast (`FUN_1403bd3d0`, `FUN_1403bd6d0`), the cast check (`FUN_14039a040`) and an
+  AbilityItemWindow's tooltip (`FUN_1406da6a0`). `ActionBarButton:GetContent` passes 0 for its `spell`, so it stays the summon.
+- `FUN_1405645b0`, which gives the icon, makes the same switch.
+- The request still names the summon's place in the ability list; the server casts the pet's ability for it.
+- `[table]` 43 `Spell4` rows have the column set. The Engineer's four bots do at every tier: Artillerybot (base 27002) with
+  34051, Bruiserbot (27082) with 21192, Repairbot (26998) with 21307, Diminisherbot (27021) with 47569. Their summons ask for
+  prerequisite 23199, which fails with two bots out; the bots' abilities do not ask for it.
+
+Openstar: `Units::pet_switched` (`crates/lua/src/pet.rs`), used by `Units::ability_by_base`.
 
 ## 2. The content rect (`FUN_1406c5d70`) `[code]`
 

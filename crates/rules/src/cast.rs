@@ -89,6 +89,9 @@ pub struct SpellCast {
     pub description_text_id: u32,
     /// `Spell4.prerequisiteIdCasterCast` (`+0x16c`): what a tooltip says of an item spell its user cannot cast.
     pub caster_prerequisite: u32,
+    /// `Spell4.spell4IdPetSwitch` (`+0x194`): the spell the ability casts instead while the pet this one summoned lives
+    /// (`FUN_1405a4b80`; 0 for none).
+    pub pet_switch: u32,
     /// `Spell4Base.localizedTextIdLASTierPoint`, spell text record `+0x38` (`FUN_14055e180`;
     /// `strAbilityPerTierPointDescription`).
     pub las_tier_point_text_id: u32,
@@ -369,6 +372,7 @@ impl SpellCasts {
         let las_tier = column(spell4, "localizedTextIdLASTier")?;
         let tooltip = column(spell4, "localizedTextIdActionBarTooltip")?;
         let caster_prerequisite = spell4.column_index("prerequisiteIdCasterCast");
+        let pet_switch = spell4.column_index("spell4IdPetSwitch");
         let tooltip_cast_time = column(spell4, "tooltipCastTime")?;
         let cast_info = column(spell4, "localizedTextIdTooltipCastInfo")?;
         let cost_info = column(spell4, "localizedTextIdTooltipCostInfo")?;
@@ -432,6 +436,7 @@ impl SpellCasts {
                     las_tier_text_id: spell4.u32(r, las_tier),
                     description_text_id: spell4.u32(r, tooltip),
                     caster_prerequisite: caster_prerequisite.map_or(0, |c| spell4.u32(r, c)),
+                    pet_switch: pet_switch.map_or(0, |c| spell4.u32(r, c)),
                     las_tier_point_text_id: b.las_tier_point_text_id,
                     spell_type: b.spell_type,
                     tooltip_cast_time_ms: spell4.u32(r, tooltip_cast_time),

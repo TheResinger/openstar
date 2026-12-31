@@ -261,7 +261,7 @@ impl Units {
             // spell not known fails whatever the comparison, and so does another unit.
             // **PROVISIONAL**: a path ability's own tier (`FUN_1403bad30`) is not told apart.
             233 => Some(self.player() == Some(unit) && self.spells.get(e.object).is_some_and(|wanted| {
-                let tier = self.ability_by_base(wanted.base_id).and_then(|(_, now)| Some(self.spells.get(now)?.tier));
+                let tier = self.ability_at_tier(wanted.base_id).and_then(|(_, now)| Some(self.spells.get(now)?.tier));
                 tier.is_some_and(|tier| equality(e.comparison, tier >= wanted.tier))
             })),
             // The same of both units (`0x1404a2a79`), each by the comparison.

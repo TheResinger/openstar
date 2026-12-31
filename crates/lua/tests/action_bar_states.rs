@@ -10,8 +10,8 @@ use openstar_lua::openstar_rules::{EffectTimings, Formulas, SpellCast, SpellCast
 use openstar_lua::openstar_ui::tree::ShortcutState;
 use openstar_lua::openstar_ui::{UiFiles, UiResources, WindowTree};
 use openstar_lua::openstar_wire::{
-    AbilityCharges, ActionSet, ActionSetEntry, AnyMessage, CharacterInitialize, CharacterInitializeItem, ItemAdd,
-    ItemLocation, ItemRecord, ItemStackCount, RegisterWorldUnit, SpellCooldown, SpellEffectInfo, SpellFinish,
+    AbilityCharges, AbilityUpdate, ActionSet, ActionSetEntry, AnyMessage, CharacterInitialize, CharacterInitializeItem, ItemAdd,
+    ItemLocation, ItemRecord, ItemStackCount, PetDespawned, PetSpawned, RegisterWorldUnit, SpellCooldown, SpellEffectInfo, SpellFinish,
     SpellFinishWithReason, SpellGo, SpellStart, SpellTargetInfo, UnitIndexedValue,
 };
 use openstar_lua::item::{ItemData, ItemDef, ItemSpecialRow};
@@ -30,6 +30,9 @@ const GHOSTLY: (u32, u32) = (530, 5301);
 const BOLSTER: (u32, u32) = (540, 5401);
 const BASH: (u32, u32) = (550, 5501);
 const GAMMA: (u32, u32) = (560, 5601);
+/// A bot's summon, which asks for stealth here so that it is refused, and the bot's ability at two tiers.
+const SUMMON: (u32, u32) = (580, 5801);
+const BLITZ: (u32, [u32; 2]) = (590, [5901, 5902]);
 /// `Class.tbl` 4.
 const MEDIC: u32 = 4;
 /// An effect of type 90 that gives Mines three charges more.
@@ -53,6 +56,7 @@ impl UiFiles for Files {
                 <Control Class="ActionBarButton" Name="Bolster" ContentType="LASBar" ContentId="4"/>
                 <Control Class="ActionBarButton" Name="Bash" ContentType="LASBar" ContentId="5"/>
                 <Control Class="ActionBarButton" Name="Gamma" ContentType="LASBar" ContentId="6"/>
+                <Control Class="ActionBarButton" Name="Summon" ContentType="LASBar" ContentId="7"/>
                 <Control Class="ActionBarButton" Name="Potion" ContentType="GCBar" ContentId="27"/>
             </Form></Forms>"#
                 .to_vec()
@@ -85,12 +89,18 @@ impl Bar {
             (BASH.1, SpellCast { target_type: 2, ..spell(BASH) }),
             (GAMMA.1, SpellCast { target_type: 2, innate_costs: [(18, 1), (0, 0)], ..spell(GAMMA) }),
             (MINES.1, SpellCast { charges: [2, 10_000, 1], ..spell(MINES) }),
+            (SUMMON.1, SpellCast { pet_switch: BLITZ.1[0], caster_prerequisite: IN_STEALTH, target_type: 2, ..spell(SUMMON) }),
+            (BLITZ.1[0], SpellCast { target_type: 1, ..spell((BLITZ.0, 0)) }),
+            (BLITZ.1[1], SpellCast { target_type: 1, tier: 2, ..spell((BLITZ.0, 0)) }),
             (DRINK, SpellCast { base_id: 570, tier: 1, ..Default::default() }),
         ]);
-        for (base, id) in [STRIKE, HEAL, MINES, GHOSTLY, BOLSTER, BASH, GAMMA] {
+        for (base, id) in [STRIKE, HEAL, MINES, GHOSTLY, BOLSTER, BASH, GAMMA, SUMMON] {
             spells.add_tier(base, 1, id);
             spells.set_icon(base, "Icon");
         }
+        spells.add_tier(BLITZ.0, 1, BLITZ.1[0]);
+        spells.add_tier(BLITZ.0, 2, BLITZ.1[1]);
+        spells.set_icon(BLITZ.0, "Blitz");
         spells.add_conditions(43, 0x4E1, 0);
         spells.add_conditions(2, 0x6ED, 0);
         spells.add_conditions(13, 0xE1, 1);
@@ -127,7 +137,7 @@ impl Bar {
             units.update(unit_id, |u| u.dead = false);
         }
         units.set_player(Some(PLAYER));
-        let slots = [(0, STRIKE), (1, HEAL), (2, MINES), (3, GHOSTLY), (4, BOLSTER), (5, BASH), (6, GAMMA)];
+        let slots = [(0, STRIKE), (1, HEAL), (2, MINES), (3, GHOSTLY), (4, BOLSTER), (5, BASH), (6, GAMMA), (7, SUMMON)];
         let item = |(slot, (item_id, _)): (u32, (u32, u32))| CharacterInitializeItem {
             record: ItemRecord { item_id, location: ItemLocation { location: 4, slot }, ..Default::default() },
             reason: 0,
@@ -523,4 +533,41 @@ fn the_potion_shows_how_many_are_left_and_its_cooldown() {
     bar.units.set_clock(13_000);
     bar.state("Strike");
     assert_eq!(cooldown("Strike"), (0.25, "6s".to_owned()));
+}
+
+/// `FUN_1405a4b80`: while the pet an ability summoned lives, its button is the pet's ability, at the tier the Ability Book has.
+#[test]
+fn a_summons_button_is_its_pets_ability_while_the_pet_lives() {
+    let bar = Bar::new();
+    let icon = || {
+        bar.rt.update(0.0);
+        let mut out = String::new();
+        bar.tree.borrow_mut().for_each_window_mut(|_, w| {
+            if w.name == "Summon" {
+                out = w.shortcut_icon.clone();
+            }
+        });
+        out
+    };
+    let spawned = |pet_unit_id, pet_spell_or_object_id| {
+        let m = PetSpawned { pet_unit_id, pet_spell_or_object_id, ..Default::default() };
+        bar.units.apply(&AnyMessage::PetSpawned(m));
+    };
+    assert_eq!((icon().as_str(), bar.press(7)), ("Icon", 0), "the summon itself is refused");
+    // Another spell's pet changes nothing, nor does this one's while the book lacks the pet's ability.
+    spawned(90, STRIKE.1);
+    spawned(91, SUMMON.1);
+    assert_eq!(icon(), "Icon");
+    let known = AbilityUpdate { spell4_base_id: BLITZ.0, tier: 2, spec_index: 0, known: true };
+    bar.units.apply(&AnyMessage::AbilityUpdate(known));
+    assert_eq!(icon(), "Blitz");
+    bar.units.update(PLAYER, |u| u.target = FOE);
+    bar.units.drain_requests();
+    bar.units.action_bar_key(7, true, Default::default(), 0);
+    // The request names the summon's place in the ability list, and the pet ability's target.
+    let sent = bar.units.drain_requests();
+    let [ClientRequest::AbilityButton(b)] = &sent[..] else { panic!("{sent:?}") };
+    assert_eq!((b.ability_index, b.target_unit_id, b.pressed), (7, FOE, true));
+    bar.units.apply(&AnyMessage::PetDespawned(PetDespawned { pet_unit_id: 91 }));
+    assert_eq!(icon(), "Icon");
 }

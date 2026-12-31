@@ -38,7 +38,7 @@
 //!   player's pets, as Carbine's documentation has it) and the stance's mask (`DAT_140b6a874`), if that is 1 to 31.
 //!   **PROVISIONAL**: the table is taken as the other way round of `DAT_140b6a860`, and a stance past it as having none.
 //!
-//! **PROVISIONAL / not modelled**: the pet map's spell id; the shortcuts' other state (icons, spells); a unit spell slot (type 10) is kept whether or not its spell resolves,
+//! **PROVISIONAL / not modelled**: the shortcuts' other state (icons, spells); a unit spell slot (type 10) is kept whether or not its spell resolves,
 //! which cannot change `GetPetDismissCommand` (the bar's command slots carry the same unit id); the player's own
 //! spell copies (`FUN_1405a5b90`), the static spell is used.
 
@@ -75,7 +75,7 @@ const SUMMON_WINDOW_MS: u32 = 3000;
 /// An entry of the pet map.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 struct PetEntry {
-    /// `+0x00`: 0x0068's 18-bit id.
+    /// `+0x00`: 0x0068's 18-bit id, the `Spell4` that summoned the pet.
     id: u32,
     /// `+0x04`: the valid stance mask.
     valid_stances: u32,
@@ -162,6 +162,21 @@ impl Units {
         }
         let arg = self.unit_arg(m.pet_unit_id);
         self.fire("PetStanceChanged", vec![arg]);
+    }
+
+    /// The spell an ability that casts `spell4_id` at its tier casts now (`FUN_1405a4b80` with 1, `FUN_140565020`): while
+    /// a pet summoned by that very `Spell4` lives (`FUN_1403a8000`), the ability of `Spell4.spell4IdPetSwitch`'s base at
+    /// its tier in the Ability Book. The summon itself when the book lacks that ability.
+    pub(crate) fn pet_switched(&self, spell4_id: u32) -> u32 {
+        let switch = self.spells.get(spell4_id).map_or(0, |s| s.pet_switch);
+        if switch == 0 || !self.pets.borrow().pets.values().any(|p| p.id == spell4_id) {
+            return spell4_id;
+        }
+        let bot_ability = self.spells.get(switch).and_then(|s| {
+            let tier = crate::ability_book::record_tier(self, s.base_id)?;
+            self.spells.spell4_for(s.base_id, tier)
+        });
+        bot_ability.unwrap_or(spell4_id)
     }
 
     /// `FUN_14050a030`: pet `unit`'s valid stance mask.
