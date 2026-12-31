@@ -102,6 +102,10 @@ pub struct Model {
     /// a [`RenderState`] in the header itself, from `0x100` on (`FUN_140300fd0`, `FUN_140305c20`,
     /// `spec/rules/spell-animation.md` §5.4). `None` for the nearly all that have none.
     pub overlay: Option<Box<RenderState>>,
+    /// How strongly each global sequence ([`GLOBAL_SEQUENCES`]) plays over the others on the bones that take it
+    /// ([`RenderState::global_bit`]): the header's byte tracks from `0x20` on, 24 bytes each (`FUN_1402f02e0`,
+    /// `spec/rules/spell-animation.md` §5.6).
+    pub global_weights: [Vec<(u32, u8)>; 4],
     /// The skins that dissolve the submeshes or draw a glow over them (header slot `0x560`, see [`Skin`]).
     pub skins: Vec<Skin>,
     /// The lights the model carries (header slot `0x318`, see [`Light`]).
@@ -211,6 +215,8 @@ pub struct RenderState {
     pub flags: u16,
     /// `+0x02`: the record whose evaluated state this one builds on; one past the records for the instance's own.
     pub parent: u16,
+    /// `+0x04`: the bone whose sequences its tracks are sampled at (`FUN_1402f53ad`).
+    pub bone: u16,
     /// `+0x08`: colour (packed `u32`, bytes / 255), multiplied into the parent's.
     pub colour: Vec<(u32, [u8; 4])>,
     /// `+0x20`: colour (packed `u32`), added to the parent's.
@@ -229,7 +235,16 @@ pub struct RenderState {
     pub value_b0: f32,
 }
 
+/// The sequences a model plays by itself over whatever else it plays: `Global_Sequence_1..4` (`ModelSequence.tbl`, the
+/// ids at `0x140b63958`).
+pub const GLOBAL_SEQUENCES: [u16; 4] = [7504, 7505, 7506, 7507];
+
 impl RenderState {
+    /// The bit of [`flags`](Self::flags) with which its bones take global sequence `i` ([`GLOBAL_SEQUENCES`]).
+    pub const fn global_bit(i: usize) -> u16 {
+        8 << i
+    }
+
     /// Whether it has no track, and so leaves its parent's state as it is (the rim's exponent aside).
     pub fn changes_nothing(&self) -> bool {
         self.colour.is_empty() && self.add.is_empty() && self.scalar_38.is_empty() && self.scalar_50.is_empty()
@@ -256,12 +271,14 @@ pub struct SpawnTables {
 /// at `+0x08` (`FUN_140306eb0`, default 1), rotation at `+0x38`
 /// (`FUN_140307280`, default identity) and translation at `+0x68`
 /// (`FUN_140307720`, default 0). The track after each (`+0x20`, `+0x50`,
-/// `+0x80`) blends further sequences in and is not read. The client builds
+/// `+0x80`) lays the model's poses over it and is not read. The client builds
 /// `M = scale · rotation · translation` (row vectors) and gives a layer
 /// `D · M⁻¹ · D` (`FUN_1401afc20` inverts; `D` maps v to 1 − v,
 /// `DAT_140dc0d60`), after the layer's UV-mode matrix (`FUN_1403283c0`).
 #[derive(Debug, Clone, Default)]
 pub struct TextureAnimation {
+    /// `+0x00`: the bone whose sequences its tracks are sampled at (`FUN_1402f53ad`).
+    pub bone: u32,
     pub scale: Vec<(u32, [f32; 3])>,
     pub rotation: Vec<(u32, [f32; 4])>,
     pub translation: Vec<(u32, [f32; 3])>,
@@ -755,7 +772,7 @@ pub struct Material {
 impl Material {
     /// [`Material::type_id`] of a decal: the client does not draw its submesh but what is in view within 4 units of the
     /// submesh's plane, coloured by its layers (`FUN_140310f70`, `0x14032af00`, `DecalPS`; `spec/rules/spell-animation.md`
-    /// §5.5).
+    /// §5.6).
     pub const DECAL: u32 = 2;
 
     /// The `ModelPS` layer-combine family for [`Material::combine`]
@@ -1049,6 +1066,8 @@ const CAMERA_RECORD_SIZE: usize = 56;
 const CAMERA_FOV_TRACK: usize = 0x10;
 const HEADER_MIDDLE: usize = 0x388;
 const HEADER_DRAUGHT: usize = 0x38C;
+/// [`Model::global_weights`].
+const HEADER_GLOBAL_WEIGHTS: usize = 0x20;
 const HEADER_AABB_MIN: usize = 0x390;
 const HEADER_AABB_MAX: usize = 0x3A0;
 
@@ -1268,6 +1287,7 @@ impl Model {
                 Vec::new()
             }),
             overlay: read_overlay(bytes),
+            global_weights: std::array::from_fn(|i| byte_track(bytes, HEADER_SIZE, HEADER_GLOBAL_WEIGHTS + i * 24)),
             lights: read_lights(bytes, bone_count).unwrap_or_else(|e| {
                 log::warn!("m3: lights unreadable: {e}");
                 Vec::new()
@@ -1832,6 +1852,7 @@ fn read_texture_animations(bytes: &[u8]) -> Result<Vec<TextureAnimation>> {
         .map(|i| {
             let r = data + i * TEXTURE_ANIMATION_RECORD_SIZE;
             Ok(TextureAnimation {
+                bone: u32_at(bytes, r)?,
                 scale: read_half3_track(bytes, nested, r + 0x08)?,
                 rotation: read_quat_track(bytes, nested, r + 0x38)?,
                 translation: read_vec3_track(bytes, nested, r + 0x68)?,
@@ -1992,6 +2013,7 @@ fn read_render_states(bytes: &[u8]) -> Result<Vec<RenderState>> {
             Ok(RenderState {
                 flags: u16_at(bytes, r)?,
                 parent: u16_at(bytes, r + 2)?,
+                bone: u16_at(bytes, r + 4)?,
                 colour: colour_track(r + 0x08),
                 add: colour_track(r + 0x20),
                 scalar_38: bytes_track(r + 0x38),

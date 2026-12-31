@@ -45,6 +45,21 @@ pub struct ParticleDraw {
     pub texture: Option<(String, Arc<Levels>)>,
     /// The normal map (t4) of an emitter lit by one ([`crate::particles::Lighting::normal_map`]).
     pub normal_map: Option<(String, Arc<Levels>)>,
+    /// The textures of the look's texture blend ([`crate::particles::TextureBlend`]): t1 and the map t2.
+    pub blend_textures: [Option<(String, Arc<Levels>)>; 2],
+}
+
+impl ParticleDraw {
+    /// The textures of the shader's sets 1 to 3. The blend that takes both of its textures has the normal map's place
+    /// for its map: no lit emitter of the shipped effects has it, and four sets are all a device must allow.
+    fn sets(&self) -> [&Option<(String, Arc<Levels>)>; 3] {
+        let [t1, t2] = &self.blend_textures;
+        match self.look.texture_blend.map_or(0, |b| b.mode) {
+            1 => [&self.texture, t2, t1],
+            2 => [&self.texture, &self.normal_map, t2],
+            _ => [&self.texture, &self.normal_map, t1],
+        }
+    }
 }
 
 /// The constant the draw uses for an instance with no tint (`FUN_140315e90`).
@@ -87,6 +102,7 @@ struct GpuEmitter {
     target: [f32; 4],
     fogged: [f32; 4],
     axes: [[f32; 4]; 3],
+    blend: [f32; 4],
 }
 
 /// `particle.wgsl` `Params`, without the emitters.
@@ -146,9 +162,10 @@ impl GpuEmitter {
             flip: [v.flip[0], v.flip[1], 0.0, 0.0],
         });
         // How it is lit: 0 not at all, 1 per vertex, 2 by its normal map, 3 with a specular too. An emitter whose
-        // normal map did not load is lit per vertex.
+        // normal map did not load, or gave its place up ([`ParticleDraw::sets`]), is lit per vertex.
+        let mapped = draw.normal_map.is_some() && look.texture_blend.is_none_or(|b| b.mode != 1);
         let light = look.lighting.map(|l| {
-            let kind = match (l.normal_map && draw.normal_map.is_some(), l.specular) {
+            let kind = match (l.normal_map && mapped, l.specular) {
                 (false, _) => 1.0,
                 (true, None) => 2.0,
                 (true, Some(_)) => 3.0,
@@ -176,6 +193,7 @@ impl GpuEmitter {
             target: spherical.map_or([0.0; 4], |([x, y, z], turn)| [x, y, z, turn]),
             fogged: [flag(look.fogged), if look.space_size > 0.0 { 1.0 / look.space_size } else { 0.0 }, 0.0, 0.0],
             axes: [draw.axes.x_axis, draw.axes.y_axis, draw.axes.z_axis].map(|a| a.extend(0.0).to_array()),
+            blend: look.texture_blend.map_or([0.0; 4], |b| [f32::from(b.mode), b.start, b.rate, b.sharpness]),
         }
     }
 }
@@ -285,7 +303,7 @@ impl ParticlePass {
                 &vk::DescriptorSetLayoutCreateInfo::default().bindings(&texture_bindings),
                 None,
             )?;
-            let layouts = [pass.frame_layout, pass.texture_layout, pass.texture_layout];
+            let layouts = [pass.frame_layout, pass.texture_layout, pass.texture_layout, pass.texture_layout];
             pass.layout = device.create_pipeline_layout(
                 &vk::PipelineLayoutCreateInfo::default().set_layouts(&layouts).push_constant_ranges(&push),
                 None,
@@ -571,7 +589,8 @@ impl Scene {
                     (Range::Particles { emitter, first, count }, FxDraw::Particles(draw)) if count > 0 => {
                         let pipeline = pass.pipelines[draw.look.blend.min(3) as usize];
                         device.cmd_bind_pipeline(cb, vk::PipelineBindPoint::GRAPHICS, pipeline);
-                        let sets = [frame_set, texture(&draw.texture), texture(&draw.normal_map)];
+                        let [t0, t4, blend] = draw.sets().map(texture);
+                        let sets = [frame_set, t0, t4, blend];
                         bind(pass.layout, &sets, GpuPush { emitter, first });
                         device.cmd_draw(cb, 4, count, 0, 0);
                     }
@@ -706,6 +725,7 @@ mod tests {
         assert_eq!(offset("Emitter", "light"), std::mem::offset_of!(GpuEmitter, light));
         assert_eq!(offset("Emitter", "specular"), std::mem::offset_of!(GpuEmitter, specular));
         assert_eq!(offset("Emitter", "axes"), std::mem::offset_of!(GpuEmitter, axes));
+        assert_eq!(offset("Emitter", "blend"), std::mem::offset_of!(GpuEmitter, blend));
         assert_eq!(offset("Emitter", "centre"), std::mem::offset_of!(GpuEmitter, target));
         assert_eq!(offset("Emitter", "fogged"), std::mem::offset_of!(GpuEmitter, fogged));
         assert_eq!(offset("Params", "light"), std::mem::offset_of!(GpuParams, light));

@@ -1452,9 +1452,9 @@ impl WorldSession {
             scene,
         };
         self.casts.on_message(m, units, &stage);
+        self.telegraphs.on_message(m, units, &stage);
         units.forced_moves(m).into_iter().for_each(|cause| self.forced_by(cause));
         self.unit_effects.on_message(m);
-        self.telegraphs.on_message(m, units);
         // Nothing here reads them.
         drop(units.drain_events());
         let now = self.cinematic_now();

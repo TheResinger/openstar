@@ -554,7 +554,7 @@ impl Scene {
             });
             let Some(m) = self.stage.actors.get_mut(&a.id) else { continue };
             let (Some((fx, sims)), Some(clip)) = (&mut m.fx, &m.clip) else { continue };
-            let layers = [(clip.track_time(now_ms), 1.0)];
+            let layers = fx.layers([(clip.track_time(now_ms), 1.0)], now_ms);
             let on = on.as_ref().map(|u| MeshPose { mesh: &u.mesh, skin: &u.skin, world: u.world });
             fx.advance(sims, dt_ms, &layers, m.world, on, None, Some(seen_from));
             effects.extend(fx.draws(sims, &layers, NO_TINT));

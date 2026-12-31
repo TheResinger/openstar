@@ -29,6 +29,8 @@ pub mod method {
     pub const PRESS_HOLD: u32 = 2;
     pub const CHARGE_RELEASE: u32 = 7;
     pub const MULTIPHASE: u32 = 8;
+    /// An aura: it lasts for the spell's `spellDuration`, like the field of the Medic's *Nullifier*.
+    pub const AURA: u32 = 10;
 }
 
 /// What the cast rules read of one `Spell4` row.

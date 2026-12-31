@@ -723,9 +723,16 @@ goes 0.05 at 200 ms, 0.45 at 267, 0.90 at 333 and 1 at 367, so that the texture'
 500 ms it shrinks toward the far end. Read through a sampler that wraps, the same scale tiles the swipe 20 times and
 shows the whole arc at once.
 
+The playing sequences are mixed as for the bones, at the layers of the bone the record names (`u32` at `+0x00`; a render
+state's bone is the `u16` at its `+0x04`), global ones included (§5.6). `[code]`
+
+A **scale of 0** on any axis has no inverse: `FUN_1401afc20` divides by the determinant, every coordinate comes out infinite
+or not a number, and the layer is not seen. The long bars of the Medic's Quantum Cascade are hidden that way until their
+animation opens them. `[code][data]` **PROVISIONAL**: that the GPU reads such a coordinate as clear was taken from what
+the client shows; Openstar gives rows of 0 for it, which its shader draws clear.
+
 Openstar carries the rows with each effect submesh's render state, and holds, mirrors or borders the colour and normal
-maps of layered materials. **PROVISIONAL:** the rows are those of the main sequence's time, where the client mixes the
-playing sequences as for the bones. A skin's mask and the materials drawn by the simpler path still wrap.
+maps of layered materials. A skin's mask and the materials drawn by the simpler path still wrap.
 
 ### 5.2 Skins: dissolves and glows over a submesh
 
@@ -878,6 +885,31 @@ while it is still opaque, and no sheets in the air; the real client shows none `
 the unit is missing. All others are drawn as the flat meshes they are in the file: right on level ground, but they do not
 follow a slope or a step.
 
+### 5.6 Global sequences
+
+Up to four sequences of a model play for as long as it is there, whatever else it plays. `[code]` unless marked.
+
+- **Which.** Header track `0x20 + g × 0x18` (`g` 0 to 3; `u8` values / 255) has keys when the model has global sequence `g`. The
+  instance's set-up (`FUN_1402f53ad`) makes an animator for each such, and `FUN_1402f9480` plays the sequence in it that
+  the table at `0x140b63958` names: 7504, 7505, 7506, 7507. It starts at a random place in it (`rand × 65536 % length`; at 0
+  with entity flag 0x10) and over again when it ends. `FUN_1402f1f50` and `FUN_1402f1780` move it on.
+- **On what.** A bone takes sequence `g` when the render state it names (slot `0xF0`) has bit `8 << g` in its `u16` flags at `+0x00`
+  (`FUN_14030dbb0`), and with it its tracks, those of the state and of the texture animations that name the bone (§5.1).
+- **How much** (`FUN_1402f02e0`). For the bones of each set of such bits, the header track is sampled at the group's own playing sequences,
+  which gives the weight `w_g`. With a sum of 1 or more the own sequences are left out and the global ones share the whole;
+  with less the own ones get `1 − sum`. The four largest are used.
+
+`[data]` 133 of the 3,483 models under `Art\FX\Model` have such a track. The Medic's Nullifier field
+(`Field_GridNeedleCube`) is one: its cubes' render state has flag 8 and the weight is 1 in the stand, and only sequence 7504 makes
+them visible and has them grow and shrink. `[capture]` With it they match the client's at the same time of the cast.
+
+Header tracks `0x90 + g × 0x18` do the same for global **poses** (`ModelPose` 7508 `Global_Pose_1` and on, flags `0x80 << g`), which are
+laid over the figure (§4.3).
+
+**In Openstar** (`particles.rs` `FxModel::layers`) effect models play them. Not built: the global poses (`Field_ProbeRibbon` and
+`Field_GridDotRotate` have some), and the global sequences of units' figures and of props. **PROVISIONAL**: emitters, ribbons
+and lights go by the model's own sequences alone.
+
 ## 6. Effect models in the world (type 6)
 
 `FUN_140543630`'s case 6 fills a 400-byte record from the same merged visual as type 5 (§5) and `FUN_140578460(…, 6,
@@ -910,7 +942,9 @@ platform. The place is chosen in this order:
 
 1. On a telegraph (4): at the position passed in, relative to the platform unit passed with it (the 10th argument);
    without a position, nothing.
-2. At the cast's position (3): there (`cast + 0x160`), relative to nothing.
+2. At the cast's position (3): there (`cast + 0x160`), relative to nothing. This is for the world models (type 6). The other
+   types know no position, and with the caster as the unit they play on it: the first of the three cubes of the Medic's
+   Fissure (`Spell4` 41844, row 16793, type 5) hangs on the caster `[code][table][capture]`.
 3. With `stageFlags & 0x200`: at the position the cast recorded for the unit (`cast + 0x350`, the message's
    `SpellPositionA`), relative to that entry's platform (its `+0x18`). A unit with no entry gets nothing.
 4. On the cast's target (1) of a spell whose `Spell4TargetMechanics.targetType` is 4, 7 or 8 (cast at a place): at the
@@ -934,15 +968,20 @@ by the yaw alone. Until 2026-12-27 it left the half turn out, and the field of t
 `unit + 0x11b0` hold the unit's size too is not traced, and they are taken as a turn alone.
 
 **On a channel's pulses.** Nothing moves what is laid at a recorded position (§6.3), but each pulse is a Go of the same
-cast, and its `positions_a` can have the units where they stand by then ([telegraphs.md](telegraphs.md) §1). To play the
-stage 2 row again with each would then lay a Medic's field every 500 ms, turning and walking with the caster. `[data]`
-The rows at a recorded position that a pulsing channel lays for a time of their own are three, and each has the
-channel's whole time: 42389 and 42390 of 41624 (3000 ms) and the laser of 48399 (3500 ms). So one is meant for the whole
-channel, and Openstar (`spell_visual.rs` `still_laid`) leaves a row out while the one an earlier pulse laid still lasts,
-which for one kept for as long as the cast (`VisualEffect.flags & 4`) is always. A row of duration 0 plays with each
-pulse. **PROVISIONAL**: what in the client keeps it to one, or in its place, was not read: whether `FUN_140541130` or
-`FUN_140543630` leaves the row out, or whether `FUN_14054dd00` keeps the first position recorded for a unit, so that the
-copies lie on each other.
+cast that plays the stage 2 rows again (§2), at the places its own `positions_a` give: nothing keeps a row out while the
+copy of an earlier pulse still lasts. `[capture]` The Medic's Annihilation (`Spell4` 41624: 3000 ms with a pulse every 500,
+rows 42389 and 42390 of 3000 ms each) in the client: its squares grow denser for the 3 s of the channel and thin out over
+the 3 s after it. Until 2026-12-31 Openstar laid it with the first pulse alone.
+
+So the messages decide whether such a field stays or moves. Annihilation's should stay: its telegraphs
+(`TelegraphDamage` 8928 and 8929, `telegraphDamageFlags` 0x4200, `targetTypeFlags` 8) are locked to the ground where the
+cast put them ([telegraphs.md](telegraphs.md) §3, mode 4) for the whole channel `[table]`, so its pulses have to repeat the
+place of the start, which lays each copy on the last `[inferred]`. Where they give the caster's place of the moment
+instead, the field spreads along the way walked, in the client as in Openstar `[capture]`.
+
+Those two telegraphs have no end of their own, so they last as long as the channel, 3 s `[table]`. They need an entry each
+in `positions_b` (unit 0): with that list empty the client draws only the 500 ms ones of the spell that starts the channel
+(`Spell4` 42892, `TelegraphDamage` 8920 and 8921) `[capture]`.
 
 ### 6.2 The placement (`FUN_14071e3f0`)
 

@@ -32,8 +32,8 @@ impl FxDraw {
     /// The textures it uses, by path.
     pub(super) fn textures(&self) -> impl Iterator<Item = &(String, Arc<Levels>)> {
         let textures = match self {
-            FxDraw::Particles(d) => [&d.texture, &d.normal_map, &None],
-            FxDraw::Ribbon(d) => d.textures.each_ref(),
+            FxDraw::Particles(d) => [&d.texture, &d.normal_map, &d.blend_textures[0], &d.blend_textures[1]],
+            FxDraw::Ribbon(d) => [&d.textures[0], &d.textures[1], &d.textures[2], &None],
         };
         textures.into_iter().flatten()
     }

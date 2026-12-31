@@ -21,7 +21,7 @@ use glam::{EulerRot, Mat4, Quat, Vec3};
 use openstar_lua::openstar_rules::missile::{self, flags, BeamStep, MissileRow, Ring};
 use openstar_vfs::FileSystem;
 
-use crate::particles::{FxModel, FxSims, Layer, StateValue};
+use crate::particles::{global_start, FxModel, FxSims, Layers, StateValue};
 use crate::scene::{EffectMeshDraw, EventDelay, FxDraw, View, NO_TINT};
 use crate::spell_fx::{FxLoader, FxUnits, Slot};
 use crate::unit_sound::UnitSoundCommand;
@@ -155,6 +155,8 @@ struct Part {
     stopped: bool,
     /// [`Launch::outline`].
     outline: Option<[f32; 3]>,
+    /// How far its model's global sequences are ([`FxModel::layers`]).
+    global_ms: f32,
 }
 
 impl Part {
@@ -163,6 +165,7 @@ impl Part {
         Part {
             path, fx, sims, seq, over: None, tint, world: Mat4::IDENTITY, skin: Vec::new(), bones: Vec::new(),
             keys: [].into(), flying: None, stopped: false, outline: None,
+            global_ms: global_start(seed),
         }
     }
 
@@ -174,16 +177,17 @@ impl Part {
         self.seq = Seq::new(&self.fx, id, 1.0);
     }
 
-    fn layers(&self) -> Vec<Layer> {
+    fn layers(&self) -> Layers {
         let mut layers = vec![(self.seq.time(), 1.0)];
         if let Some((s, w)) = &self.over {
             layers.push((s.time(), *w));
         }
-        layers
+        self.fx.layers(layers, self.global_ms)
     }
 
     /// Advance its sequences by `dt_ms` and pose its bones; whether its sequence's end came now.
     fn step(&mut self, dt_ms: f32) -> bool {
+        self.global_ms += dt_ms;
         let ended = self.seq.advance(dt_ms);
         if let Some((s, _)) = &mut self.over {
             s.advance(dt_ms);

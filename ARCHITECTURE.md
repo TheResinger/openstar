@@ -702,7 +702,7 @@ disassembled). `scene.wgsl` `deferred_light` ports its mode-0 case.
   inverse, `D` = `DAT_140dc0d60` maps v to 1 − v). `scene.rs`
   `TextureAnimator` rewrites the layer's rows of the material constants
   every frame, on the bones' looped sequence. An effect model's run on each
-  play's own time instead (`spec/rules/spell-animation.md` §5.1).
+  play's own time instead, global sequences included (`spec/rules/spell-animation.md` §5.1, §5.6).
   - The login planet's green runes (submesh 7, material 9, rigid to the
     root bone) scroll this way: animation 3 moves U from 0 to 20 over the
     666.6 s loop. The orange planet's layers use animations 0–2.
