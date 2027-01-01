@@ -28,11 +28,13 @@ mod drive;
 mod dye;
 mod entities;
 mod env_map;
+mod error_screen;
 mod forced_move;
 mod frame_profile;
 mod gpu_memory;
 mod graphics;
 mod graphics_preset;
+mod grey_under;
 #[cfg(test)]
 mod group_addons;
 mod headless;
@@ -632,10 +634,19 @@ impl App {
         }
     }
 
-    /// Show `text` on the error screen.
+    /// Show `text` on the error screen, over the screen there is: that one goes on below until a key leaves both
+    /// ([`PreGameAction::LeaveError`]).
     fn show_error(&mut self, text: &str, after: AfterError) {
         self.after_error = after;
-        self.lua.enter_error(text);
+        self.lua.show_error(text);
+        // The world hears no more of the keys and buttons held, as when the window loses the focus.
+        if let (Some(session), Some(game)) = (self.world.as_mut(), &self.game) {
+            let lost = WindowEvent::Focused(false);
+            session.window_event(&lost);
+            let input = game.units.key_bindings();
+            input.set_mouse_look(false);
+            self.world_input.route(&lost, true, input);
+        }
     }
 
     /// The login screen. `account`: back from its error screen, the account it was for.
@@ -772,10 +783,9 @@ impl App {
             // comes with the characters, or with this.
             AnyMessage::QueueStatus(_) if screen == Screen::Login => self.wait_for_characters(),
             AnyMessage::LeaveWorld(m) if self.world.is_some() => {
-                let failure = openstar_net::Failure::left_world(m.to_character_select, m.reason.into());
-                self.leave_world();
-                match failure {
+                match openstar_net::Failure::left_world(m.to_character_select, m.reason.into()) {
                     None => {
+                        self.leave_world();
                         self.login.status = Status::ConnectingWorld;
                         self.forget_characters();
                         self.wait_for_characters();
@@ -1046,11 +1056,11 @@ impl App {
                     }
                     // Nothing plays before the first screen.
                     if self.lua.screen() != Screen::None || self.world.is_some() {
-                        sound.set_place(sound::Place::of(
-                            self.world.as_ref(),
-                            self.game.as_ref(),
-                            self.lua.music().filter(|_| self.lua.screen() != Screen::Error),
-                        ));
+                        sound.set_place(if self.lua.shows_error() {
+                            sound::Place::PreGame(sound::ERROR_CONTEXT)
+                        } else {
+                            sound::Place::of(self.world.as_ref(), self.game.as_ref(), self.lua.music())
+                        });
                     }
                     if let Some(session) = &mut self.world {
                         if let Some(audio) = session.take_unit_audio() {
@@ -1208,7 +1218,7 @@ impl App {
         let lua = &mut self.lua;
         let log_open = &mut self.log_open;
         // TEMP(server-picker): on the login screen only, out of the world.
-        let on_login = self.world.is_none() && lua.screen() == Screen::Login && self.cinematic.is_none();
+        let on_login = self.world.is_none() && lua.screen() == Screen::Login && !lua.shows_error() && self.cinematic.is_none();
         let (server_picker, cfg) = (&mut self.server_picker, &mut self.cfg);
         let full_output = self.egui_ctx.run(raw_input, |ctx| {
             if ctx.input(|i| i.key_pressed(egui::Key::F8)) {
@@ -1265,10 +1275,19 @@ impl App {
         });
         let render_span = frame_profile::span("render");
         let mut with_cursor = DrawList::default();
+        // What is drawn instead of the UI's own list.
+        let other = movie_list.or(loading).or(overlay);
+        let no_ui = scene_only || (in_world && !ingame_ui);
+        let other = if self.lua.shows_error() && !scene_only {
+            let own = (other.is_none() && !no_ui).then(|| self.lua.with_draw_data(|list, _| list.clone()));
+            self.lua.with_error(other.as_ref().or(own.as_ref()), (size.width as f32, size.height as f32))
+        } else {
+            other
+        };
         let result = self.lua.with_draw_data(|list, atlas| {
-            let ui = match movie_list.as_ref().or(loading.as_ref()).or(overlay.as_ref()) {
+            let ui = match &other {
                 Some(over) => Some((over, atlas)),
-                None if scene_only || (in_world && !ingame_ui) => None,
+                None if no_ui => None,
                 None => Some((list, atlas)),
             };
             // The system draws the window's cursor, which no capture has: draw it where `OPENSTAR_MOUSE` holds it.
@@ -1362,15 +1381,22 @@ impl App {
                 self.tables_load.prepare();
                 self.login.status = Status::Idle;
             }
-            PreGameAction::LeaveError => match std::mem::replace(&mut self.after_error, AfterError::Login(None)) {
-                AfterError::Login(account) => self.show_login(account.as_deref()),
-                AfterError::Characters => {
-                    self.return_to_characters(false);
-                    if self.net.is_some() {
-                        self.wait_for_characters();
+            PreGameAction::LeaveError => {
+                // Two keys in a frame leave it once.
+                if !self.lua.close_error() {
+                    return;
+                }
+                self.leave_world();
+                match std::mem::replace(&mut self.after_error, AfterError::Login(None)) {
+                    AfterError::Login(account) => self.show_login(account.as_deref()),
+                    AfterError::Characters => {
+                        self.return_to_characters(false);
+                        if self.net.is_some() {
+                            self.wait_for_characters();
+                        }
                     }
                 }
-            },
+            }
             PreGameAction::Exit => event_loop.exit(),
             PreGameAction::ExitToLogin => self.show_login(None),
             PreGameAction::ExitToRealmSelect => {
@@ -1474,7 +1500,6 @@ impl App {
             }
             return;
         }
-        self.leave_world();
         self.show_error(&text, AfterError::Login(None));
     }
 
@@ -1483,6 +1508,10 @@ impl App {
         // With the frame profile on, a message that takes over a millisecond is named with where the time went.
         let probe = frame_profile::logging().then(std::time::Instant::now);
         self.keep_session_data(&ev);
+        // The world below the error screen is left already as far as the server goes: only the session's end counts.
+        if self.lua.shows_error() && self.world.is_some() && !matches!(ev, NetEvent::Failed(_) | NetEvent::Log(_)) {
+            return;
+        }
         if let Some(session) = &mut self.world {
             session.on_net_event(&ev);
         }
@@ -1757,6 +1786,11 @@ impl ApplicationHandler for App {
                 if matches!(event, WindowEvent::ModifiersChanged(_)) {
                     self.lua.window_event(&event);
                 }
+                pregame_took_key = matches!(event, WindowEvent::KeyboardInput { .. });
+            }
+            // The error screen has everything; what lies below it goes on without.
+            _ if self.lua.shows_error() => {
+                self.lua.window_event(&event);
                 pregame_took_key = matches!(event, WindowEvent::KeyboardInput { .. });
             }
             Some(session) if !session.is_loading() => {

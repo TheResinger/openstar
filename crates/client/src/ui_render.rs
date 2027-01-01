@@ -178,6 +178,9 @@ pub struct UiRenderer {
     looked: f32,
     used: LastUse<Arc<str>>,
     draws: Vec<Draw>,
+    /// The first of `draws` that lies over what the list turned to grey ([`DrawList::greyed_so_far`]); past the last
+    /// without any.
+    over: usize,
     /// The frame's vertices, kept for their memory: with many nameplates there are megabytes.
     built: Vec<UiVertex>,
 }
@@ -312,6 +315,7 @@ impl UiRenderer {
             looked: 0.0,
             used: LastUse::default(),
             draws: Vec::new(),
+            over: 0,
             built: Vec::new(),
         })
     }
@@ -375,12 +379,17 @@ impl UiRenderer {
         // The last texture looked up, as many quads in a row have the same.
         let mut last: Option<(&Arc<str>, vk::DescriptorSet, vk::ImageView, f32, f32)> = None;
         self.draws.clear();
+        let grey_below = list.greyed_so_far().map(|(quad, _)| quad);
+        let mut over = None;
         self.zone_map.trim(&self.device, &self.allocator, slot, |p| {
             list.quads.iter().any(|q| matches!(&q.tex, TexRef::ZoneMap(m) if Arc::ptr_eq(m, p)))
         });
         let mut drawn_previews = HashSet::new();
         let (mut drawn_masked, mut drawn_tiles) = (HashSet::new(), HashSet::new());
         for (i, q) in list.quads.iter().enumerate() {
+            if over.is_none() && grey_below.is_some_and(|quad| i >= quad) {
+                over = Some(self.draws.len());
+            }
             let mut mask_rect = None;
             // A movie: where its picture goes, and its window's size.
             let mut movie_rects = None;
@@ -565,7 +574,9 @@ impl UiRenderer {
                 ]);
             }
             let count = verts.len() as u32 - first;
-            match self.draws.last_mut() {
+            // The first over the grey is a draw of its own.
+            let starts_over = over == Some(self.draws.len());
+            match self.draws.last_mut().filter(|_| !starts_over) {
                 Some(d) if d.set == set && d.kind == kind && d.mask == mask && d.first + d.count == first => {
                     d.count += count
                 }
@@ -578,6 +589,7 @@ impl UiRenderer {
                 }),
             }
         }
+        self.over = over.unwrap_or(self.draws.len());
         let retired = &mut self.retired_sets[slot];
         self.previews.retain(|key, set| {
             let keep = drawn_previews.contains(key);
@@ -654,10 +666,13 @@ impl UiRenderer {
         self.atlas_staging[self.slot].push(rows);
     }
 
-    /// Record the draws inside an active colour-only rendering pass.
-    pub fn draw(&self, cb: vk::CommandBuffer, extent: vk::Extent2D) {
+    /// Record the draws inside an active colour-only rendering pass: those under what the list turned to grey (all of
+    /// them when it did not), or those over it.
+    pub fn draw(&self, cb: vk::CommandBuffer, extent: vk::Extent2D, over: bool) {
         let Some((buf, _)) = &self.vertices[self.slot] else { return };
-        if self.draws.is_empty() {
+        let (below, above) = self.draws.split_at(self.over.min(self.draws.len()));
+        let draws = if over { above } else { below };
+        if draws.is_empty() {
             return;
         }
         let d = &self.device;
@@ -685,7 +700,7 @@ impl UiRenderer {
             );
             d.cmd_bind_vertex_buffers(cb, 0, &[buf.buffer], &[0]);
             let mut bound = self.pipeline;
-            for draw in &self.draws {
+            for draw in draws {
                 let push = Push {
                     screen: [extent.width as f32, extent.height as f32],
                     kind: draw.kind.code(),

@@ -172,8 +172,21 @@ stood for two seconds `[lua]`.
 
 ## 3. The error screen
 
-The form `ErrorMessage` of `UI/PreGame/ErrorScreen/ErrorScreen.xml`, half black over a screen nothing else is drawn on,
-with the text in `ErrorMessageText`. Any `WM_CHAR` ends it, once (`FUN_140033be0`); clicks do nothing `[code]`. It goes to
+The form `ErrorMessage` of `UI/PreGame/ErrorScreen/ErrorScreen.xml`, half black (`BGColor` 7F000000), with the text in
+`ErrorMessageText`. `FUN_1400481b0` does not replace the screen that failed: it puts this one on top of it in the client's
+list of screens (`app + 0x15b0`) with the state (`+0x28`) 2 (`FUN_140048100`, `FUN_140015ec0`) `[code]`. So, whatever
+failed:
+
+- The screen below goes on: every screen of the list is ticked (`FUN_140013d00`) and drawn (`FUN_140014070`) each frame
+  `[code]`. Filmed on the unmodified client on 2027-01-01, the figure of the character screen and the world still moved
+  10 s after their error came up.
+- It is seen in grey, its windows too. Each screen is drawn into a texture of its own, and the two are put together by
+  technique 2 of `Shaders\ScreenPS.sho`: `below = lerp(below, dot(below, (0.2125, 0.7154, 0.0721)), t)`, then
+  `lerp(below, top, top.a * t)` `[code]`. With the form's half black that leaves half the luminance, as measured.
+- `t` is the seconds since the screen opened times 4 (`DAT_140c3adb8`), 0 to 1: it comes in over a quarter of a second
+  `[code]`.
+
+Any `WM_CHAR` ends it, once (`FUN_140033be0`); clicks do nothing `[code]`. It goes to
 the login screen it was made with, else to a new one (`FUN_140033c40`); out of the world with the connection still
 there, to the character screen (`FUN_140033d60`) `[code]`.
 
