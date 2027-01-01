@@ -28,6 +28,9 @@ const MEDISHOT: u32 = 5;
 const HEALING: u32 = 50;
 /// A bag of two slots, for equipped slots 17 to 20.
 const POUCH: u32 = 6;
+/// A grenade for level 5, thrown at a place, and its spell.
+const GRENADE: u32 = 7;
+const THROW: u32 = 51;
 /// It cannot be deleted.
 const KEEPSAKE: u32 = 8;
 
@@ -104,6 +107,7 @@ impl Setup {
             Item2Row { id: CRATE, item_type: 12, ..Item2Row::default() },
             Item2Row { id: KEEPSAKE, item_type: 12, flags: 0x1_0000, ..Item2Row::default() },
             Item2Row { id: POUCH, item_type: 13, max_stack: 2, equipped_slot_flags: 0x1e_0000, ..Item2Row::default() },
+            Item2Row { id: GRENADE, item_type: 10, special: 2, required_level: 5, ..Item2Row::default() },
             Item2Row { id: MEDISHOT, item_type: 10, special: 1, ..Item2Row::default() },
         ];
         let types = HashMap::from([
@@ -114,17 +118,19 @@ impl Setup {
         // The item slot row that lets gear keep its slots.
         let mut data = ItemData::from_rows(&rows, types, HashMap::new(), HashMap::new(), HashMap::from([(0, 0), (3, 4)]));
         data.specials.insert(1, ItemSpecialRow { spell_on_activate: HEALING, ..ItemSpecialRow::default() });
+        data.specials.insert(2, ItemSpecialRow { spell_on_activate: THROW, ..ItemSpecialRow::default() });
         data.salvage_exceptions = HashMap::from([(CRATE, 1)]);
         // Creature 1 is a banker, 2 a barber, 3 a guild banker.
         let service = |flags| CreatureActivation { flags, ..CreatureActivation::default() };
         let creatures = HashMap::from([(1, service(0x1)), (2, service(0x2000_0000)), (3, service(0x8000))]);
         let healing = SpellCast { cast_time_ms: 2000, cast_bar_type: 1, ..SpellCast::default() };
+        let throw = SpellCast { target_type: 4, max_range: 20.0, ..SpellCast::default() };
         let texts = [(4000, "You can't use that"), (4005, "Not there"), (128963, "Not in combat")];
         let texts = texts.into_iter().map(|(id, s)| (id, s.to_owned())).collect();
         let units = Rc::new(
             Units::new(Formulas::from_rows([]))
                 .with_ui_texts(texts)
-                .with_spells(SpellCasts::from_spells([(HEALING, healing)]))
+                .with_spells(SpellCasts::from_spells([(HEALING, healing), (THROW, throw)]))
                 .with_activation_tables(ActivationTables { creatures, ..Default::default() }),
         );
         units.insert(1, UnitState { kind: 20, level: 10, ..UnitState::default() });
@@ -625,4 +631,39 @@ fn deleting_through_the_confirm_button() {
     assert_eq!(confirm(0x101), []);
     assert!(s.log().iter().any(|l| l.starts_with("error 156")));
     assert_eq!(confirm(17), []);
+}
+
+#[test]
+fn a_thrown_item_waits_for_its_place() {
+    use openstar_lua::ground_reticle::{Aimed, GroundPlace};
+    let s = Setup::new();
+    s.add(7, GRENADE, 1, 0, 1);
+    let refused = || {
+        let reason = |e| match e {
+            openstar_lua::CombatEvent::CastRefused { reason, .. } => Some(reason),
+            _ => None,
+        };
+        s.units.drain_events().into_iter().filter_map(reason).collect::<Vec<_>>()
+    };
+    let aim = |x| s.units.set_ground_place(Some(GroundPlace { at: [x, 0.0, 0.0], in_sight: true }));
+    s.click(0, MouseButton::Right, 0);
+    assert!(s.sent().is_empty());
+    assert!(matches!(s.units.ground_reticle().map(|r| r.of), Some(Aimed::Item(i)) if (i.location, i.slot) == (1, 0)));
+    aim(12.0);
+    assert!(s.units.reticle_clicked());
+    let sent = s.sent();
+    let [ClientRequest::ItemUse(m)] = &sent[..] else { panic!("{sent:?}") };
+    assert_eq!((m.item_location.clone(), m.target_unit_id, m.position.x), (at(1, 0), 0, 12.0));
+    assert_eq!(s.units.ground_reticle(), None);
+    // Too far off.
+    s.click(0, MouseButton::Right, 0);
+    aim(40.0);
+    assert!(s.units.reticle_clicked());
+    assert_eq!((s.sent(), refused()), (vec![], vec![105]));
+    // For a higher level it is refused at the place.
+    s.units.update(1, |u| u.level = 4);
+    s.click(0, MouseButton::Right, 0);
+    aim(12.0);
+    assert!(s.units.reticle_clicked());
+    assert_eq!((s.sent(), refused()), (vec![], vec![0x1a]));
 }

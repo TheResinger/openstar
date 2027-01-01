@@ -1622,6 +1622,12 @@ impl Units {
         })
     }
 
+    /// The `QuestObjective` id in slot `index` of `quest`.
+    pub(crate) fn quest_objective_id(&self, quest: u32, index: u32) -> Option<u32> {
+        let row = self.quest_data.quests.get(&quest)?;
+        *objective_ids(&self.quest_data, &self.quest_log.borrow(), quest, row).get(index as usize)?
+    }
+
     /// The shortcuts in the order of the client's tree: by spell, owner type and owner.
     pub(crate) fn context_spells(&self) -> Vec<ContextSpell> {
         let mut spells = self.quest_log.borrow().context_spells.clone();

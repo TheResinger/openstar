@@ -333,14 +333,16 @@ table that follows it at `0x140b709c0` is another class's.
   | `0x23` released outside | 3 |
   | `0x1f` held down | 2, unless `spell.holdToContinueCasting` is on |
 
-  The states are the key's (`key-bindings.md`, the action bar key): 2 presses, 0 releases, 1 and 3 are only
-  remembered. The key calls 1 and then 2 at once or from its timer (`FUN_1404da870`); the mouse path starts no timer.
+  The states are the key's (`key-bindings.md`, the action bar key): 2 presses, 0 releases, 1 is only remembered, and 3
+  releases too (below). The key calls 1 and then 2 at once or from its timer (`FUN_1404da870`); the mouse path starts no timer.
   `0x1f` comes from the Button's update (`FUN_140131130`, vtable `+0xe0`): each frame it steps the state machine at
   `button + 0x400` (`FUN_1400c4090`) and signals its answer plus 0x1e. The answer is 1, once, when the button (any but
   the check kind) has been held for the time at `+0x18c` of the machine (0.25 s), and 2, signal `0x20`, each time the
   interval at `+0x190` (0.25 s) passes on a held button of the third kind `[code]`.
-- **Outside the button.** With `spell.holdToContinueCasting` on, a release outside passes 3, which sends nothing
-  (`FUN_1405c9900`): the ability stays held until a later release reaches it `[code]`.
+- **Outside the button.** A release outside passes 3. `FUN_1405c9900` then goes by the spell's `castMethod`: 2, 6 and 7
+  take the way of 0. Any other, with `spell.holdToContinueCasting` on and none of the tags of `FUN_1403d8c10`, is released
+  by `FUN_1403bd8b0` whatever the last state was, which sends 0x04DB `pressed = 0`; else nothing is sent `[code]`.
+  (Corrected 2026-12-31: this said that nothing is sent and the ability stays held.)
 - **Dragging** (`FUN_1406c8740`): while pressed, with `DAT_140c1d18f` clear or `+0xc20` set, once the mouse is more
   than `0x30` squared pixels from the press point and 125 ms have passed, a button whose `ContentType` is `ABar` or
   `GCBar` starts a drag of its shortcut (`FUN_1406c8fb0(button, 0)`, drag type `DDActionBar`) when `DAT_140c65c3c` is
@@ -533,5 +535,7 @@ the art shows while it is above 0, its frames from the start.
 - Openstar writes no key on a button without `DrawShortcutBottom`.
 - Not built, of the mouse: dragging a shortcut (`FUN_1406c8740`, `FUN_1406c8fb0`), the vacuum's sound, and the
   activates of the potion and of the built-ins §5.2 does not list but the disembark button's (8, `0x14077eff0`).
-- Not built: what refuses an item's shortcut (its charges, 25; its level, 26), and the bars whose shortcuts are not
-  modelled (a click on one does nothing).
+- Not built: what refuses an item's shortcut (its charges, 25; its level, 26), and the items, macros and context spells
+  (types 1, 2 and 9) of a shortcut bar. What its other types do is in
+  [_ITEM-USE-ACTION-BARS.md](../protocol/_ITEM-USE-ACTION-BARS.md) §4; a key asks for a non-zero `+0x208` of the shortcut
+  first, whose meaning is not read.

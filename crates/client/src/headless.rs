@@ -217,6 +217,8 @@ commands:
                         rolls go through `lua GameLib.RollOnLoot(<id>, true)` and `lua GameLib.PassOnLoot(<id>)`
   bar [<slot>]          press and release action bar slot 0..47's key, as the window's keys do; no argument: what each
                         ActionBarButton showing a shortcut looks like
+  barkey <action>       press and release a shortcut bar's key by its input action: 190..195 the pet bar's slots,
+                        134..139 and 218 the floating bar's
   innate                press and release the class innate ability's key (CastInnateAbility)
   click [<x> <y> [<x2> <y2>]]  the left button down at (x, y) and up there or at (x2, y2) on the in-game UI, laid out
                         at 1920x1080; no argument: the ActionBarButtons showing and what is on top of each
@@ -1314,6 +1316,16 @@ impl Session {
                     }
                 }
                 _ => println!("usage: loot [take <id> [yes]|vacuum]"),
+            },
+            "barkey" => match args.first().and_then(|a| a.parse::<u32>().ok()) {
+                Some(action) if openstar_lua::action_bar::is_bar_action(action) => {
+                    let bar = openstar_lua::action_bar::ActionBarSettings::read(&self.cvars);
+                    let now = bar_clock();
+                    self.units.shortcut_bar_key(action, true, bar, now);
+                    self.units.shortcut_bar_key(action, false, bar, now);
+                    println!("pressed input action {action}");
+                }
+                _ => println!("usage: barkey <190..195|134..139|218>"),
             },
             "bar" => match args.first().and_then(|a| a.parse::<u8>().ok()).filter(|&s| s < 48) {
                 Some(slot) => {

@@ -515,7 +515,7 @@ impl Units {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct LuaChallenge(pub u32);
 
-fn challenge_of(v: &Value) -> Option<LuaChallenge> {
+pub(crate) fn challenge_of(v: &Value) -> Option<LuaChallenge> {
     let Value::UserData(ud) = v else { return None };
     ud.borrow::<LuaChallenge>().ok().map(|c| *c)
 }

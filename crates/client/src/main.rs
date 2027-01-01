@@ -2474,6 +2474,10 @@ fn world_action(
         let bar = openstar_lua::action_bar::ActionBarSettings::read(lua.cvars());
         game.units.action_bar_key(slot, ev.down, bar, now_ms);
     }
+    if openstar_lua::action_bar::is_bar_action(ev.action) {
+        let bar = openstar_lua::action_bar::ActionBarSettings::read(lua.cvars());
+        game.units.shortcut_bar_key(ev.action, ev.down, bar, now_ms);
+    }
     match ev.action {
         openstar_lua::action_bar::INNATE_ACTION => {
             let bar = openstar_lua::action_bar::ActionBarSettings::read(lua.cvars());

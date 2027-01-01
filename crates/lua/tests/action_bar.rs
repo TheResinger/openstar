@@ -6,12 +6,12 @@ use std::rc::Rc;
 
 use openstar_lua::action_bar::{slot_of_action, ActionBarSettings};
 use openstar_lua::escape::{escape, Escape};
-use openstar_lua::ground_reticle::GroundPlace;
+use openstar_lua::ground_reticle::{Aimed, BarCaster, GroundPlace};
 use openstar_lua::innate::ClassInnate;
 use openstar_lua::openstar_rules::{FormulaRow, Formulas, SpellCast, SpellCasts};
 use openstar_lua::openstar_wire::{
-    ActionSet, ActionSetEntry, AnyMessage, CharacterInitialize, CharacterInitializeItem, ItemLocation, ItemRecord,
-    RegisterWorldUnit, SpellCastResult, SpellCooldown, SpellCooldownsCleared, SpellFailed, SpellGo,
+    ActionBarPetCommand, ActionBarShortcutDynamic, ActionBarUnitPetCommand, ActionSet, ActionSetEntry, AnyMessage, CharacterInitialize, CharacterInitializeItem, ItemLocation, ItemRecord,
+    RegisterWorldUnit, PetSpawned, SpellCastResult, SpellCooldown, SpellCooldownsCleared, SpellFailed, SpellGo,
     SpellStart, SpellStartOwn, SpellThresholdClear, SpellThresholdStart, StanceChanged,
 };
 use openstar_lua::{ClientRequest, CombatEvent, Units};
@@ -206,7 +206,7 @@ fn armed() -> Rc<Units> {
 fn a_ground_spell_waits_for_its_place() {
     let units = armed();
     assert!(sent(&units).is_empty());
-    assert_eq!(units.ground_reticle().map(|r| (r.index, r.spell4_id)), Some((4, RETICLE)));
+    assert_eq!(units.ground_reticle().map(|r| (r.of, r.spell4_id)), Some((Aimed::Ability(4), RETICLE)));
     // The second press casts under the mouse.
     aim(&units, 12.0);
     assert!(units.ground_place_valid());
@@ -593,4 +593,149 @@ fn a_cast_stopped_before_it_executed_drops_the_global_cooldown() {
     units.apply(&AnyMessage::SpellGo(SpellGo { casting_id: 9, ..Default::default() }));
     units.apply(&stop);
     assert_eq!(global_left(&units), Some(GLOBAL_MS));
+}
+
+const PET: u32 = 40;
+
+/// 0x016B: `slots` of `(shortcut type, object)` in `bar`, for the pet.
+fn fill_bar(units: &Units, bar_index: u8, slots: &[(u32, u32)]) {
+    units.apply(&AnyMessage::ActionBarShortcutDynamic(ActionBarShortcutDynamic {
+        bar_index,
+        unit_id: PET,
+        object_ids: slots.iter().map(|s| s.1).collect(),
+        shortcut_types: slots.iter().map(|s| s.0).collect(),
+    }));
+}
+
+/// `store` with the player's pet 5 m off.
+fn with_pet() -> Rc<Units> {
+    let units = store(None);
+    units.apply(&AnyMessage::RegisterWorldUnit(RegisterWorldUnit { unit_id: PET, ..Default::default() }));
+    units.update(PET, |u| u.kind = 24);
+    units.apply(&AnyMessage::PetSpawned(PetSpawned { pet_unit_id: PET, ..Default::default() }));
+    units.set_unit_positions([(PET, [5.0, 0.0, 0.0])].into_iter());
+    units.drain_requests();
+    units
+}
+
+/// Taps the key of input action `action`.
+fn tap_bar(units: &Units, action: u32) {
+    units.shortcut_bar_key(action, true, HOLD, 0);
+    units.shortcut_bar_key(action, false, HOLD, 0);
+}
+
+/// The 0x0096 requests queued: slot, bar, target and where.
+fn bar_casts(units: &Units) -> Vec<(u8, u8, u32, f32)> {
+    let cast = |r| match r {
+        ClientRequest::CastIndexedAction(m) => Some((m.slot_index, m.bar_group, m.target_unit_id, m.position.x)),
+        _ => None,
+    };
+    units.drain_requests().into_iter().filter_map(cast).collect()
+}
+
+#[test]
+fn the_pet_bars_keys_cast_and_command() {
+    let units = with_pet();
+    fill_bar(&units, 1, &[(6, STRIKE), (10, STRIKE), (11, 1), (12, 2)]);
+    // Nothing goes out before the key comes up.
+    units.shortcut_bar_key(190, true, HOLD, 0);
+    assert!(units.drain_requests().is_empty());
+    units.shortcut_bar_key(190, false, HOLD, 0);
+    assert_eq!(bar_casts(&units), [(0, 1, PLAYER, 0.0)]);
+    // The pet's own spell is cast by it, where it is.
+    tap_bar(&units, 191);
+    assert_eq!(bar_casts(&units), [(1, 1, PET, 5.0)]);
+    tap_bar(&units, 192);
+    tap_bar(&units, 193);
+    assert_eq!(units.drain_requests(), [
+        ClientRequest::ActionBarUnitPetCommand(ActionBarUnitPetCommand { bar_index: 1, slot_index: 2 }),
+        ClientRequest::ActionBarPetCommand(ActionBarPetCommand { bar_index: 1, slot_index: 3 }),
+    ]);
+    // An empty slot, and the keys of another bar.
+    tap_bar(&units, 194);
+    tap_bar(&units, 134);
+    assert!(units.drain_requests().is_empty());
+}
+
+#[test]
+fn the_floating_bars_keys_follow_the_bar_shown_last() {
+    let units = with_pet();
+    fill_bar(&units, 7, &[(6, STRIKE)]);
+    fill_bar(&units, 8, &[(6, STRIKE)]);
+    tap_bar(&units, 134);
+    assert_eq!(bar_casts(&units).iter().map(|c| c.1).collect::<Vec<_>>(), [8]);
+    // Either going away leaves the keys without a bar.
+    fill_bar(&units, 7, &[]);
+    tap_bar(&units, 134);
+    assert!(bar_casts(&units).is_empty());
+}
+
+#[test]
+fn the_vehicle_bar_takes_the_slots_keys() {
+    let units = with_pet();
+    fill_bar(&units, 0, &[(6, STRIKE)]);
+    units.action_bar_key(0, true, HOLD, 0);
+    units.action_bar_key(0, false, HOLD, 0);
+    assert_eq!(bar_casts(&units), [(0, 0, PLAYER, 0.0)]);
+    units.action_bar_key(12, true, HOLD, 0);
+    units.action_bar_key(2, true, HOLD, 0);
+    units.action_bar_key(2, false, HOLD, 0);
+    assert!(units.drain_requests().is_empty());
+    fill_bar(&units, 0, &[]);
+    units.action_bar_key(0, true, HOLD, 0);
+    assert_eq!(sent(&units), [("04DB", 3, true)]);
+}
+
+#[test]
+fn a_bars_ground_spell_waits_for_its_place() {
+    let units = with_pet();
+    fill_bar(&units, 1, &[(6, RETICLE), (10, RETICLE), (6, STRIKE)]);
+    tap_bar(&units, 190);
+    assert!(units.drain_requests().is_empty());
+    let armed = |units: &Units| units.ground_reticle().map(|r| r.of);
+    assert_eq!(armed(&units), Some(Aimed::Bar { caster: BarCaster::Player, bar: 1, slot: 0 }));
+    // Another spell of the bar leaves it armed.
+    tap_bar(&units, 192);
+    assert_eq!((bar_casts(&units).len(), armed(&units).is_some()), (1, true));
+    aim(&units, 12.0);
+    assert!(units.reticle_clicked());
+    assert_eq!((bar_casts(&units), armed(&units)), (vec![(0, 1, 0, 12.0)], None));
+    // So does the key again, and too far off it is refused: quietly by the key, loudly by a click.
+    units.action_bar_tick(HOLD, 5000);
+    tap_bar(&units, 190);
+    aim(&units, 40.0);
+    tap_bar(&units, 190);
+    assert_eq!((bar_casts(&units), refused(&units), armed(&units)), (vec![], vec![], None));
+    tap_bar(&units, 190);
+    aim(&units, 40.0);
+    assert!(units.reticle_clicked());
+    assert_eq!((bar_casts(&units), refused(&units), armed(&units)), (vec![], vec![105], None));
+    // The pet's is not checked.
+    tap_bar(&units, 191);
+    assert_eq!(armed(&units), Some(Aimed::Bar { caster: BarCaster::Pet(PET), bar: 1, slot: 1 }));
+    aim(&units, 40.0);
+    assert!(units.reticle_clicked());
+    assert_eq!(bar_casts(&units), [(1, 1, 0, 40.0)]);
+}
+
+#[test]
+fn a_bar_spell_on_cooldown_does_not_arm() {
+    let units = with_pet();
+    fill_bar(&units, 1, &[(6, RETICLE)]);
+    units.apply(&cooldown(1, RETICLE, 9000));
+    tap_bar(&units, 190);
+    assert_eq!((refused(&units).len(), units.ground_reticle()), (1, None));
+}
+
+#[test]
+fn only_an_emptied_bar_that_had_the_spell_takes_the_reticle() {
+    let units = with_pet();
+    fill_bar(&units, 1, &[(6, RETICLE)]);
+    fill_bar(&units, 2, &[(6, STRIKE)]);
+    tap_bar(&units, 190);
+    fill_bar(&units, 2, &[(6, TAGGED)]);
+    fill_bar(&units, 2, &[]);
+    assert!(units.ground_reticle().is_some());
+    fill_bar(&units, 1, &[]);
+    assert_eq!(units.ground_reticle(), None);
 }

@@ -25,6 +25,7 @@ use openstar_ui::{BagAction, BagCell, BagItem, DragDrop, DragResult, MouseButton
 use openstar_wire::ItemLocation;
 
 use crate::activation::rows;
+use crate::ground_reticle::GroundItem;
 use crate::host::host;
 use crate::item::{
     active_slots, bag_slots, data, empty_slots, instance_of, use_error, ItemData, ItemDef, ItemInstance, LuaItem,
@@ -909,9 +910,30 @@ fn use_item(lua: &Lua, u: &Units, item: &ItemInstance) -> bool {
         return false;
     }
     if let Some(spell) = use_spell(u, &d, def) {
+        if u.on_ground(spell) {
+            let of = GroundItem {
+                location: item.location,
+                slot: item.slot,
+                required_level: def.required_level,
+                charged: def.max_charges != 0,
+            };
+            return match u.use_on_ground(of, spell) {
+                Ok(()) => true,
+                Err(reason) => {
+                    u.cast_refused(spell, reason);
+                    false
+                }
+            };
+        }
         // FUN_140398cc0: out of charges (0x19), or too low a level (0x1a).
         let level = u.get(player).map_or(0, |s| s.level);
-        if def.max_charges != 0 && item.charges == 0 || level < def.required_level {
+        let refused = match () {
+            _ if def.max_charges != 0 && item.charges == 0 => Some(0x19),
+            _ if level < def.required_level => Some(0x1a),
+            _ => None,
+        };
+        if let Some(reason) = refused {
+            u.cast_refused(spell, reason);
             return false;
         }
         send_use(u, item, spell, NOWHERE);

@@ -280,7 +280,7 @@ In addition to the 4 persistent 48-slot player action sets at `world + 0xac0` (p
 #### `0x0096` Activation & Ground-Reticle Modes (`2`, `3`, `4`) [code]
 - Shortcut types `6`, `7`, and `10` fire **on mouse click or key-up (`param_2 == 0`)**, never sending a press/release pair like `0x04DB`. Before calling `FUN_14039ac90`, types `6` and `10` copy the controlled unit's current target (`*(u32 *)(*(world + 0x6490) + 0x108)`) onto the player unit (`player + 0x108`).
 - When a bar spell has `Spell4TargetMechanics.targetType == 4` (ground-reticle AoE, e.g. Set `12` *Bomb Deployment Bar*):
-  - `FUN_14039ac90` arms **ground-reticle mode `2`** (when `caster == local_player`), **`3`** (when `caster == controlled_unit != local_player`, e.g. vehicle), or **`4`** (other auxiliary unit, storing `caster_unit_id` at `world + 0x6cf0`), saving the slot at `world + 0x6cfc`, the bar group at `world + 0x6d00` and the spell at `world + 0x6ce8`.
+  - `FUN_14039ac90` arms **ground-reticle mode `2`** (when `caster == local_player`), **`3`** (when the caster is one of the player's pets in `world + 0x6fa8`, storing `caster_unit_id` at `world + 0x6cf0`), **`4`** (when it is the kind-`3` vehicle the player rides) or **`6`** (any other; a click then casts nothing), saving the slot at `world + 0x6cfc`, the bar group at `world + 0x6d00` and the spell at `world + 0x6ce8`.
   - World left-click in `FUN_1404d8db0` writes the ground hit position to `world + 0x6d10..+0x6d18` and re-invokes `FUN_14039ac90`, sending **`C2S 0x0096 CastIndexedAction`** with `position = ground_hit_xyz`.
 - Notice the **wire field order difference** between spell slots and pet command slots on the same bar **[code]**:
   - `0x0096 CastIndexedAction`: `4b slot_index` **first**, `4b bar_group` **second**.

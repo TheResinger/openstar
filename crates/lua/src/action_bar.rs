@@ -20,7 +20,12 @@
 //!   - 0, the release: with `spell.holdToContinueCasting` on, a spell with none of the tags 3, 4, 5, 10
 //!     (`FUN_1403d8c10`) and the shortcut last at 2, [release](Units::release_ability) (`FUN_1403bd8b0`); otherwise
 //!     a 0x009A CastAbilitySlot (`FUN_1403bd6d0`), after the same check;
-//!   - 1 and 3 (the mouse's up): only remembered, as the shortcut's last state (`+0x110`).
+//!   - 3, the mouse's button let go of outside: releases an ability that is held (`FUN_1403bd8b0`), whatever the last
+//!     state was; one with cast method 2, 6 or 7 as 0 does;
+//!   - 1: only remembered, as the shortcut's last state (`+0x110`).
+//! - **Shortcut bars** ([`Units::activate_bar_slot`], `FUN_1405c9b90`): what 0x016C and 0x016B put in the bars of pets and
+//!   vehicles acts on state 0 alone. While the vehicle bar (0) is shown the slots' keys press it instead of the action set
+//!   (`world + 0x1498`, `FUN_1404da740`).
 //! - **Press** (`FUN_1403bd3d0`): passes the ability's debounce, then with hold-to-continue on and no such tag: a
 //!   ground-reticle spell (`Spell4TargetMechanics.targetType` 4) arms its reticle, or casts at the place of an armed one
 //!   with 0x009B ([`crate::ground_reticle`]), and passes the debounce as a release does; an ability already held
@@ -41,8 +46,6 @@
 //!   0x04DB leaves it to the server's start of the cast. A refusal (0x07FC) drops it.
 //!
 //! **PROVISIONAL**:
-//! - The world's other slot source (`world + 0x1498` zero: the `+0x10e8` shortcuts, slots 0..=11) is not modelled;
-//!   every slot comes from the action set.
 //! - What the cast check ([`Units::cast_check`], [`Units::press_failure`]) does not look at goes to the server, which
 //!   answers with 0x07FC.
 //! - With hold-to-continue off, the press's timer (`DAT_140c65904`) is taken as immediate.
@@ -61,7 +64,8 @@ use openstar_ui::ShortcutSignal;
 use openstar_wire::AbilityButton;
 
 use crate::cast::{Cast, CombatEvent};
-use crate::ground_reticle::TARGET_TYPE_RETICLE;
+use crate::ground_reticle::{Aimed, BarCaster, TARGET_TYPE_RETICLE};
+use crate::pet::{Slot, GAME_COMMAND, PET_COMMAND, PLAYER_SPELL, UNIT_PET_COMMAND, UNIT_SPELL, VEHICLE_SPELL};
 use crate::ui_event::EventArg;
 use crate::unit::{ClientRequest, Units};
 
@@ -95,6 +99,20 @@ const DEBOUNCE_DEFAULT_MS: u32 = 150;
 const CAST_NOW_TAGS: [u32; 4] = [3, 4, 5, 10];
 /// The unit kind of a vehicle whose cast counts as its rider's (`FUN_14039df50`).
 const KIND_VEHICLE: u32 = 3;
+/// The unit kind of a pet, whose casts the client does not check (`FUN_14039ac90`).
+const KIND_PET: u32 = 24;
+/// Shortcut bar 0, the vehicle's, and 1, the primary pet's.
+const VEHICLE_BAR: u8 = 0;
+const PET_BAR: u8 = 1;
+/// The slots of a shortcut bar.
+const BAR_SLOTS: u8 = 12;
+/// The cast methods held down or charged.
+const HELD_METHODS: [u32; 3] = [2, 6, 7];
+/// The `Spell4CastResult` reasons of `FUN_14039ac90` and `FUN_14039b340`: no caster, no such spell
+/// and too soon after the last.
+const NO_CASTER: u16 = 0x1e;
+const NO_SPELL: u16 = 0x16;
+const TOO_SOON: u16 = 0xd;
 
 /// A shortcut a key activates.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -152,6 +170,33 @@ impl ActionBarSettings {
 /// The action bar slot an input action presses, if it is one.
 pub fn slot_of_action(action: u32) -> Option<u8> {
     action.checked_sub(FIRST_SLOT_ACTION).filter(|&s| s < SLOTS).map(|s| s as u8)
+}
+
+/// Whether an input action presses a slot of the pet bar or of the floating bar ([`Units::shortcut_bar_key`]).
+pub fn is_bar_action(action: u32) -> bool {
+    bar_slot_of_action(action).is_some()
+}
+
+/// The slot a shortcut bar's key presses, and whether it is the pet bar's (`FUN_1404da610`) or the floating bar's
+/// (`FUN_1404da4e0`).
+fn bar_slot_of_action(action: u32) -> Option<(bool, u8)> {
+    let of = |first: u32| action.checked_sub(first).filter(|&s| s < 6).map(|s| s as u8);
+    match action {
+        FLOATING_BAR_SLOT_7_ACTION => Some((false, 6)),
+        _ => of(PET_BAR_ACTION).map(|s| (true, s)).or_else(|| of(FLOATING_BAR_ACTION).map(|s| (false, s))),
+    }
+}
+
+/// The owner type (0x0176) of the spell shortcuts a button of a tracked thing shows (`FUN_1403ba420`).
+fn owner_type(content_type: &str) -> Option<u8> {
+    Some(match content_type {
+        "TSMBar" => 0,
+        "TSQBar" => 1,
+        "TSQOBar" => 2,
+        "TSPEOBar" => 3,
+        "TSCBar" => 4,
+        _ => return None,
+    })
 }
 
 /// `FUN_1406c69b0`: the input action whose key an ActionBarButton with `content_type` and `content_id` shows, `None`
@@ -262,10 +307,162 @@ impl Units {
             ShortcutSignal::ReleasedOutside => 3,
         };
         let now = self.action_bar.borrow().now;
-        if let Some(id) = self.button_builtin(content_type, content_id) {
+        if let Some((bar, slot)) = crate::pet::button_bar(content_type, content_id) {
+            self.activate_bar_slot(bar as u8, slot as u8, state, settings, now);
+        } else if let Some(id) = self.button_builtin(content_type, content_id) {
             self.activate_builtin(id, state, settings, now);
+        } else if owner_type(content_type).is_some() {
+            // `FUN_1405c97a0`.
+            let Some(spell4_id) = self.button_shortcut_spell(content_type, content_id, true).filter(|_| state == 0) else { return };
+            if let Err(reason) = self.cast_context_spell(spell4_id) {
+                self.cast_refused(spell4_id, reason);
+            }
         } else if let Some(slot) = button_slot(content_type, content_id) {
             self.activate_slot(slot, state, settings, now);
+        }
+    }
+
+    /// `FUN_1405c9b90`: the shortcut in `slot` of shortcut bar `bar` activated with `state`. A spell is cast by the player
+    /// (type 6), by the vehicle or taxi they ride, if any (7), or by the shortcut's unit (10); a pet command is sent by its
+    /// place. A refused spell is not told of: the client only flashes the button, which is not built.
+    ///
+    /// **PROVISIONAL**: items, macros and context spells in a bar are not built, and the shortcut's `+0x208`, which the keys
+    /// want non-zero, is not read.
+    fn activate_bar_slot(&self, bar: u8, slot: u8, state: u8, settings: ActionBarSettings, now: u64) {
+        let Some(shortcut) = self.bar_slot(bar.into(), slot.into()) else { return };
+        let Slot { kind, object, unit } = shortcut;
+        if kind == GAME_COMMAND {
+            return self.activate_builtin(object as i32, state, settings, now);
+        }
+        if state != 0 {
+            return;
+        }
+        let (bar_index, slot_index) = (u32::from(bar), u32::from(slot));
+        let caster = match kind {
+            PLAYER_SPELL => self.player(),
+            VEHICLE_SPELL => self.player_ridden(&[KIND_VEHICLE, crate::vehicle::KIND_TAXI]).or(self.player()),
+            UNIT_SPELL => self.get(unit).map(|_| unit),
+            UNIT_PET_COMMAND if self.get(unit).is_some() => {
+                let m = openstar_wire::ActionBarUnitPetCommand { bar_index, slot_index };
+                return self.push_request(ClientRequest::ActionBarUnitPetCommand(m));
+            }
+            PET_COMMAND => {
+                let m = openstar_wire::ActionBarPetCommand { bar_index, slot_index };
+                return self.push_request(ClientRequest::ActionBarPetCommand(m));
+            }
+            UNIT_PET_COMMAND => None,
+            _ => return log::debug!(target: "action_bar", "bar {bar} slot {slot}: shortcut type {kind} is not built"),
+        };
+        let Some(caster) = caster else { return };
+        if let Err(reason) = self.cast_bar_spell(caster, (bar, slot), object, settings) {
+            log::debug!(target: "action_bar", "bar {bar} slot {slot}: spell {object} refused here, reason {reason}");
+        }
+    }
+
+    /// `FUN_14039ac90`: 0x0096 for `spell4_id` in `place`, a bar and a slot, cast by `caster`, or why it is refused here. A
+    /// ground spell arms its reticle first, once the check lets it, and tells of a refusal itself; with one armed it goes to
+    /// the place. Another spell leaves an armed reticle be.
+    ///
+    /// **PROVISIONAL**: of a caster other than the player only the cooldowns are asked. The walk into range is not built.
+    pub(crate) fn cast_bar_spell(
+        &self,
+        caster: u32,
+        place: (u8, u8),
+        spell4_id: u32,
+        settings: ActionBarSettings,
+    ) -> Result<(), u16> {
+        let kind = self.get(caster).map(|u| u.kind).ok_or(NO_CASTER)?;
+        self.spells.get(spell4_id).ok_or(NO_SPELL)?;
+        let own = self.player() == Some(caster);
+        let check = || match () {
+            _ if own => self.cast_check(spell4_id, settings.queue_max_ms),
+            _ if kind == KIND_PET => CastCheck::default(),
+            _ => self.timers_check(spell4_id, settings.queue_max_ms),
+        };
+        let (bar, slot) = place;
+        let mut at = self.ground_place().at;
+        let mut place_failure = None;
+        if self.on_ground(spell4_id) {
+            if self.ground_reticle().is_none() {
+                match check().failures.first() {
+                    Some(&reason) => self.cast_refused(spell4_id, reason),
+                    None => {
+                        let caster = match () {
+                            _ if own => BarCaster::Player,
+                            _ if self.player_ridden(&[KIND_VEHICLE]) == Some(caster) => BarCaster::Vehicle,
+                            _ if self.player_pets().contains(&caster) => BarCaster::Pet(caster),
+                            _ => BarCaster::Other,
+                        };
+                        self.arm_reticle(Aimed::Bar { caster, bar, slot }, spell4_id);
+                    }
+                }
+                return Ok(());
+            }
+            place_failure = self.place_failure(spell4_id, caster).filter(|_| kind != KIND_PET);
+            self.cancel_reticle();
+        }
+        if own && self.disembark_for(spell4_id, crate::vehicle::Held::Bar { place, spell4_id }) {
+            return Ok(());
+        }
+        let check = check();
+        if let Some(reason) = check.failures.first().copied().or(place_failure) {
+            return Err(reason);
+        }
+        let target_unit_id = self.bar_target(caster, spell4_id);
+        at = self.unit_position(target_unit_id).unwrap_or(at);
+        let client_cast_id = self.next_client_cast();
+        self.begin_own_cast(client_cast_id, spell4_id, target_unit_id);
+        let [x, y, z] = at;
+        self.push_request(ClientRequest::CastIndexedAction(openstar_wire::CastIndexedAction {
+            client_cast_id,
+            slot_index: slot,
+            bar_group: bar,
+            target_unit_id,
+            position: openstar_wire::Vector3 { x, y, z },
+        }));
+        if own && !check.queued {
+            self.start_global_cooldown(self.spell(spell4_id).starts_global_cooldown_when_sent());
+        }
+        Ok(())
+    }
+
+    /// The cooldowns of `spell4_id` alone.
+    pub(crate) fn timers_check(&self, spell4_id: u32, queue_max_ms: u32) -> CastCheck {
+        let timers = self.cast_timers(spell4_id).check(queue_max_ms);
+        CastCheck { failures: timers.cooldown.into_iter().collect(), queued: timers.queued }
+    }
+
+    /// Whether a button shows a shortcut bar's spell that a unit other than the player casts.
+    pub(crate) fn cast_by_other(&self, content_type: &str, content_id: i32) -> bool {
+        self.button_bar_slot(content_type, content_id).is_some_and(|s| match s.kind {
+            UNIT_SPELL => Some(s.unit) != self.player(),
+            VEHICLE_SPELL => self.player_ridden(&[KIND_VEHICLE, crate::vehicle::KIND_TAXI]).is_some(),
+            _ => false,
+        })
+    }
+
+    /// The unit a bar's spell cast by `caster` names (`FUN_14055bdc0`): [`Units::cast_target`]'s, with another caster itself
+    /// where the player would name themselves.
+    fn bar_target(&self, caster: u32, spell4_id: u32) -> u32 {
+        let target = self.cast_target(spell4_id);
+        let itself = self.controlled_unit() == Some(target) && !matches!(self.spell(spell4_id).target_type, 1 | 3 | 5 | 8);
+        if itself { caster } else { target }
+    }
+
+    /// Input action `action` ([`is_bar_action`]) went down or up at `now` (ms): a key of the pet bar (`FUN_1404da610`), or of
+    /// the floating bar, the last of the bars 7 and 8 shown (`FUN_1404da4e0`).
+    pub fn shortcut_bar_key(&self, action: u32, down: bool, settings: ActionBarSettings, now: u64) {
+        let Some((pet, slot)) = bar_slot_of_action(action) else { return };
+        self.key_held(action, down);
+        if let Some(bar) = if pet { Some(PET_BAR) } else { self.floating_bar() } {
+            self.bar_slot_key(bar, slot, down, settings, now);
+        }
+    }
+
+    fn bar_slot_key(&self, bar: u8, slot: u8, down: bool, settings: ActionBarSettings, now: u64) {
+        self.activate_bar_slot(bar, slot, u8::from(down), settings, now);
+        if down {
+            self.activate_bar_slot(bar, slot, 2, settings, now);
         }
     }
 
@@ -364,8 +561,7 @@ impl Units {
     /// `spec/rules/ability-queue.md` §2.2): on the real client a held Soothe keeps its white key while the others turn
     /// red (capture of 2026-12-26).
     pub(crate) fn is_held(&self, spell4_id: u32) -> bool {
-        const HELD: [u32; 3] = [2, 6, 7];
-        HELD.contains(&self.spell(spell4_id).cast_method) && self.spell_threshold(spell4_id).is_some()
+        HELD_METHODS.contains(&self.spell(spell4_id).cast_method) && self.spell_threshold(spell4_id).is_some()
     }
 
     /// What holds the player back from `spell4_id`: the cooldowns (`FUN_1403b14c0`). A cast in progress does not: the check
@@ -483,7 +679,7 @@ impl Units {
     }
 
     /// Whether the key of an ActionBarButton is held down, for the pressed art (`FUN_1406c7400`, which asks the input
-    /// manager). **PROVISIONAL**: only the action bar's slots and the innate are known.
+    /// manager). **PROVISIONAL**: only the keys of the action bar's slots, the shortcut bars and the innate are known.
     pub(crate) fn button_key_held(&self, content_type: &str, content_id: i32) -> bool {
         button_action(content_type, content_id).is_some_and(|a| self.action_bar.borrow().keys.contains(&a))
     }
@@ -491,6 +687,12 @@ impl Units {
     /// `FUN_1404da740`: action bar slot `slot`'s key went down or up at `now` (ms).
     pub fn action_bar_key(&self, slot: u8, down: bool, settings: ActionBarSettings, now: u64) {
         self.key_held(FIRST_SLOT_ACTION + u32::from(slot), down);
+        if self.shortcut_bar_shown(VEHICLE_BAR.into()) {
+            if slot < BAR_SLOTS {
+                self.bar_slot_key(VEHICLE_BAR, slot, down, settings, now);
+            }
+            return;
+        }
         self.activate_slot(slot, u8::from(down), settings, now);
         if down {
             // FUN_1404da870, at once or from the timer (taken as at once).
@@ -576,7 +778,12 @@ impl Units {
                     self.cast_refused(spell4_id, reason);
                 }
             },
-            0 => {
+            3 if !HELD_METHODS.contains(&spell.cast_method) => {
+                if !tagged && settings.hold_to_continue {
+                    self.release_ability(base_id, now);
+                }
+            }
+            0 | 3 => {
                 if !tagged && settings.hold_to_continue && last == 2 {
                     self.release_ability(base_id, now);
                 } else if self.debounce(base_id, true, now) {
@@ -653,15 +860,15 @@ impl Units {
                 .or_else(|| self.out_of_charges(spell).then_some(openstar_rules::cast_rules::NO_CHARGES));
             return match failure {
                 Some(reason) => self.cast_refused(spell4_id, reason),
-                None => self.arm_reticle(index, spell4_id),
+                None => self.arm_reticle(Aimed::Ability(index), spell4_id),
             };
         }
-        let (place, place_failure) = (self.ground_place(), self.place_failure(spell4_id));
+        let (place, place_failure) = (self.ground_place(), self.place_failure(spell4_id, self.player().unwrap_or(0)));
         self.cancel_reticle();
         if self.disembark_for(spell4_id, crate::vehicle::Held::Cast(index)) {
             // It waits, still following the mouse, until the player is off.
             if on_ground.is_some() {
-                self.arm_reticle(index, spell4_id);
+                self.arm_reticle(Aimed::Ability(index), spell4_id);
                 self.set_ground_place(Some(place));
             }
             return;
@@ -734,23 +941,43 @@ impl Units {
     }
 
     /// `FUN_14039b340`: 0x009D for the spell of a context shortcut (0x0176), or why it is refused here. The player gets off
-    /// what they ride first if the spell asks for that. The debounce, the walk into range and the reticle of a
-    /// ground spell (`targetType` 4) are not built: such a spell is cast where the player stands (**PROVISIONAL**).
+    /// what they ride first if the spell asks for that. A ground spell (`targetType` 4) arms its reticle first, and with one
+    /// armed goes to the place. **PROVISIONAL**: the walk into range is not built.
     pub(crate) fn cast_context_spell(&self, spell4_id: u32) -> Result<(), u16> {
         /// `UnableToCreateSpell`.
         const NOT_OFFERED: u16 = 1;
         if !self.context_spells().iter().any(|s| s.spell == spell4_id) {
             return Err(NOT_OFFERED);
         }
+        let base_id = self.spells.get(spell4_id).ok_or(NO_SPELL)?.base_id;
+        let now = self.action_bar.borrow().now;
+        if !self.debounce(base_id, true, now) {
+            return Err(TOO_SOON);
+        }
+        let queue_max_ms = self.action_bar.borrow().settings.queue_max_ms;
+        let (place, mut place_failure) = (self.ground_place().at, None);
+        if self.on_ground(spell4_id) {
+            if self.ground_reticle().is_none() {
+                return match self.cast_check(spell4_id, queue_max_ms).failures.first() {
+                    Some(&reason) => Err(reason),
+                    None => {
+                        self.arm_reticle(Aimed::Context, spell4_id);
+                        Ok(())
+                    }
+                };
+            }
+            place_failure = self.place_failure(spell4_id, self.player().unwrap_or(0));
+            self.cancel_reticle();
+        }
         if self.disembark_for(spell4_id, crate::vehicle::Held::Spell(spell4_id)) {
             return Ok(());
         }
-        let check = self.cast_check(spell4_id, self.action_bar.borrow().settings.queue_max_ms);
-        if let Some(&reason) = check.failures.first() {
+        let check = self.cast_check(spell4_id, queue_max_ms);
+        if let Some(reason) = check.failures.first().copied().or(place_failure) {
             return Err(reason);
         }
         let target_unit_id = self.cast_target(spell4_id);
-        let [x, y, z] = self.unit_position(target_unit_id).unwrap_or_else(|| self.player_position.get());
+        let [x, y, z] = self.unit_position(target_unit_id).unwrap_or(place);
         let client_cast_id = self.next_client_cast();
         self.begin_own_cast(client_cast_id, spell4_id, target_unit_id);
         let position = openstar_wire::Vector3 { x, y, z };
@@ -813,10 +1040,18 @@ impl Units {
     /// With `switched` it is the pet's ability while the pet the ability summoned lives (`FUN_1405a4b80`'s second argument:
     /// 1 from the refresh, 0 from `GetContent`).
     ///
-    /// **PROVISIONAL**: the other content types (`RMSBar`, `SBar`, `QBar`, `BTBar` and the
-    /// `TS*Bar`s) and the player's override spells (`world + 0x6d90`, `FUN_1405a5b90`) are not modelled.
+    /// - `SBar` and `RMSBar` show a spell in slot `content_id % 12` of shortcut bar `content_id / 12`, and the `TS*Bar`s the spell
+    ///   the thing `content_id` offers (0x0176, [`owner_type`]).
+    ///
+    /// **PROVISIONAL**: the other content types (`QBar`, `BTBar`) and the player's override spells (`world + 0x6d90`, `FUN_1405a5b90`) are not modelled.
     pub(crate) fn button_shortcut_spell(&self, content_type: &str, content_id: i32, switched: bool) -> Option<u32> {
         self.player()?;
+        if let Some(shortcut) = self.button_bar_slot(content_type, content_id) {
+            return shortcut.spell().filter(|&id| self.spells.get(id).is_some());
+        }
+        if let Some(owner) = owner_type(content_type) {
+            return Some(self.context_spell(owner, content_id as u32)).filter(|&id| self.spells.get(id).is_some());
+        }
         let slot = button_slot(content_type, content_id)?;
         let spec = self.current_spec();
         let base_id = crate::action_set::slot_base_id(self, spec, slot)?;
@@ -834,9 +1069,13 @@ impl Units {
     /// - `LASBar` and `ABar`: [`Units::button_shortcut_spell`] and that spell's `Spell4Base.icon` (`FUN_1405c8600`).
     /// - `GCBar` shows the world's built-in shortcut `content_id` (`DAT_140c89d80[id]`, ids below 36), as its last
     ///   refresh left it ([`Units::gc_bar`]); so does an `SBar` or an `RMSBar` whose shortcut is one of them.
+    /// - A pet command in a shortcut bar has an icon of its own and no spell.
     pub(crate) fn button_shortcut(&self, content_type: &str, content_id: i32) -> Option<crate::gc_bar::Builtin> {
         if let Some(id) = self.button_builtin(content_type, content_id) {
             return self.gc_bar(id);
+        }
+        if let Some(icon) = self.button_bar_slot(content_type, content_id).and_then(|s| s.command_icon()) {
+            return Some(crate::gc_bar::Builtin { spell4_id: None, icon: icon.to_owned(), item: None });
         }
         let spell4_id = self.button_shortcut_spell(content_type, content_id, true)?;
         Some(crate::gc_bar::Builtin { spell4_id: Some(spell4_id), icon: self.spells.icon(spell4_id).to_owned(), item: None })

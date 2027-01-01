@@ -1283,12 +1283,14 @@ impl WorldSession {
 
     /// The place of the armed ground reticle under the mouse, on a screen of `size` pixels, told to `units`, and what to
     /// draw there (`FUN_14053a210`, `spec/rules/ground-reticle.md`); nothing is drawn while the mouse is on the sky.
-    /// **PROVISIONAL**: units do not stop the ray, as in [`WorldSession::world_under_cursor`].
+    ///
+    /// The ray and the sight (flags 0x4041) meet what a mover collides with: the ground, the props' collision meshes and the
+    /// units that collide, which are doors here; a unit one walks through stops neither.
     fn aim_reticle(&self, units: &Units, size: (f32, f32)) -> Option<crate::telegraph::Reticle> {
         /// How far along the ray to the ground the place is.
         const SHORT_OF: f32 = 0.99;
         let armed = units.ground_reticle()?;
-        let world = ViewTriangles { areas: &self.areas, props: &self.collision };
+        let world = WorldTriangles { areas: &self.areas, props: &self.collision };
         let place = self.cursor.and_then(|(x, y)| {
             let (near, far) = screen_ray(&self.camera(), (x as f32, y as f32), size);
             Some(near.lerp(Vec3::from_array(ray_meets(&world, (near, far))?), SHORT_OF))

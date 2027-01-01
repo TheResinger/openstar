@@ -25,6 +25,8 @@ const CREATURE: u32 = 10;
 /// Spells on oneself and, by a `castMethod` that names none, on no unit.
 const PLAIN: u32 = 500;
 const AIMED: u32 = 501;
+/// One cast at a place.
+const PLACED: u32 = 1401;
 
 struct Game {
     rt: LuaRuntime,
@@ -65,6 +67,7 @@ impl Game {
             .with_spells(SpellCasts::from_spells([
                 (PLAIN, SpellCast { base_id: 50, ..Default::default() }),
                 (AIMED, SpellCast { base_id: 51, target_type: 1, ..Default::default() }),
+                (PLACED, SpellCast { base_id: 52, target_type: 4, max_range: 20.0, ..Default::default() }),
             ]))
             .with_path_rewards(rewards);
         units.insert(PLAYER, UnitState { kind: 20, path: path.into(), name: "Me".into(), ..Default::default() });
@@ -250,7 +253,11 @@ fn a_power_map_and_a_node_go_by_their_mission() {
     data.explorer_areas.insert(50, vec![ExplorerNodeRow { id: 1, world_location: 300, ..Default::default() }]);
     data.world_locations.insert(300, place([0.0, 0.0, 1.0], 8.0));
     let g = Game::new(3, &[(61, 0x12, 30), (63, 15, 50)], data);
+    let now = std::cell::Cell::new(0);
     let act = || {
+        // Past the debounce of the last one.
+        now.set(now.get() + 1000);
+        g.units.action_bar_tick(Default::default(), now.get());
         g.units.path_action(0);
         g.units.drain_requests()
     };
@@ -267,7 +274,11 @@ fn a_power_map_and_a_node_go_by_their_mission() {
 #[test]
 fn a_soldier_casts_what_the_missions_offer() {
     let g = Game::new(0, &[(61, 4, 0)], PathData::default());
+    let now = std::cell::Cell::new(0);
     let act = || {
+        // Past the debounce of the last one.
+        now.set(now.get() + 1000);
+        g.units.action_bar_tick(Default::default(), now.get());
         g.units.path_action(0);
         let failed = g.units.drain_ui_events().into_iter().filter(|e| e.name == "SpellCastFailed").count();
         let casts = g.units.drain_requests().into_iter().map(|r| match r {
@@ -296,7 +307,10 @@ fn a_soldier_casts_what_the_missions_offer() {
 fn the_objective_key_casts_what_quests_and_challenges_offer() {
     // Input action 48 (`T`): FUN_14039b930(world, 0x1e), the owner types 1 to 4 and not the path missions'.
     let g = Game::new(0, &[(61, 4, 0)], PathData::default());
+    let now = std::cell::Cell::new(0);
     let act = || {
+        now.set(now.get() + 1000);
+        g.units.action_bar_tick(Default::default(), now.get());
         g.units.objective_key();
         let failed = g.units.drain_ui_events().into_iter().filter(|e| e.name == "SpellCastFailed").count();
         let casts = g.units.drain_requests().into_iter().map(|r| match r {
@@ -501,4 +515,26 @@ fn missions_come_during_an_episode() {
     let events = g.apply(PathMissionsUnlocked { missions: vec![done, record(74, 0), record(75, 0)] });
     let names: Vec<_> = events.iter().map(|(name, _)| *name).collect();
     assert_eq!(names, ["PlayerPathMissionComplete", "PlayerPathMissionUpdate"]);
+}
+
+#[test]
+fn a_context_spell_on_the_ground_waits_for_its_place() {
+    use openstar_lua::ground_reticle::{Aimed, GroundPlace};
+    let g = Game::new(0, &[(61, 4, 0)], PathData::default());
+    let m = ContextSpellShortcut { spell4_id: PLACED, owner_type: 1, owner_id: 61, add: true };
+    g.units.apply(&AnyMessage::ContextSpellShortcut(m));
+    g.settle();
+    g.units.objective_key();
+    assert!(g.units.drain_requests().is_empty());
+    assert_eq!(g.units.ground_reticle().map(|r| (r.of, r.spell4_id)), Some((Aimed::Context, PLACED)));
+    // Too soon for the key, which leaves it armed.
+    g.units.objective_key();
+    assert!(g.units.drain_requests().is_empty() && g.units.ground_reticle().is_some());
+    g.units.action_bar_tick(Default::default(), 1000);
+    g.units.set_ground_place(Some(GroundPlace { at: [7.0, 0.0, 0.0], in_sight: true }));
+    assert!(g.units.reticle_clicked());
+    let sent = g.units.drain_requests();
+    let [ClientRequest::CastSpell(m)] = &sent[..] else { panic!("{sent:?}") };
+    assert_eq!((m.spell_id, m.target_unit_id, m.position.x), (PLACED, 0, 7.0));
+    assert_eq!(g.units.ground_reticle(), None);
 }

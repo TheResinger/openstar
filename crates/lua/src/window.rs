@@ -256,16 +256,20 @@ fn ability_spell(u: &crate::unit::Units, base_id: u32) -> Option<u32> {
 }
 
 /// What the button of `spell` shows of its state (`FUN_1405c8600`, `FUN_1405c8ec0`, `FUN_1405c8130`; `spec/rules/action-bar-button.md`
-/// §6 to §8). The flashes `before` go on; `events` start new ones at `now`.
+/// §6 to §8); `others` when a unit that is not the player casts it ([`crate::unit::Units::cast_by_other`]). The flashes `before` go on; `events` start new ones at `now`.
 fn shortcut_state(
     u: &crate::unit::Units,
     spell: u32,
+    others: bool,
     queue_max_ms: u32,
     events: &crate::cast_check::ShortcutEvents,
     now: f64,
     before: &ShortcutState,
 ) -> ShortcutState {
-    let failure = u.shown_failure(spell, queue_max_ms);
+    let failure = match others {
+        true => u.timers_check(spell, queue_max_ms).failures.first().copied(),
+        false => u.shown_failure(spell, queue_max_ms),
+    };
     let look = crate::unit::Units::refused_look(failure);
     let charges = u.spells().get(spell).and_then(|s| u.shown_charges(s));
     let prompt = failure.is_none().then(|| u.prompt(spell)).flatten().map(|art| {
@@ -337,7 +341,7 @@ pub(crate) fn update_action_buttons(lua: &Lua) {
         w.shortcut_state = match spell {
             Some((u, spell)) => ShortcutState {
                 pressed: u.button_key_held(&w.content_type, w.content_id),
-                ..shortcut_state(u, spell, queue_max_ms, &events, now, &w.shortcut_state)
+                ..shortcut_state(u, spell, u.cast_by_other(&w.content_type, w.content_id), queue_max_ms, &events, now, &w.shortcut_state)
             },
             None => ShortcutState::default(),
         };
@@ -1545,6 +1549,11 @@ fn generate_tooltip(lua: &Lua, id: WindowId) -> mlua::Result<usize> {
                 Some((u, _)) if content_id == 27 && u.shortcut_potion.get() != 0 => {
                     let item = lua.create_userdata(crate::item::LuaItem::Data(u.shortcut_potion.get()))?;
                     vec![Value::Integer(generate::ITEM_DATA), Value::UserData(item), Value::Integer(1)]
+                }
+                // PROVISIONAL: a pet command's tooltip is not read; it has none.
+                Some((u, _)) if u.button_bar_slot(&content_type, content_id).is_some_and(|s| s.command_icon().is_some()) => {
+                    clear(false);
+                    return Ok(0);
                 }
                 Some((u, _)) => {
                     let command = u.button_builtin(&content_type, content_id).unwrap_or(content_id);
@@ -3102,14 +3111,15 @@ fn add_button_methods<M: UserDataMethods<Wnd>>(m: &mut M) {
     });
     // FUN_140131810 (`Button:SetContentId`) sets the id. FUN_1406ca350 (`ActionBarButton:SetContentId`) clears it
     // first and, for a number, sets it unless the button is an `ABar` one and the number is below 12.
-    // **PROVISIONAL**: the ActionBarButton's other arguments (a unit, item or pet, which also change the content
-    // type to `SBar`, `TSPEOBar`, ...) are not modelled and leave the id 0.
-    m.add_method("SetContentId", |lua, this, v: Value| {
+    // For an object it sets the content type too: a quest's spell shortcut (`TSQBar`), with an index its objective's
+    // (`TSQOBar`), a path mission's (`TSMBar`), a public event objective's (`TSPEOBar`) and a challenge's (`TSCBar`).
+    m.add_method("SetContentId", |lua, this, (v, index): (Value, Option<f64>)| {
         let n = match v {
             Value::Integer(i) => Some(i as i32),
             Value::Number(f) => Some(f as i64 as i32),
             _ => None,
         };
+        let object = content_object(lua, &v, index);
         write(lua, this.0, |w| {
             // 0x140001ba0 (`ItemSlotWindow:SetContentId`): nothing.
             if w.item_slot.is_some() {
@@ -3117,6 +3127,10 @@ fn add_button_methods<M: UserDataMethods<Wnd>>(m: &mut M) {
             }
             if w.class == "ActionBarButton" {
                 w.content_id = 0;
+                if let Some((content_type, id)) = object {
+                    w.content_type = content_type.to_owned();
+                    w.content_id = id as i32;
+                }
                 if let Some(n) = n.filter(|&n| w.content_type != "ABar" || n as u32 > 11) {
                     w.content_id = n;
                 }
@@ -3149,6 +3163,21 @@ fn add_button_methods<M: UserDataMethods<Wnd>>(m: &mut M) {
         Ok(t)
     });
     stub(m, "Button", "SetInnerMargin");
+}
+
+/// The content type and id `ActionBarButton:SetContentId` gives a button for an object (`FUN_1406ca350`, `FUN_1405278c0`,
+/// `FUN_140527b60`, `FUN_140527cb0`).
+fn content_object(lua: &Lua, v: &Value, index: Option<f64>) -> Option<(&'static str, u32)> {
+    if let Some(quest) = crate::quest::quest_of(v) {
+        return match index.filter(|&i| i >= 0.0) {
+            Some(i) => Some(("TSQOBar", crate::unit::units(lua)?.quest_objective_id(quest, i as u32)?)),
+            None => Some(("TSQBar", quest)),
+        };
+    }
+    let mission = crate::path_episode::mission_of(v).map(|id| ("TSMBar", id));
+    mission
+        .or_else(|| crate::public_event_object::objective_of(v).map(|o| ("TSPEOBar", o.0)))
+        .or_else(|| crate::challenge::challenge_of(v).map(|c| ("TSCBar", c.0)))
 }
 
 /// `Apollo.AbilityItemWindow` (methods table `0x140c5e830`): an ability's icon in the ability builder.

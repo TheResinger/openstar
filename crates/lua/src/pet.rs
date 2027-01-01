@@ -59,12 +59,17 @@ pub const BARS: usize = 9;
 pub const SLOTS: usize = 12;
 /// `ActionBarShortcutSet.tbl` row slots: (`shortcutTypeNN`, `objectIdNN`).
 pub type ShortcutSetRow = [(u32, u32); SLOTS];
-/// The unit spell shortcut type.
-const UNIT_SPELL: u32 = 10;
-/// The unit pet command shortcut type.
-const UNIT_PET_COMMAND: u32 = 11;
+/// The shortcut types of a spell: the player's, the ridden vehicle's and a unit's.
+pub(crate) const PLAYER_SPELL: u32 = 6;
+pub(crate) const VEHICLE_SPELL: u32 = 7;
+pub(crate) const UNIT_SPELL: u32 = 10;
+/// The unit pet command shortcut type, and the pet command's without a unit.
+pub(crate) const UNIT_PET_COMMAND: u32 = 11;
+pub(crate) const PET_COMMAND: u32 = 12;
 /// The shortcut type of a built-in (`CodeEnumGameCommandType`).
-const GAME_COMMAND: u32 = 3;
+pub(crate) const GAME_COMMAND: u32 = 3;
+/// The icons of the pet commands (`FUN_1405c7de0`): attack, stop, dismiss.
+const PET_COMMAND_ICONS: [&str; 3] = ["Icon_PowerSlash", "Icon_SkillMisc_UI_misc_dshbck", "Icon_SkillMisc_UI_ss_recharge"];
 /// The pet command that dismisses (`Icon_SkillMisc_UI_ss_recharge`).
 const DISMISS_COMMAND: u32 = 2;
 /// The `Spell4` tag of a vanity pet.
@@ -88,10 +93,29 @@ const STANCES: [u32; 5] = [4, 5, 3, 2, 1];
 
 /// A shortcut in a bar slot: its type, object id and the unit id at `+0x200`.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-struct Slot {
-    kind: u32,
-    object: u32,
-    unit: u32,
+pub(crate) struct Slot {
+    pub kind: u32,
+    pub object: u32,
+    pub unit: u32,
+}
+
+impl Slot {
+    /// The `Spell4` id of a spell's shortcut.
+    pub fn spell(&self) -> Option<u32> {
+        matches!(self.kind, PLAYER_SPELL | VEHICLE_SPELL | UNIT_SPELL).then_some(self.object)
+    }
+
+    /// The icon of a pet command.
+    pub fn command_icon(&self) -> Option<&'static str> {
+        let command = matches!(self.kind, UNIT_PET_COMMAND | PET_COMMAND).then_some(self.object as usize)?;
+        PET_COMMAND_ICONS.get(command).copied()
+    }
+}
+
+/// The bar and slot an `SBar` or an `RMSBar` button shows (`FUN_1406c5440`).
+pub(crate) fn button_bar(content_type: &str, content_id: i32) -> Option<(usize, usize)> {
+    let id = usize::try_from(content_id).ok().filter(|_| matches!(content_type, "SBar" | "RMSBar"))?;
+    (id / SLOTS < BARS).then_some((id / SLOTS, id % SLOTS))
 }
 
 /// The pet state on [`Units`].
@@ -215,9 +239,29 @@ impl Units {
         if content_type == "GCBar" {
             return Some(content_id);
         }
-        let id = usize::try_from(content_id).ok().filter(|_| matches!(content_type, "SBar" | "RMSBar"))?;
-        let slot = (*self.pets.borrow().bars.get(id / SLOTS)?.get(id % SLOTS)?)?;
+        let slot = self.button_bar_slot(content_type, content_id)?;
         i32::try_from(slot.object).ok().filter(|_| slot.kind == GAME_COMMAND)
+    }
+
+    /// The shortcut in `slot` of shortcut bar `bar`.
+    pub(crate) fn bar_slot(&self, bar: usize, slot: usize) -> Option<Slot> {
+        *self.pets.borrow().bars.get(bar)?.get(slot)?
+    }
+
+    /// The shortcut an `SBar` or an `RMSBar` button shows.
+    pub(crate) fn button_bar_slot(&self, content_type: &str, content_id: i32) -> Option<Slot> {
+        let (bar, slot) = button_bar(content_type, content_id)?;
+        self.bar_slot(bar, slot)
+    }
+
+    /// An emptied shortcut bar takes the reticle of a spell it had with it (`0x1403b999b`, `0x1403b9cdb`). Asked before its
+    /// slots go.
+    pub(crate) fn bar_emptied(&self, bar: u8) {
+        let Some(armed) = self.ground_reticle().map(|r| r.spell4_id) else { return };
+        let had = self.pets.borrow().bars.get(usize::from(bar)).is_some_and(|b| b.iter().flatten().any(|s| s.spell() == Some(armed)));
+        if had {
+            self.cancel_reticle();
+        }
     }
 
     /// `FUN_1403b9c60`'s slots.

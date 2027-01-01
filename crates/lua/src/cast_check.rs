@@ -205,7 +205,7 @@ impl Units {
             return Some(rules::TARGET_MUST_BE_PARTY);
         }
         if matches!(spell.target_type, 4 | 7 | 8) {
-            return self.place_failure(spell4_id);
+            return self.place_failure(spell4_id, caster);
         }
         self.get(target)?;
         if caster != target && self.cannot_be_target(target) {

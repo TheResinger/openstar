@@ -1218,6 +1218,11 @@ pub enum ClientRequest {
     PowerMapStart(openstar_wire::PowerMapStartRequest),
     CastTableSpell(openstar_wire::CastTableSpell),
     CastSpell(openstar_wire::CastSpell),
+    /// 0x0096, the spell in a slot of a shortcut bar (`FUN_14039ac90`, `action_bar`).
+    CastIndexedAction(openstar_wire::CastIndexedAction),
+    /// 0x068A and 0x0073, a pet command in a slot of a shortcut bar (`FUN_1405c9b90`, `action_bar`).
+    ActionBarUnitPetCommand(openstar_wire::ActionBarUnitPetCommand),
+    ActionBarPetCommand(openstar_wire::ActionBarPetCommand),
     /// 0x066A, a Scientist's experiment solved ([`crate::path_scientist`]).
     ExperimentationSolved(openstar_wire::ExperimentationSolved),
     /// 0x0670, from `SettlerImprovement:BuildTier` (`FUN_140682320`).

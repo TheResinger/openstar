@@ -498,14 +498,13 @@ fn a_click_presses_and_releases_the_buttons_shortcut() {
     // Held: pressed on the way down, released on the way up inside the button.
     let (down, up) = click(&rt, &tree, &units, BIG, BIG);
     assert_eq!((down, up), (vec![("04DB", 0, true)], vec![("04DB", 0, false)]));
-    // Let go outside the button: only remembered, so the ability stays held.
+    // Let go outside the button, the ability is released too (FUN_1405c9900 with state 3).
     tick(&units, 1000);
     let (down, up) = click(&rt, &tree, &units, BIG, NOWHERE);
-    assert_eq!((down, up), (vec![("04DB", 0, true)], vec![]));
-    // Pressed again while held, nothing is sent; letting go inside releases it.
+    assert_eq!((down, up), (vec![("04DB", 0, true)], vec![("04DB", 0, false)]));
     tick(&units, 2000);
     let (down, up) = click(&rt, &tree, &units, BIG, BIG);
-    assert_eq!((down, up), (vec![], vec![("04DB", 0, false)]));
+    assert_eq!((down, up), (vec![("04DB", 0, true)], vec![("04DB", 0, false)]));
 }
 
 #[test]
@@ -576,4 +575,55 @@ fn a_button_writes_the_time_of_a_cooldown_but_not_of_the_global_one() {
     let own = shown(1250);
     assert_eq!((own.gone, own.global, own.text.as_str()), (0.25, false, "3s"));
     assert_eq!(shown(4250).gone, 0.0);
+}
+
+#[test]
+fn the_shortcut_bars_buttons_show_and_cast_their_shortcuts() {
+    let (rt, tree, units) = laid_out();
+    units.apply(&AnyMessage::ActionBarShortcutDynamic(openstar_lua::openstar_wire::ActionBarShortcutDynamic {
+        bar_index: 1,
+        unit_id: PLAYER,
+        object_ids: vec![STRIKE, 1],
+        shortcut_types: vec![6, 11],
+    }));
+    let show = |id: i32| {
+        rt.exec("Test", "t.lua", format!("local b = W:FindChild('Big') b:SetContentType('SBar') b:SetContentId({id})").as_bytes()).unwrap();
+        rt.update(0.016);
+        icons(&tree)["Big"].clone()
+    };
+    assert_eq!(show(13), "Icon_SkillMisc_UI_misc_dshbck");
+    assert_eq!(content(&rt, "Big"), "SBar|Icon_SkillMisc_UI_misc_dshbck||false|-");
+    assert_eq!(show(12), "IconSprites:Icon_Strike");
+    assert_eq!(content(&rt, "Big"), format!("SBar|IconSprites:Icon_Strike||true|{STRIKE}"));
+    tree.borrow_mut().mouse_move(BIG.0, BIG.1);
+    tree.borrow_mut().mouse_button(MouseButton::Left, true);
+    tree.borrow_mut().mouse_button(MouseButton::Left, false);
+    rt.dispatch_ui_events();
+    let casts = units.drain_requests().into_iter().filter(|r| matches!(r, ClientRequest::CastIndexedAction(m) if m.bar_group == 1 && m.slot_index == 0));
+    assert_eq!(casts.count(), 1);
+}
+
+/// A challenge's button gets its type with the object, and casts what 0x0176
+/// offers for it.
+#[test]
+fn an_objects_button_shows_and_casts_its_context_spell() {
+    use openstar_lua::challenge::LuaChallenge;
+    let (rt, tree, units) = laid_out();
+    let challenge = rt.lua().create_userdata(LuaChallenge(9)).unwrap();
+    rt.lua().globals().set("Challenge", challenge).unwrap();
+    let set = |v: &str| eval(&rt, &format!("local b = W:FindChild('Big') b:SetContentId({v}) return b:GetContentType() .. b:GetContentId()"));
+    assert_eq!(set("Challenge"), "TSCBar9");
+    let offer = openstar_lua::openstar_wire::ContextSpellShortcut { spell4_id: STRIKE, owner_type: 4, owner_id: 9, add: true };
+    units.apply(&AnyMessage::ContextSpellShortcut(offer));
+    rt.update(0.016);
+    assert_eq!(icons(&tree)["Big"], "IconSprites:Icon_Strike");
+    units.drain_requests();
+    tree.borrow_mut().mouse_move(BIG.0, BIG.1);
+    for down in [true, false] {
+        assert!(units.drain_requests().is_empty());
+        tree.borrow_mut().mouse_button(MouseButton::Left, down);
+        rt.dispatch_ui_events();
+    }
+    let sent = units.drain_requests();
+    assert!(matches!(&sent[..], [ClientRequest::CastSpell(m)] if m.spell_id == STRIKE), "{sent:?}");
 }
