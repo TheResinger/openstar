@@ -170,6 +170,8 @@ pub struct RealmInfo {
 /// Events pushed from the I/O thread to the UI.
 #[derive(Debug, Clone)]
 pub enum NetEvent {
+    /// When the message of the next event came, before those whose units move by the clock: it can wait to be handled.
+    Arrived(std::time::Instant),
     Status(Status),
     Log(String),
     /// What the session is busy with now.
@@ -913,7 +915,11 @@ fn realm_incoming(incoming: Incoming, tx: &Sender<NetEvent>) -> Vec<InnerFrame> 
             reply(frame_of(&ControlAck { token: m.token }));
             emit(tx, NetEvent::MovementControl(m));
         }
-        AnyMessage::UnitCommands(c) => emit(tx, NetEvent::EntityCommand(c)),
+        AnyMessage::UnitCommands(c) => {
+            log::trace!(target: "messages", "<- 0x{:04X} {c:?}", UnitCommands::OPCODE);
+            emit(tx, NetEvent::Arrived(std::time::Instant::now()));
+            emit(tx, NetEvent::EntityCommand(c));
+        }
         // The character screen asks for the characters, once it is made (spec 0x0594 "Behaviour"): not here.
         AnyMessage::LeaveWorld(m) => {
             emit(tx, NetEvent::Log("<- LeaveWorld (0x0594)".into()));
@@ -932,6 +938,9 @@ fn realm_incoming(incoming: Incoming, tx: &Sender<NetEvent>) -> Vec<InnerFrame> 
             // The scripted cinematics (`spec/rules/cinematics.md`), whole: `RUST_LOG=info,cinematics=debug`.
             if (0x0210..=0x0232).contains(&other.opcode()) {
                 log::debug!(target: "cinematics", "<- 0x{:04X} {other:?}", other.opcode());
+            }
+            if matches!(other, AnyMessage::RegisterWorldUnit(_)) {
+                emit(tx, NetEvent::Arrived(std::time::Instant::now()));
             }
             emit(tx, NetEvent::Message(Box::new(other)));
         }

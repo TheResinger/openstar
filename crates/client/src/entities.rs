@@ -42,11 +42,15 @@
 //!
 //! - A scripted cinematic's actors are units here too ([`Entities::place_actor`]), which only it moves and shows.
 //!
+//! - `Platform` and `SimpleCollidable` units stop a mover by their models' collision meshes ([`Entities::solids`]), and a
+//!   unit that stands on another (`SetPlatform`) has its place and its facing in that one's space
+//!   ([`Entities::frame`], `spec/rules/locomotion.md` §1.2).
+//!
 //! **PROVISIONAL**, not done yet: skin FX; the skin and skinned items of a creature display that names a race (cinematic
 //! and test models, `LavekaBoss`, `Chua_M`); `Creature2.itemIdDisplayItemRight` (the slot-20 item `FUN_1404674c0`
 //! reads at `unit + 0x18`'s `+0x144`) and the items' attached models (`attachedModel`); the other movement
-//! commands (velocities, position keys, splines), which leave a unit where its last position put it (a path is walked,
-//! `unit_track`); the facing is eased toward the last `SetRotation` like the position, not played from its own track; the hover
+//! commands (velocities, position keys), which leave a unit where its last position put it (a path is walked and a
+//! spline gone along, `unit_track`); the facing is eased toward the last `SetRotation` like the position, not played from its own track; the hover
 //! and fly ground offsets; and the AOI fade.
 
 use std::cell::{Cell, OnceCell};
@@ -59,7 +63,7 @@ use std::time::Instant;
 use glam::{Mat4, Quat, Vec3};
 use openstar_lua::openstar_rules::emote::{self, Emotes, POSTURE_EMOTE};
 use openstar_lua::openstar_rules::locomotion::{self, BodyTurn, Motion, Stance, TurnPose};
-use openstar_lua::openstar_rules::spline::Spline;
+use openstar_lua::openstar_rules::spline::{Spline, Splines};
 use openstar_lua::openstar_rules::swim::{self, Lie, MODE_SWIM, PLAYER_WATER_SPEEDS, STATE_IN_WATER, STATE_PITCH};
 use openstar_lua::openstar_rules::{cinematic, unit};
 use openstar_lua::{registered_creature_id, Units};
@@ -67,17 +71,21 @@ use openstar_net::NetEvent;
 use openstar_protocol::commands::{set_position, set_rotation};
 use openstar_protocol::wire::{
     AnyMessage, EntityCommand, EntityCommandBody, RegisterUnitCreature, RegisterUnitEntries88Body, RegisterUnitEntriesB8,
-    RegisterUnitKindBody, RegisterUnitVariantF0, RegisterWorldUnit, UnitEmote,
+    RegisterUnitKindBody, RegisterUnitVariantF0, RegisterWorldUnit, UnitEmote, F16,
 };
 use openstar_vfs::FileSystem;
 
 use crate::loot::Flight;
-use crate::unit_track::{ease_angle, ease_yaw, ClockFit, PositionTrack};
+use crate::unit_track::{ease_angle, ease_yaw, ClockFit, PositionTrack, SplineTrack, EASE_RATE};
 
 /// Halvings a second of the body's turn toward its move: `FUN_1405b5070` passes `exp(−dt · ln 2 · 32)` (its
 /// `local_3fc`, in `xmm11` at `0x1405b75e8`) to the ease at `0x1405b75ef`. A swimming unit's (mode 1) is
 /// [`swim::TURN_RATE`].
 pub(crate) const BODY_TURN_RATE: f32 = 32.0;
+/// Halvings a second of the way a track goes (unit `+0xfc0`), which `SetRotationDefaults` faces along.
+const TRACK_TURN_RATE: f32 = 4.0;
+/// A unit that gets on by more than this (m/s) was put there, and has no speed for it (`FUN_1405b5070`).
+const JUMP_SPEED: f32 = 1000.0;
 
 use crate::costume::{self, Appearance, Costume, FaceBones, Visual};
 use crate::scene::FigureAnimator;
@@ -100,6 +108,11 @@ const ITEM2_TYPE: &str = "ClientData://DB/Item2Type.tbl";
 /// **PROVISIONAL**: the client goes by the movement mode, too: one of these that flies or swims leans.
 fn is_upright(kind: u32) -> bool {
     matches!(kind, 0 | 3 | 5 | 6 | 7 | 20 | 23 | 24 | 25 | 27)
+}
+
+/// Whether a mover, a sight and the camera meet a unit of a kind (its actor's `+0xe4`, `0x14038d520`): only these two.
+fn is_solid(kind: u32) -> bool {
+    matches!(kind, unit::kind::PLATFORM | unit::kind::SIMPLE_COLLIDABLE)
 }
 
 /// `unit_kind`s never drawn: `HiddenSpell` (21, an invisible caster), `Trigger` (22, a volume) and `Camera` (28).
@@ -654,6 +667,17 @@ struct Entity {
     clock: ClockFit,
     track: PositionTrack,
     yaw_target: f32,
+    /// A `SetRotationSpline`, whose path turns it, and how far its yaw still is from that.
+    spin: Option<(SplineTrack, f32)>,
+    /// The unit whose space its place, its move and its facing are in (`SetPlatform`), the place there, and that unit
+    /// with the yaw it had when it last turned this one along.
+    platform: Option<u32>,
+    local: Option<Vec3>,
+    carried: Option<(u32, f32)>,
+    /// Already moved on this frame ([`Entities::tick_solids`]).
+    ahead: bool,
+    /// Where the frame before left it, for the `entities::shown` log.
+    shown: Option<Vec3>,
     /// How far the body is turned from the facing, toward its move or by the turn it holds standing (unit
     /// `+0x12c8`), and how its figure shows that.
     body: BodyTurn,
@@ -764,7 +788,7 @@ struct Dressed {
 }
 
 /// A command that takes effect at its time (the client keeps each on its own channel's track).
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 enum Change {
     State(u32),
     Move(Vec3),
@@ -777,6 +801,28 @@ enum Change {
     YawDefault,
     /// `SetRotationUnit`: face that unit from then on (0: none).
     FaceUnit(u32),
+    /// `SetRotationSpline`, and whether it turns to it evenly.
+    Spin(Box<SplineTrack>, bool),
+}
+
+/// The space of a unit others stand on ([`Entities::frame`]).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Frame {
+    pub to_world: Mat4,
+    pub yaw: f32,
+    /// How fast it goes, m/s.
+    pub velocity: Vec3,
+}
+
+/// A unit a mover collides with ([`Entities::solids`]).
+#[derive(Debug, Clone, PartialEq)]
+pub struct SolidUnit {
+    pub unit: u32,
+    /// [`model_key`] of its model.
+    pub key: Arc<str>,
+    pub world: Mat4,
+    /// Whether it carries who stands on it along: a `Platform`, not a `SimpleCollidable` (`FUN_1403a25c0`).
+    pub carries: bool,
 }
 
 /// What the costume worker assembles.
@@ -914,6 +960,64 @@ pub struct Entities {
     /// Emotes that came before the tables, and what those since have to be played.
     early_emotes: Vec<UnitEmote>,
     emote_cues: Vec<EmoteCue>,
+    /// The clock of this frame, once [`Entities::tick_solids`] has begun it.
+    frame: Option<u32>,
+    /// When the message handled next came, on the clock ([`NetEvent::Arrived`]).
+    arrived: Option<u32>,
+    paths: Paths,
+}
+
+/// The paths of `Spline2.tbl`, read on a thread of their own from when the world is entered.
+#[derive(Default)]
+struct Paths {
+    fs: Option<Arc<FileSystem>>,
+    pending: Option<Receiver<Option<Arc<Splines>>>>,
+    /// Empty when they could not be read.
+    read: Option<Option<Arc<Splines>>>,
+    found: HashMap<u32, Option<Arc<Spline>>>,
+}
+
+impl Paths {
+    /// Whether they are read, which the first call sets off.
+    fn ready(&mut self) -> bool {
+        if self.read.is_some() {
+            return true;
+        }
+        if let Some(rx) = &self.pending {
+            match rx.try_recv() {
+                Ok(paths) => self.read = Some(paths),
+                Err(mpsc::TryRecvError::Disconnected) => self.read = Some(None),
+                Err(mpsc::TryRecvError::Empty) => {}
+            }
+            return self.read.is_some();
+        }
+        let Some(fs) = self.fs.clone() else { return false };
+        let (tx, rx) = mpsc::channel();
+        match std::thread::Builder::new().name("splines".into()).spawn(move || drop(tx.send(read_splines(&fs)))) {
+            Ok(_) => self.pending = Some(rx),
+            Err(e) => {
+                log::warn!("splines: cannot read them: {e}");
+                self.read = Some(None);
+            }
+        }
+        false
+    }
+
+    fn get(&mut self, id: u32) -> Option<Arc<Spline>> {
+        let all = self.read.as_ref()?.as_ref();
+        self.found.entry(id).or_insert_with(|| all.and_then(|s| s.get(id)).map(Arc::new)).clone()
+    }
+}
+
+/// Every path, read once for the units and the cinematics.
+pub(crate) fn read_splines(fs: &FileSystem) -> Option<Arc<Splines>> {
+    static READ: std::sync::OnceLock<Option<Arc<Splines>>> = std::sync::OnceLock::new();
+    READ.get_or_init(|| {
+        let table = |path| crate::units::table(fs, path);
+        let (splines, nodes) = (table("ClientData://DB/Spline2.tbl")?, table("ClientData://DB/Spline2Node.tbl")?);
+        Splines::from_tbls(&splines, &nodes).map_err(|e| log::warn!("splines: {e}")).ok().map(Arc::new)
+    })
+    .clone()
 }
 
 impl Entities {
@@ -921,6 +1025,9 @@ impl Entities {
     pub fn new(fs: Arc<FileSystem>) -> Entities {
         let (tx, rx) = mpsc::channel();
         let costumes = CostumeWorker::new(fs.clone());
+        let mut paths = Paths { fs: Some(fs.clone()), ..Paths::default() };
+        // Not at the first need: a taxi stood in the air for the third of a second it takes, and then leapt after it.
+        paths.ready();
         let spawned = std::thread::Builder::new().name("display-tables".into()).spawn(move || {
             let _ = tx.send(DisplayTables::load(&fs));
         });
@@ -934,6 +1041,9 @@ impl Entities {
             player_look: Entity::default(),
             player_death: None,
             units: HashMap::new(),
+            frame: None,
+            arrived: None,
+            paths,
             tables: None,
             pending_tables: Some(rx),
             costumes,
@@ -956,6 +1066,9 @@ impl Entities {
             player_look: Entity::default(),
             player_death: None,
             units: HashMap::new(),
+            frame: None,
+            arrived: None,
+            paths: Paths::default(),
             tables: Some(tables),
             pending_tables: None,
             costumes: None,
@@ -971,6 +1084,12 @@ impl Entities {
     /// The client's millisecond clock.
     fn now_ms(&self) -> u32 {
         self.started.elapsed().as_millis() as u32
+    }
+
+    /// The clock as the message being handled came. It can have waited, for seconds while the world loads, and a unit's
+    /// way along a path counts from there.
+    fn came_at(&mut self) -> u32 {
+        self.arrived.take().unwrap_or_else(|| self.now_ms())
     }
 
     /// Say how each unit stands, for the strafes and the turns of the next [`Entities::tick`].
@@ -993,6 +1112,8 @@ impl Entities {
         let Some(e) = self.units.get_mut(&unit) else { return };
         if let (None, Some(last)) = (to, e.steered) {
             e.track.set(now, last.position, false);
+            // That is a place in the world.
+            (e.platform, e.carried, e.local) = (None, None, None);
         }
         e.steered = to;
     }
@@ -1084,11 +1205,73 @@ impl Entities {
 
     /// Move every unit along its track to the present (`FUN_1405b5070` each frame).
     pub fn tick(&mut self) {
-        let now = self.now_ms();
+        let now = self.frame.take().unwrap_or_else(|| self.now_ms());
         self.tick_at(now);
     }
 
+    /// Begin the frame: move the units a mover collides with on to it, before the player walks on them, and the
+    /// `carrier` the player rides in, before the camera goes along. The next [`tick`](Self::tick) is at the same moment
+    /// and moves the others.
+    pub fn tick_solids(&mut self, carrier: Option<u32>) {
+        let now = self.now_ms();
+        self.frame = Some(now);
+        self.advance_solids(now, carrier);
+    }
+
+    fn advance_solids(&mut self, now: u32, carrier: Option<u32>) {
+        self.take_paths(now);
+        let dt = (now.wrapping_sub(self.ticked) as i32 as f32 * 0.001).max(0.0);
+        for (&unit, e) in self.units.iter_mut() {
+            // A carrier on a platform is placed once that is.
+            let carries = carrier == Some(unit) && e.platform.is_none();
+            if (is_solid(e.kind) || carries) && !e.ahead {
+                e.advance(now, dt);
+                e.ahead = true;
+            }
+        }
+    }
+
+    /// Send the units told to go along a path of the tables on their way, once those are read.
+    fn take_paths(&mut self, now: u32) {
+        let waits = |e: &Entity| e.track.waits() || e.spin.as_ref().is_some_and(|(track, _)| !track.is_read());
+        if !self.units.values().any(waits) || !self.paths.ready() {
+            return;
+        }
+        let speeds = self.tables.as_ref().map(|t| &t.land_speeds);
+        for e in self.units.values_mut().filter(|e| waits(e)) {
+            // With no such path the facing stays as it is.
+            if let Some((mut track, gap)) = e.spin.take() {
+                if track.is_read() || track.resolve(|id| self.paths.get(id)) {
+                    e.spin = Some((track, gap));
+                }
+            }
+            let run = speeds.and_then(|s| s.get(&e.display_id)).map_or(locomotion::PLAYER_LAND_SPEEDS.1, |s| s.1);
+            e.track.resolve(now, run, |id| self.paths.get(id));
+        }
+    }
+
+    /// The space of `unit` for who stands on it, `None` for one not known or not placed yet (unit `+0x11b0`, which has
+    /// its size too).
+    pub fn frame(&self, unit: u32) -> Option<Frame> {
+        let e = self.units.get(&unit)?;
+        let size = self.tables.as_ref().and_then(|t| t.dressed(e).drawn_as.as_ref()).map_or(1.0, |d| e.drawn_size(d.1));
+        let to_world = Mat4::from_scale_rotation_translation(Vec3::splat(size), e.turned(), e.position?);
+        Some(Frame { to_world, yaw: e.yaw + e.body.offset, velocity: e.track_velocity })
+    }
+
+    /// The units a mover collides with, as they are now. One that stands for a prop of the map is that prop there.
+    pub fn solids(&self) -> impl Iterator<Item = SolidUnit> + '_ {
+        self.units.iter().filter(|(_, e)| is_solid(e.kind) && e.drawn()).filter_map(|(&unit, e)| {
+            let (key, scale) = self.tables.as_ref()?.dressed(e).drawn_as.clone()?;
+            let world = Mat4::from_scale_rotation_translation(
+                Vec3::splat(e.drawn_size(scale)), e.turned() * Quat::from_rotation_y(std::f32::consts::PI), e.position?,
+            );
+            Some(SolidUnit { unit, key, world, carries: e.kind == unit::kind::PLATFORM })
+        })
+    }
+
     fn tick_at(&mut self, now: u32) {
+        self.advance_solids(now, None);
         let dt = now.wrapping_sub(self.ticked) as i32 as f32 * 0.001;
         self.ticked = now;
         let shown = log::log_enabled!(target: "entities::shown", log::Level::Debug);
@@ -1105,9 +1288,20 @@ impl Entities {
         }
         let speeds = self.tables.as_ref().map(|t| (&t.land_speeds, &t.water_speeds));
         let emotes = self.tables.as_ref().map(|t| &t.emotes);
+        let aboard = |e: &Entity| e.platform.filter(|_| e.rides.is_none() && e.steered.is_none());
+        let frames: HashMap<u32, Frame> = self.units.values().filter_map(aboard).filter_map(|p| Some((p, self.frame(p)?))).collect();
         for (unit, e) in self.units.iter_mut() {
             let before = e.position;
-            e.advance(now, dt.max(0.0));
+            let on = aboard(e);
+            let frame = on.and_then(|p| Some((p, *frames.get(&p)?)));
+            e.step_into(frame);
+            if !std::mem::take(&mut e.ahead) {
+                e.advance(now, dt.max(0.0));
+            }
+            if on.is_some() {
+                // With nothing known of what it stands on it stays where it was.
+                e.position = frame.zip(e.local).map(|((_, f), at)| f.to_world.transform_point3(at)).or(before);
+            }
             let swims = e.mode == MODE_SWIM;
             let speeds = speeds.and_then(|(land, water)| if swims { water } else { land }.get(&e.display_id)).copied();
             // Stealth slows only what has no display's speeds (`FUN_1405b4780`).
@@ -1124,7 +1318,9 @@ impl Entities {
             let faced = e.yaw - e.faced.replace(e.yaw).unwrap_or(e.yaw);
             let motion = e.motion(speeds, faced, dt.max(0.0));
             e.set_motion(motion, emotes);
-            if let (true, Some(b), Some(p)) = (shown, before, e.position) {
+            e.yaw += frame.map_or(0.0, |(_, f)| f.yaw);
+            // Not `before`: one moved ahead is there already.
+            if let (Some(b), Some(p), true) = (std::mem::replace(&mut e.shown, e.position), e.position, shown) {
                 if b != p {
                     log::debug!(target: "entities::shown", "unit {unit} now {now} at ({:.2},{:.2},{:.2}) step {:.3}",
                         p.x, p.y, p.z, (p - b).length());
@@ -1157,8 +1353,9 @@ impl Entities {
                     self.player_look = e;
                 }
             }
+            NetEvent::Arrived(at) => self.arrived = Some(self.now_ms().wrapping_sub(at.elapsed().as_millis() as u32)),
             NetEvent::EntityCommand(c) => {
-                let now = self.now_ms();
+                let now = self.came_at();
                 if let Some(e) = self.units.get_mut(&c.unit_id) {
                     // `FUN_14057a830`: a reset restarts the clock, then the packet's time is a clock sample.
                     if c.reset_commands {
@@ -1209,7 +1406,7 @@ impl Entities {
                 let mut e = Entity { registered: self.registrations, ..Entity::registered(r) };
                 // `FUN_1404586e0`: the spawn's server time seeds the clock, the spawn's commands are applied, and
                 // `unit_flags_80 & 2` then empties the clock, so the first 0x0638 starts it afresh.
-                let now = self.now_ms();
+                let now = self.came_at();
                 e.clock.sample(r.unknown_90, now);
                 e.apply(&r.entries_98, now);
                 if r.unit_flags_80 & 0x2 != 0 {
@@ -1827,15 +2024,11 @@ impl Entities {
                     scale = 1.0;
                 }
                 let held = dressed.held.as_ref().map(|(key, _)| key.clone());
-                let size = (scale * e.size.unwrap_or(1.0) * e.fit.unwrap_or(1.0)).max(0.001);
+                let size = e.drawn_size(scale);
                 let world = if e.lie.is_none() && e.lift == 0.0 {
                     Mat4::from_scale_rotation_translation(
                         Vec3::splat(size),
-                        // About its own axes, the yaw first (`0x1405b5d08..0x1405b5df8`).
-                        Quat::from_rotation_y(e.yaw + e.body.offset)
-                            * Quat::from_rotation_x(e.lean.0)
-                            * Quat::from_rotation_z(e.lean.1)
-                            * Quat::from_rotation_y(std::f32::consts::PI),
+                        e.turned() * Quat::from_rotation_y(std::f32::consts::PI),
                         position,
                     )
                 } else {
@@ -2021,6 +2214,29 @@ impl Entity {
         self.display_id != 0 && self.prop.is_none() && !UNDRAWN_KINDS.contains(&self.kind)
     }
 
+    /// Its size in the world, its model's being `scale`.
+    fn drawn_size(&self, scale: f32) -> f32 {
+        (scale * self.size.unwrap_or(1.0) * self.fit.unwrap_or(1.0)).max(0.001)
+    }
+
+    /// How it is turned: about its own axes, the yaw first (`0x1405b5d08..0x1405b5df8`).
+    fn turned(&self) -> Quat {
+        Quat::from_rotation_y(self.yaw + self.body.offset) * Quat::from_rotation_x(self.lean.0) * Quat::from_rotation_z(self.lean.1)
+    }
+
+    /// Put its facing in the space it stands in this frame, for [`advance`](Self::advance) to turn there; the caller puts
+    /// it back in the world. One that steps over from another space keeps the way it faces.
+    fn step_into(&mut self, frame: Option<(u32, Frame)>) {
+        let was = self.carried.take();
+        if let Some((platform, f)) = frame {
+            self.yaw -= was.filter(|w| w.0 == platform).map_or(f.yaw, |w| w.1);
+            self.carried = Some((platform, f.yaw));
+        }
+        if was.map(|w| w.0) != self.carried.map(|c| c.0) {
+            self.faced = None;
+        }
+    }
+
     /// Whether it is a drop, whose creature's model hangs in one that moves it ([`LOOT_CARRIER`]).
     fn carried(&self) -> bool {
         self.kind == unit::kind::PINATA_LOOT && self.drawn()
@@ -2072,6 +2288,69 @@ impl Entity {
                     let speed = openstar_protocol::wire::F16(p.unknown_10).to_f32();
                     self.track.set_path(time, points, speed, p.unknown_1c, p.blend);
                 }
+                // Its place and its facing are in that unit's space from here on. **PROVISIONAL**: at once, as a new
+                // position track is, and not at the command's time.
+                EntityCommandBody::SetPlatform(p) => {
+                    let platform = (p.value != 0).then_some(p.value);
+                    if platform != self.platform {
+                        (self.platform, self.local) = (platform, None);
+                    }
+                }
+                // `FUN_140781780`, and several paths put together (`FUN_1407819a0`). **PROVISIONAL**: of the chain the
+                // climb and the landing (`unknown_18`, `unknown_1c`, by `unknown_30`) are left out.
+                EntityCommandBody::SetPosition5(p) => {
+                    let at = &p.unknown_c;
+                    let track = SplineTrack {
+                        ids: vec![p.unknown_0],
+                        speed: p.unknown_4,
+                        progress: p.unknown_8,
+                        mode: p.unknown_14.into(),
+                        start: time,
+                        elapsed_ms: p.unknown_18,
+                        offset: Vec3::new(at.x.to_f32(), at.y.to_f32(), at.z.to_f32()),
+                        ..SplineTrack::default()
+                    };
+                    self.track.set_spline(track, p.unknown_1c);
+                }
+                EntityCommandBody::SetPosition6(p) => {
+                    let at = &p.unknown_20;
+                    let track = SplineTrack {
+                        ids: p.values.clone(),
+                        speed: F16(p.unknown_10).to_f32(),
+                        progress: p.unknown_14,
+                        mode: p.unknown_28.into(),
+                        start: time,
+                        elapsed_ms: p.unknown_2c,
+                        offset: Vec3::new(at.x.to_f32(), at.y.to_f32(), at.z.to_f32()),
+                        ..SplineTrack::default()
+                    };
+                    self.track.set_spline(track, p.unknown_34);
+                }
+                // `FUN_1407825e0`, `FUN_1407826c0`.
+                EntityCommandBody::SetRotation16(r) => {
+                    let track = SplineTrack {
+                        ids: vec![r.unknown_0],
+                        speed: F16(r.unknown_4).to_f32(),
+                        progress: r.unknown_8,
+                        mode: r.unknown_c.into(),
+                        start: time,
+                        elapsed_ms: r.unknown_10,
+                        ..SplineTrack::default()
+                    };
+                    self.pending.push_back((time, Change::Spin(Box::new(track), r.unknown_14)));
+                }
+                EntityCommandBody::SetRotation17(r) => {
+                    let track = SplineTrack {
+                        ids: r.values.clone(),
+                        speed: F16(r.unknown_10).to_f32(),
+                        progress: r.unknown_14,
+                        mode: r.unknown_20.into(),
+                        start: time,
+                        elapsed_ms: r.unknown_24,
+                        ..SplineTrack::default()
+                    };
+                    self.pending.push_back((time, Change::Spin(Box::new(track), r.unknown_2c)));
+                }
                 EntityCommandBody::SetStateDefault(_) => self.pending.push_back((time, Change::StateDefault)),
                 EntityCommandBody::SetMoveDefaults(_) => self.pending.push_back((time, Change::MoveDefault)),
                 EntityCommandBody::SetRotationDefaults(_) => self.pending.push_back((time, Change::YawDefault)),
@@ -2096,8 +2375,9 @@ impl Entity {
                 _ => {}
             }
         }
-        if self.position.is_none() && self.track.is_set() {
+        if self.position.is_none() && self.track.is_set() && self.platform.is_none() {
             self.position = Some(self.track.eval(now));
+            self.local = self.position;
         }
         self.take_due(now);
     }
@@ -2113,11 +2393,11 @@ impl Entity {
 
     /// Apply the pending changes whose time has come.
     fn take_due(&mut self, now: u32) {
-        while let Some(&(time, change)) = self.pending.front() {
-            if (now.wrapping_sub(time) as i32) < 0 {
-                break;
+        while self.pending.front().is_some_and(|(time, _)| now.wrapping_sub(*time) as i32 >= 0) {
+            let Some((_, change)) = self.pending.pop_front() else { break };
+            if matches!(change, Change::Yaw(_) | Change::YawDefault | Change::FaceUnit(_)) {
+                self.spin = None;
             }
-            self.pending.pop_front();
             match change {
                 Change::State(state) => self.state = Some(state),
                 Change::Move(to) => (self.moving_to, self.move_default) = (to, false),
@@ -2127,6 +2407,11 @@ impl Entity {
                 Change::MoveDefault => self.move_default = true,
                 Change::YawDefault => (self.yaw_default, self.face_unit) = (true, None),
                 Change::FaceUnit(unit) => (self.yaw_default, self.face_unit) = (false, (unit != 0).then_some(unit)),
+                Change::Spin(track, blend) => {
+                    (self.yaw_default, self.face_unit) = (false, None);
+                    // The gap is measured as its path comes in.
+                    self.spin = Some((*track, if blend { f32::NAN } else { 0.0 }));
+                }
             }
         }
     }
@@ -2243,7 +2528,8 @@ impl Entity {
         if let Some(to) = self.steered {
             (self.position, self.yaw, self.yaw_target) = (Some(to.position), to.yaw, to.yaw);
             (self.state, self.moving_to, self.mode) = (Some(to.state), to.moving_to, to.mode);
-            (self.move_default, self.yaw_default, self.face_unit) = (false, false, None);
+            (self.move_default, self.yaw_default, self.face_unit, self.spin) = (false, false, None, None);
+            (self.local, self.carried) = (None, None);
             return;
         }
         if let Some(path) = &self.path {
@@ -2267,8 +2553,10 @@ impl Entity {
         }
         if self.track.is_set() && self.flight.is_none() {
             let next = self.track.eval(now);
-            if let (Some(before), true) = (self.position, dt > 0.0) {
-                self.track_velocity = (next - before) / dt;
+            if let (Some(before), true) = (self.local.replace(next), dt > 0.0) {
+                // Farther than this it was put there and did not go (`FUN_1405b5070`): the end of a path to its start.
+                let went = next - before;
+                self.track_velocity = if went.length() > JUMP_SPEED * dt { Vec3::ZERO } else { went / dt };
             }
             self.position = Some(next);
         }
@@ -2277,6 +2565,21 @@ impl Entity {
         let flat = Vec3::new(self.track_velocity.x, 0.0, self.track_velocity.z);
         if self.yaw_default && flat.length_squared() > 1e-2 {
             self.yaw_target = (-flat.x).atan2(-flat.z);
+            // And what does not stand upright points up and down along it.
+            if !is_upright(self.kind) {
+                let pitch = self.track_velocity.y.atan2(flat.length());
+                self.lean = (ease_angle(self.lean.0, pitch, dt, TRACK_TURN_RATE), 0.0);
+            }
+        }
+        if let Some((yaw, pitch, roll)) = self.spin.as_ref().and_then(|(track, _)| track.facing(now)) {
+            let Some((_, gap)) = &mut self.spin else { return };
+            // PROVISIONAL: a blended one closes the gap as a position does, by halves.
+            *gap = ease_angle(if gap.is_nan() { self.yaw - yaw } else { *gap }, 0.0, dt, EASE_RATE);
+            (self.yaw_target, self.yaw) = (yaw, yaw + *gap);
+            if !is_upright(self.kind) {
+                self.lean = (pitch, roll);
+            }
+            return;
         }
         self.yaw = ease_yaw(self.yaw, self.yaw_target, dt);
     }
@@ -2535,6 +2838,90 @@ mod tests {
             body: RegisterUnitEntries88Body::Tag0(openstar_protocol::wire::RegisterUnitEntries88Tag0 { value_0: posture }),
         }];
         NetEvent::Message(m)
+    }
+
+    /// A lifter that goes ten metres along +x in five seconds and back to the start, turned along +x by its nodes, and a
+    /// unit on it.
+    #[test]
+    fn a_platform_goes_along_its_spline_and_takes_its_riders_along() {
+        use openstar_lua::openstar_rules::spline::Node;
+        use openstar_protocol::wire::{CommandPosition5, CommandRotation16, CommandU32};
+        let mut e = Entities::with_tables(tables());
+        // Looking along +x is a quarter turn to the right.
+        let facing = Quat::from_rotation_y(-std::f32::consts::FRAC_PI_2).to_array();
+        let node = |x: f32, time| Node { position: [x, 0.0, 0.0], facing, time, ..Node::default() };
+        let spline = Spline::new(0, vec![node(-1.0, 0.0), node(0.0, 0.0), node(10.0, 5.0), node(11.0, 5.0)]).map(Arc::new);
+        (e.paths.read, e.paths.found) = (Some(None), HashMap::from([(5717, spline)]));
+
+        let NetEvent::Message(mut m) = register(7, 21312, [90.0; 3]) else { unreachable!() };
+        let AnyMessage::RegisterWorldUnit(r) = &mut *m else { unreachable!() };
+        r.kind_body_08 = RegisterUnitKindBody::Platform(RegisterUnitCreature { creature_record_id: 500, ..Default::default() });
+        let own = F16::from_f32(-1.0).0;
+        r.entries_98.extend([
+            EntityCommandBody::SetRotation16(CommandRotation16 { unknown_0: 5717, unknown_4: own, unknown_c: 2, ..Default::default() }),
+            EntityCommandBody::SetPosition5(CommandPosition5 { unknown_0: 5717, unknown_4: -1.0, unknown_14: 2, ..Default::default() }),
+        ].map(|body| EntityCommand { body }));
+        e.on_net_event(&NetEvent::Message(m));
+        let NetEvent::Message(mut m) = register(8, 21312, [0.0, 0.0, 0.0]) else { unreachable!() };
+        let AnyMessage::RegisterWorldUnit(r) = &mut *m else { unreachable!() };
+        // Half a metre before the lifter's middle, which is three times its model's size.
+        r.entries_98 = vec![
+            EntityCommand { body: EntityCommandBody::SetPlatform(CommandU32 { value: 7 }) },
+            set_position([0.0, 1.0, -0.5], false), set_rotation([0.25, 0.0, 0.0], false),
+        ];
+        e.on_net_event(&NetEvent::Message(m));
+
+        let began = e.now_ms();
+        for i in 0..=100 {
+            e.tick_at(began + i * 20);
+        }
+        let (at, yaw) = e.place(7).unwrap();
+        assert!((at.x - 4.0).abs() < 0.1 && at.y == 0.0, "{at}");
+        assert!((yaw + std::f32::consts::FRAC_PI_2).abs() < 1e-3, "{yaw}");
+        let frame = e.frame(7).unwrap();
+        assert!((frame.velocity - Vec3::X * 2.0).length() < 0.01, "{:?}", frame.velocity);
+        let (rider, faces) = e.place(8).unwrap();
+        assert!((rider - at - Vec3::new(1.5, 3.0, 0.0)).length() < 1e-3, "{rider} on {at}");
+        assert!((faces - yaw - 0.25).abs() < 1e-3, "{faces}");
+        // It is solid, and the other is not.
+        let solids: Vec<SolidUnit> = e.solids().collect();
+        assert_eq!((solids.len(), solids[0].unit, solids[0].carries), (1, 7, true));
+        assert_eq!(&*solids[0].key, model_key(21312));
+        // A command that waited to be handled counts from when it came.
+        let waited = std::time::Duration::from_millis(1500);
+        e.on_net_event(&NetEvent::Arrived(Instant::now().checked_sub(waited).unwrap()));
+        assert!((1500..1600).contains(&e.now_ms().wrapping_sub(e.came_at())));
+        // Round again: put back at the start it has no speed of eight metres a frame.
+        for i in 101..=300 {
+            e.tick_at(began + i * 20);
+            assert!(e.frame(7).unwrap().velocity.length() < 1000.0);
+        }
+        assert!((e.place(7).unwrap().0.x - 2.0).abs() < 0.1);
+        // Off it, its place is the world's again.
+        e.units.get_mut(&8).unwrap().apply(
+            &[EntityCommand { body: EntityCommandBody::SetPlatform(CommandU32 { value: 0 }) }, set_position([5.0; 3], false)], began + 6000,
+        );
+        e.tick_at(began + 6016);
+        assert_eq!(e.place(8).unwrap().0, Vec3::splat(5.0));
+    }
+
+    #[test]
+    fn what_carries_the_player_is_on_the_frame_before_the_camera_follows() {
+        let mut e = Entities::with_tables(tables());
+        for unit in [7, 8] {
+            e.on_net_event(&register(unit, 21312, [0.0; 3]));
+        }
+        let began = e.now_ms();
+        e.tick_at(began);
+        for unit in [7, 8] {
+            e.units.get_mut(&unit).unwrap().track.set_path(began, vec![Vec3::ZERO, Vec3::X * 100.0], 30.0, 0, false);
+        }
+        e.advance_solids(began + 20, Some(7));
+        let x = |e: &Entities, unit| e.place(unit).unwrap().0.x;
+        assert!((x(&e, 7) - 0.6).abs() < 1e-3 && x(&e, 8) == 0.0, "{} {}", x(&e, 7), x(&e, 8));
+        // The rest of the frame moves the other one, and that one no further.
+        e.tick_at(began + 20);
+        assert!((x(&e, 7) - 0.6).abs() < 1e-3 && (x(&e, 8) - 0.6).abs() < 1e-3);
     }
 
     #[test]

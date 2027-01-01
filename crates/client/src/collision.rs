@@ -24,8 +24,8 @@
 //! once sliding) are the controller's (`spec/rules/key-bindings.md` §6.7).
 //!
 //! What is ours (**PROVISIONAL**, not traced): how an edge holds the shape, with a floor under a step's threshold
-//! ([`STEP_MIN_RATIO`]), the skin distance, and the push out of triangles the shape starts inside. Other units are not
-//! collided with.
+//! ([`STEP_MIN_RATIO`]), the skin distance, and the push out of triangles the shape starts inside. Of the units only
+//! platforms and `SimpleCollidable`s are collided with ([`CollisionWorld::set_units`]), as in the client.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -35,6 +35,7 @@ use openstar_vfs::area::{self, Area, Prop};
 use openstar_vfs::m3::{CollisionMesh, Model};
 
 use crate::backdrop;
+use crate::entities::SolidUnit;
 use crate::structure::{Building, BuildingRef, Solid};
 use crate::world::{self, TileId};
 
@@ -352,7 +353,20 @@ pub struct CollisionWorld {
     /// to these, where looking through every placement for its path took a fifth of a millisecond a model, and
     /// models come twenty to a frame. One may be named twice, or be gone since.
     waiting: HashMap<String, Vec<u64>>,
+    /// The units that collide, where they are this frame ([`CollisionWorld::set_units`]).
+    units: Vec<PlacedUnit>,
 }
+
+/// A unit that collides, as a mover meets it.
+struct PlacedUnit {
+    solid: SolidUnit,
+    inverse: Mat4,
+    /// Its bounds in the world, `None` while its model is not read or has nothing solid.
+    bounds: Option<(Vec3, Vec3)>,
+}
+
+/// The id of a unit among the placed things.
+const UNIT_ID: u64 = 1 << 63;
 
 /// The props a tile places as the collision keeps them, worked out ahead of [`CollisionWorld::add_tile_placed`]: off
 /// the main thread, where a town's tile of some thousands took 9 ms.
@@ -690,6 +704,72 @@ impl CollisionWorld {
         self.each_triangle(min, max, view, |_, tri| out.push(tri));
     }
 
+    /// Put the units that collide where they are this frame (an actor's `+0xe4`, `FUN_14036b8d0`). Their models come by
+    /// [`add_model`](Self::add_model) under their keys; until one has, a unit of it stops nothing.
+    ///
+    /// **PROVISIONAL**: with the collision of the model's first state, whatever sequence the unit plays.
+    pub fn set_units(&mut self, units: impl Iterator<Item = SolidUnit>) {
+        self.units.clear();
+        for solid in units {
+            let mesh = self.meshes.get(&*solid.key).and_then(|m| m.as_ref()).filter(|m| m.mesh.is_some());
+            let bounds = mesh.map(|m| transform_box(&solid.world, m.min, m.max));
+            self.units.push(PlacedUnit { inverse: solid.world.inverse(), bounds, solid });
+        }
+    }
+
+    /// Call `found` with the triangles in `[min, max]` of the units that collide, and with the unit.
+    fn each_unit_triangle(&self, min: Vec3, max: Vec3, mut found: impl FnMut(&SolidUnit, Triangle)) {
+        for u in &self.units {
+            if u.bounds.is_none_or(|(lo, hi)| hi.cmplt(min).any() || lo.cmpgt(max).any()) {
+                continue;
+            }
+            let Some(Some(mesh)) = self.meshes.get(&*u.solid.key) else { continue };
+            let Some(Shape::Model(m)) = &mesh.mesh else { continue };
+            let (lmin, lmax) = transform_box(&u.inverse, min, max);
+            m.for_each_triangle_near(lmin.to_array(), lmax.to_array(), |_| true, |t| {
+                let tri = m.triangle(t).map(|v| u.solid.world.transform_point3(Vec3::from_array(v)));
+                if overlaps(&tri, min, max) {
+                    found(&u.solid, tri);
+                }
+            });
+        }
+    }
+
+    /// The platform a shape that stands at `at` stands on, `None` for the ground, a prop or a unit that carries nobody.
+    ///
+    /// **PROVISIONAL**: the nearest thing under the shape's middle; the client has the object of the contact its step
+    /// ended on.
+    pub fn platform_under(&self, areas: &HashMap<TileId, Arc<Area>>, mover: &Mover, at: Vec3) -> Option<u32> {
+        /// How far off what it rests on is, in the shape's radii.
+        const NEAR: f32 = 1.05;
+        let reach = mover.radius * NEAR;
+        let centre = at + Vec3::Y * mover.radius.y;
+        let (min, max) = (centre - reach, centre + Vec3::new(reach.x, 0.0, reach.z));
+        let space = Space::new(mover.radius, &[]);
+        let p = space.to(centre);
+        let mut best: Option<(f32, Option<u32>)> = None;
+        let mut take = |tri: Triangle, unit: Option<u32>| {
+            let tri = tri.map(|v| space.to(v));
+            let to = closest_on_triangle(p, &tri) - p;
+            let far = to.length();
+            if space.meets(p, &tri) && to.y < -0.3 * far && far < best.map_or(NEAR, |b| b.0) {
+                best = Some((far, unit));
+            }
+        };
+        self.each_unit_triangle(min, max, |u, tri| take(tri, u.carries.then_some(u.unit)));
+        // Most of the time there is none near.
+        if !self.units.iter().any(|u| u.solid.carries && u.bounds.is_some_and(|(lo, hi)| !(hi.cmplt(min).any() || lo.cmpgt(max).any()))) {
+            return None;
+        }
+        let mut ground = Vec::new();
+        terrain_triangles(areas, min, max, &mut ground);
+        self.each_prop_triangle(min, max, false, |_, tri| ground.push(tri));
+        for tri in ground {
+            take(tri, None);
+        }
+        best.and_then(|b| b.1)
+    }
+
     /// What a mover meets in `[min, max]`, by name: the map's record, the prop's guid where a unit could stand for it, its
     /// flags and its model, each with how many of its triangles reach in (a diagnostic).
     pub fn things_in(&self, min: Vec3, max: Vec3) -> std::collections::BTreeMap<String, usize> {
@@ -699,6 +779,11 @@ impl CollisionWorld {
     }
 
     fn name(&self, id: u64) -> String {
+        if id & UNIT_ID != 0 {
+            let unit = (id & !UNIT_ID) as u32;
+            let of = self.units.iter().find(|u| u.solid.unit == unit).map_or("", |u| &*u.solid.key);
+            return format!("unit {unit} {of}");
+        }
         let record = record_of(id);
         let part = (id & 0xFF_FFFF).checked_sub(1);
         let parts = self.buildings.get(&record).and_then(|b| self.parts.get(&b.key));
@@ -710,7 +795,14 @@ impl CollisionWorld {
         format!("record {record:#x} guid {guid:#x} flags {:#x} at ({:.1}, {:.1}, {:.1}) {}", p.flags, at.x, at.y, at.z, p.path)
     }
 
+    /// The triangles of everything but the terrain in `[min, max]`. The camera too meets the units by what a mover
+    /// collides with (flags `0x4011` and `0x4041` have the same bit for them, `FUN_14036b8d0`).
     fn each_triangle(&self, min: Vec3, max: Vec3, view: bool, mut found: impl FnMut(u64, Triangle)) {
+        self.each_prop_triangle(min, max, view, &mut found);
+        self.each_unit_triangle(min, max, |u, tri| found(UNIT_ID | u64::from(u.unit), tri));
+    }
+
+    fn each_prop_triangle(&self, min: Vec3, max: Vec3, view: bool, mut found: impl FnMut(u64, Triangle)) {
         let mut seen = HashSet::new();
         for bucket in buckets(min, max) {
             for id in self.grid.get(&bucket).into_iter().flatten() {
@@ -871,8 +963,8 @@ impl TriangleSource for WorldTriangles<'_> {
 
 /// The loaded world as the camera is kept out of it. Its query (`0x4011`, `FUN_1405d0300`) takes the terrain and, in
 /// place of what a mover collides with, the props' drawn triangles: those of a model's submeshes marked for it, and a
-/// structure's with their own bit, of the props whose placement lets them be asked (`FUN_140379200`). Units are not
-/// taken here.
+/// structure's with their own bit, of the props whose placement lets them be asked (`FUN_140379200`). The units
+/// that stop a mover stop it by the same triangles.
 pub struct ViewTriangles<'a> {
     pub areas: &'a HashMap<TileId, Arc<Area>>,
     pub props: &'a CollisionWorld,
@@ -2162,6 +2254,46 @@ mod tests {
         assert_eq!(heaviest([3, 8, 4, 0], [0.2, 0.5, 0.3, 0.9]), 8);
         assert_eq!(heaviest([3, 8, 0, 0], [0.5, 0.5, 0.0, 0.0]), 3);
         assert_eq!(heaviest([0, 8, 0, 0], [0.1, 0.9, 0.0, 0.0]), 0);
+    }
+
+    /// A crate to stand on, 4 m across with its top at its origin: a mover stands on it where its unit is, goes past where it was,
+    /// and is taken along only by one that carries.
+    #[test]
+    fn a_mover_stands_on_a_unit_where_it_is() {
+        let top = CollisionMesh {
+            vertices: vec![[-2.0, 0.0, -2.0], [-2.0, 0.0, 2.0], [2.0, 0.0, 2.0], [2.0, 0.0, -2.0]],
+            indices: vec![0, 1, 2, 0, 2, 3],
+            trees: vec![m3::CollisionTree { first_node: 0, first_index: 0, index_count: 6, geoset_id: 0xFFFF, kind: 0 }],
+            nodes: vec![m3::CollisionNode { split: 0.0, first_index: 0, index_count: 6, left: 0, right: 0 }],
+        };
+        let model = Model { collision: vec![top], ..Default::default() };
+        let unit = |x: f32, carries| SolidUnit { unit: 7, key: "display:1".into(), world: Mat4::from_translation(Vec3::new(x, 3.0, 0.0)), carries };
+        let (mut world, areas) = (CollisionWorld::default(), HashMap::new());
+        let mover = Mover::new(0.4, 1.8);
+        let falls_to = |world: &CollisionWorld, x: f32| {
+            let mut body = Body { position: Vec3::new(x, 4.0, 0.0), ..Default::default() };
+            for _ in 0..60 {
+                mover.advance(&mut body, Vec3::ZERO, 1.0 / 60.0, &WorldTriangles { areas: &areas, props: world });
+            }
+            body
+        };
+        world.set_units([unit(0.0, true)].into_iter());
+        assert!(!falls_to(&world, 0.0).grounded, "its model is not read");
+        world.add_model("display:1", Some(&model), None);
+        world.set_units([unit(0.0, true)].into_iter());
+        let body = falls_to(&world, 1.0);
+        assert!(body.grounded && (body.position.y - 3.0).abs() < 0.02, "{body:?}");
+        assert_eq!(world.platform_under(&areas, &mover, body.position), Some(7));
+        assert_eq!(world.platform_under(&areas, &mover, body.position + Vec3::Y), None);
+        // The camera meets it too.
+        let mut seen = Vec::new();
+        ViewTriangles { areas: &areas, props: &world }.triangles_in_box(Vec3::new(0.0, 2.0, 0.0), Vec3::new(1.0, 4.0, 1.0), &mut seen);
+        assert!(!seen.is_empty());
+        world.set_units([unit(40.0, false)].into_iter());
+        assert!(!falls_to(&world, 1.0).grounded);
+        let body = falls_to(&world, 41.0);
+        assert!(body.grounded);
+        assert_eq!(world.platform_under(&areas, &mover, body.position), None);
     }
 
     #[test]

@@ -5,6 +5,7 @@ date: 2026-11-20
 client_functions:
   - FUN_1401db470
   - FUN_14030dbb0
+  - FUN_14036b8d0
   - FUN_1403a25c0
   - FUN_1403afb10
   - FUN_1403b2240
@@ -31,6 +32,8 @@ client_functions:
   - FUN_1405b4f50
   - FUN_1405b5070
   - FUN_1405b82a0
+  - FUN_140633cb0
+  - FUN_140714120
   - FUN_1407142a0
   - FUN_140714ce0
   - FUN_140715270
@@ -43,17 +46,26 @@ client_functions:
   - FUN_1407168f0
   - FUN_140781010
   - FUN_1407813d0
+  - FUN_140781780
   - FUN_140781860
+  - FUN_1407819a0
   - FUN_140781d90
   - FUN_140782420
   - FUN_140782450
+  - FUN_1407825e0
+  - FUN_1407826c0
+  - FUN_140782830
   - FUN_140783030
   - FUN_1407831b0
   - FUN_1407832f0
   - FUN_140783690
   - FUN_140783e10
   - FUN_140787150
+  - FUN_1407a3400
   - FUN_1407a37c0
+  - FUN_1407a4ce0
+  - FUN_1407a5460
+  - FUN_1407a5ba0
 tables:
   - Creature2DisplayInfo.tbl
   - Emotes.tbl
@@ -109,7 +121,21 @@ Every world unit (`CUnit`, constructed by `FUN_140454380`) runs the same per-fra
 - **`SetPosition` track (`FUN_1407138f0`, `FUN_1407834b0`):** with `blend = 1` the key is appended to the newest channel-1 track of the same kind, its time clamped to no earlier than the last key's; otherwise a new track starts. A track's first key sets its last-evaluated time and shown value `[code]`.
 - **Track value (`FUN_140787150`):** one key gives that key; otherwise leading keys are dropped while more than two remain and the time has reached key 1, then the value is key 0 before it, the linear interpolation between keys 0 and 1, and key 1 after `[code]`.
 - **Shown position (`FUN_140783690`):** unless `unit + 0xd54` is set (raw value: the unit the player controls, set to 1 where the client takes control of it, `0x1403d9823` in the 0x0262 handler and `0x14057a755`, and cleared when control is given up, `0x14057a7fb`), `shown = (shown − value(last)) · exp(−dt · ln2 · 6.0240965) + value(now)`, then `last = now`: a correction halves every ~0.166 s, and a key that has just arrived moves the unit only by the part of its segment already due `[code]`.
+- **`SetPositionSpline` (type `5`, `FUN_140781780`, `FUN_140781860`):** the `Spline2` of the id (`FUN_140633cb0`), gone along by the clock: `progress = (now − command time + elapsed) · 0.001 · rate + start_progress`, with the path's own rate where `speed` is −1 or above 1e-5, else 0. Modes 0, 3, 9 and 10 let go of the path at progress 1, and the unit stays at its end. With a speed the nodes' times are scaled so that the length is covered at it, and their delays kept (`FUN_1407a4ce0`). An offset goes across the path's level direction (right, up, back), its height from the nearest point of the path (`FUN_1407a5460`) `[code]`. These packets had no `SetTime` on the test server, so their commands count from the packet's arrival: two clients then show a lifter at the same place, the ships over Illium (`Creature2` 45564, 45575) keep within 0.1 m of the lines between their splines' nodes, and a taxi (37280) sent along `Spline2` 10458 with speed 30 covers its 753 m in about 25 s `[test server, 2027-01-01]`. **PROVISIONAL**: mode 8 (`FUN_1407a3400`) also waits at the ends as long as their nodes' delays; Openstar takes it for mode 1.
+- **`SetPositionSplineChain` (type `6`, `FUN_1407819a0`, `FUN_140781d90`):** several paths made one (`FUN_1407a5ba0`). One is left at its node with `eventId` 99 and the next come onto at its node with 98, else at their ends; the gap takes its length at the pace of the segments beside it. A climb and a landing can be put before and after it (`FUN_1407a6e40`, `FUN_1407a6510`), and a taxi's postures go with it (`FUN_14045bf30`): neither is built in Openstar `[code]`. No chain has been seen live: the test server flies a taxi trip of several legs by a `SetPositionSpline` each, with a `SetPositionPath` from the end of one to the start of the next. At Hycrest (`Spline2` 9512, then 8816) that is a dive of 15.5 m at 30 m/s and a climb back, which the real client shows as Openstar does, within 1 m at the same moment of the dive `[capture, 2027-01-01]`.
+- **`SetRotationSpline` and its chain (types `16`, `17`, `FUN_1407825e0`, `FUN_1407826c0`, `FUN_140782830`):** the facing of the nodes at the same kind of progress, as yaw, pitch and roll (`FUN_1401b2fe0`) `[code]`.
+- **A new track's blend (`FUN_140714120`, `FUN_1407142a0`):** without the flag the unit is put on the track. With it the gap to where it was closes evenly over `max(gap / max(run speed, 1), 0.5)` s `[code]`.
 - **Taking control (`FUN_14057a630`, [0x0636](../protocol/0x0636-SetControlledUnit.md)):** with its reset flag the unit's values of that moment become its commands (`FUN_1405b3cf0`), the position one from the vector at `unit + 0xf60`. `+0xd54` is then set, so the shown position is eased no more, and `FUN_14057a450` (unless `+0xdf4` is 1 or `+0xd50` is set already) issues another `SetPosition`, from the vector at `unit + 0xf70`, before it runs the unit's update (`FUN_1405b4f50`, `FUN_1405b5070`, `FUN_1405b82a0`) `[code]`. While control is revoked the unit's place is the eased one above. **PROVISIONAL**: that the client so takes control from where the easing has got to, somewhere between the old place and a teleport's. A capture of 2026-12-26 fits it: teleported to y -930 in the same world, the figure stood at about -931.47 and fell from there `[capture]`. How far the easing gets hangs on the time between 0x0639 and 0x0636. In two teleports of the headless client on the test server (2026-12-27) 0x0639, the 0x0638 with the new place and 0x0636 came within a millisecond, by the log of 0x0639 and of the 0x0635 that answers 0x0636; 20 ms would ease a twelfth of the way. By this reading the figure would then start next to the old place, however far the teleport. Which of `+0xf60` and `+0xf70` holds the eased place was not read (§2.2 has the reset read `+0xf70`). Openstar puts the player at the teleport's point at once.
+
+### 1.2 Units That Collide, and Platforms `[code]`
+
+- **Which collide:** the movement's and the camera's queries (`FUN_14036b8d0`, masks `0x4041` and `0x4011`, both with bit `0x4000`) take the actors whose `+0xe4` is set. The actor's vtable `+0x128` (`0x14038d520`) sets it for the unit kinds 11 `Platform` and 32 `SimpleCollidable` alone. They are tested by their box, then by their model's collision mesh, where they are in that frame.
+- **The platform of a figure** (the end of `FUN_1403a25c0`): on the ground it is the unit hit as ground, if that is of kind 11; a `SimpleCollidable` is stood on, but carries nobody. In the air the last one is kept until a jump has gone on for 0.5 s past its time in the air, or a fall for 0.5 s. A swimmer has none.
+- **Being carried:** the platform is channel 0 (`SetPlatform`, `unit + 0xf40`). With one set the unit's position, velocity, move and facing are in the platform's space, and its place in the world is the platform's matrix (`+0x11b0`, its scale in it; inverse `+0x11f0`) times the one in it (`FUN_1405b5070`). So the figure is moved and turned along with it.
+- **Leaving it**, for the ground or for another, adds the old platform's velocity (`+0x1120`) to the figure's. Nothing is taken off when it lands on one.
+- **What the server is told:** `SetPlatform` with the unit's id, or 0, and the place, velocity, move and facing in its space (the yaw less the platform's, `+0x12c0`). The blend flags are clear in the packet in which the platform changes.
+
+Openstar: `play/platform.rs`, `collision.rs` (`set_units`), `entities.rs` (`solids`, `frame`). **PROVISIONAL**: that the view turns with the platform; that a unit collides with the mesh of its model's first state, whatever it plays; and that the platform is the nearest unit under the shape's middle, where the client has the one of the contact. Checked on the test server on 2027-01-01 with a cargo lifter in Thayd (`Creature2` 19909, `Spline2` 5717): a figure stands on it, is carried and turned, lands on it again after a jump and can walk off, and a second client sees it at the same place on it. A `SimpleCollidable` has not been tried live.
 
 ---
 

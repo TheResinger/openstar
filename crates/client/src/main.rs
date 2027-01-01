@@ -1525,6 +1525,8 @@ impl App {
                 self.login.status = s;
             }
             NetEvent::Log(l) => self.login.push_log(l),
+            // The world session's.
+            NetEvent::Arrived(_) => {}
             NetEvent::Progress(p) => self.on_progress(&p),
             NetEvent::Failed(f) => self.on_failure(&f),
             NetEvent::OneTimePassword => self.lua.one_time_password(),

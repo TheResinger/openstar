@@ -28,8 +28,12 @@ pub struct Movement {
     /// When observers should be shown it, on our millisecond clock: `FUN_14057a190` puts each batch at the clock
     /// plus twice the send interval (`DAT_140c3a004`), so the keys stay ahead of the observers' playback.
     pub time: u32,
+    /// The unit it stands on, 0 for none: the position, the velocity, the move and the yaw are in that one's space.
+    pub platform: u32,
+    /// Whether that is another than the last time, which starts every one of those tracks anew.
+    pub stepped: bool,
     pub position: [f32; 3],
-    /// The controller's velocity (state `+0x40`) and the move it steers toward (state `+0x50`), world space, m/s.
+    /// The controller's velocity (state `+0x40`) and the move it steers toward (state `+0x50`), m/s.
     pub velocity: [f32; 3],
     pub moving_to: [f32; 3],
     /// Facing (yaw, radians).
@@ -42,23 +46,23 @@ pub struct Movement {
 }
 
 /// The commands one movement tick queues for 0x0637 (`FUN_1403a25c0` → `FUN_14057a190`): `SetTime`, then
-/// `SetPlatform` (none), `SetPosition`, `SetVelocity` and `SetMove` (halves, `FUN_1401c9800`), `SetRotation`,
+/// `SetPlatform`, `SetPosition`, `SetVelocity` and `SetMove` (halves, `FUN_1401c9800`), `SetRotation`,
 /// `SetState` and `SetMode`. **PROVISIONAL**: the client queues one batch per frame and compacts them per channel
 /// when it sends (`FUN_140799e80`); we send the newest batch only.
 pub fn movement_batch(m: &Movement) -> Vec<EntityCommand> {
     let half = |[x, y, z]: [f32; 3]| HalfVector3 { x: F16::from_f32(x), y: F16::from_f32(y), z: F16::from_f32(z) };
     let body = [
         EntityCommandBody::SetTime(CommandU32 { value: m.time }),
-        EntityCommandBody::SetPlatform(CommandU32 { value: 0 }),
+        EntityCommandBody::SetPlatform(CommandU32 { value: m.platform }),
         EntityCommandBody::SetPosition(CommandVector {
             x: m.position[0],
             y: m.position[1],
             z: m.position[2],
-            blend: m.blend,
+            blend: m.blend && !m.stepped,
         }),
-        EntityCommandBody::SetVelocity(CommandHalfVector { value: half(m.velocity), blend: true }),
-        EntityCommandBody::SetMove(CommandHalfVector { value: half(m.moving_to), blend: true }),
-        EntityCommandBody::SetRotation(CommandVector { x: m.yaw, y: 0.0, z: 0.0, blend: true }),
+        EntityCommandBody::SetVelocity(CommandHalfVector { value: half(m.velocity), blend: !m.stepped }),
+        EntityCommandBody::SetMove(CommandHalfVector { value: half(m.moving_to), blend: !m.stepped }),
+        EntityCommandBody::SetRotation(CommandVector { x: m.yaw, y: 0.0, z: 0.0, blend: !m.stepped }),
         EntityCommandBody::SetState(CommandU32 { value: m.state }),
         EntityCommandBody::SetMode(CommandU32 { value: m.mode }),
     ];
@@ -184,6 +188,8 @@ mod tests {
     fn a_movement_batch_round_trips() {
         let m = Movement {
             time: 900,
+            platform: 77,
+            stepped: true,
             position: [1.0, 2.0, 3.0],
             velocity: [7.0, -1.5, 0.0],
             moving_to: [7.0, 0.0, 0.0],
@@ -200,6 +206,14 @@ mod tests {
             "SetTime", "SetPlatform", "SetPosition", "SetVelocity", "SetMove", "SetRotation", "SetState", "SetMode",
         ]);
         assert_eq!(last_position(&back.commands), Some([1.0, 2.0, 3.0]));
+        // Onto a platform: nothing goes on from where it was in the world.
+        assert!(back.commands.iter().all(|c| match &c.body {
+            EntityCommandBody::SetPlatform(p) => p.value == 77,
+            EntityCommandBody::SetPosition(p) => !p.blend,
+            EntityCommandBody::SetVelocity(v) | EntityCommandBody::SetMove(v) => !v.blend,
+            EntityCommandBody::SetRotation(r) => !r.blend,
+            _ => true,
+        }));
     }
 
     #[test]

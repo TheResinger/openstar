@@ -356,9 +356,9 @@ Humanoid units are drawn as costumed figures:
 
 - **Displays.** Skin FX, and the skin and skinned items of a creature display that names a race.
 - **Items.** `Creature2.itemIdDisplayItemRight` and the items' attached models (`attachedModel`).
-- **Movement.** Units move between commands and along
-  `SetPositionPath` paths (`unit_track.rs`); curved and looping paths are walked
-  as straight one-shot ones, and splines and velocities are not played.
+- **Movement.** Units move between commands, along `SetPositionPath` paths and along the
+  `Spline2` paths of `SetPositionSpline` (`unit_track.rs`, `spec/rules/locomotion.md` §1.1); curved and looping
+  `SetPositionPath`s are walked as straight one-shot ones, and velocities are not played.
 - **Hovering and flying.** Their ground offsets and sequences.
 - **Culling and fade.** Back faces of creature models are drawn, a figure's culling
   sphere is a fixed one, and the AOI fade is missing.
@@ -701,8 +701,9 @@ dropped where the shape would slide by the same frictions, with 45° only for on
   (`CollisionWorld::set_bound`, `spec/rules/doors-and-barriers.md` §6).
 - `CollisionWorld` holds the props of the loaded tiles, and the sectors and props of the buildings they place,
   bucketed on a 32-unit grid once their model has arrived. Terrain triangles come from the
-  loaded cells' quad fans, with holes skipped. Units are not collided with; in the client those of the kinds `Platform` and
-  `SimpleCollidable` are (`spec/rules/ground-reticle.md`, Open).
+  loaded cells' quad fans, with holes skipped. Of the units, those of the kinds `Platform` and
+  `SimpleCollidable` collide, where they are in the frame (`set_units`), and a `Platform` carries who stands on it
+  (`spec/rules/locomotion.md` §1.2).
 - `Mover` follows the traced shape, the 64-slide limit, the step height, the step's threshold, gravity and the slopes
   that hold. Nothing sticks a unit to the ground: it flies off what falls away faster than it would fall. The following
   are ours (**PROVISIONAL**):

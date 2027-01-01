@@ -172,8 +172,7 @@ No right click cancels it. While it is armed, automatic mouse mode is off withou
 
 ## Open
 
-- **Which units collide** `[code]`: those of the kinds 11 `Platform` and 32 `SimpleCollidable` alone (the actor's vtable
-  `+0x128`, `0x14038d520`, sets `+0xe4`). A door collides through its world prop. Openstar's ray and sight meet the land and
-  the props, doors among them, but not these two kinds: its collision has no units. The ray's test of a unit
-  (`FUN_14038ce10` -> `FUN_14038c490`) is not read.
+- The ray and the sight meet the land, the props, doors among them, and the units that collide, `Platform` and
+  `SimpleCollidable` ([locomotion.md](locomotion.md) §1.2). The ray's own test of a unit (`FUN_14038ce10` ->
+  `FUN_14038c490`) is not read: Openstar tests the unit's collision mesh, as for a move (**PROVISIONAL**).
 - 0x0804 names no unit, so Openstar takes the cooldowns of a bar's other caster to be the player's (**PROVISIONAL**).

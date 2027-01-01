@@ -23,7 +23,13 @@ pub struct Node {
     pub delay: f32,
     /// `fovy`, radians; 0 for a path that says nothing of a camera.
     pub fov_y: f32,
+    /// `eventId`: [`JOIN_IN`] and [`JOIN_OUT`] are where a path of a chain is come onto and left ([`Spline::chain`]).
+    pub event: u32,
 }
+
+/// The `eventId` of the node a chain comes onto a path at, and of the one it leaves it at (`FUN_1407a5ba0`).
+pub const JOIN_IN: u32 = 98;
+pub const JOIN_OUT: u32 = 99;
 
 /// Where a path is at some moment.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -115,6 +121,119 @@ impl Spline {
         }
         let length = segments.iter().map(|s| s.lengths[STEPS]).sum();
         Some(Spline { nodes, curved, segments, duration, length })
+    }
+
+    /// The same path gone along at `speed` metres a second on average, its delays as long as they were
+    /// (`FUN_1407a4ce0`); below 0 at its own (-1 on the wire). `None` for a speed under 1e-5, at which it is not gone
+    /// along at all (`FUN_140781780`).
+    pub fn at_speed(&self, speed: f32) -> Option<Spline> {
+        if speed < 0.0 {
+            return Some(self.clone());
+        }
+        let by = self.time_scale(speed)?;
+        let nodes = self.nodes.iter().map(|n| Node { time: n.time * by, ..*n }).collect();
+        Spline::new(self.curved as u32, nodes)
+    }
+
+    /// What the nodes' times are multiplied by to go along it at `speed` (the spline's vtable `+0x60`).
+    fn time_scale(&self, speed: f32) -> Option<f32> {
+        let own = self.nodes[self.nodes.len() - 2].time;
+        match speed {
+            s if s < 0.0 => Some(1.0),
+            s if s > 1e-5 && own > 1e-5 => Some(self.length / s / own),
+            _ => None,
+        }
+    }
+
+    /// One path of several, each left where it is joined to the next (`FUN_1407a5ba0`): at the nodes marked
+    /// [`JOIN_OUT`] and [`JOIN_IN`] where both have them, else at their ends. The gap takes as long as the pace of the
+    /// segments on either side of it makes it. `None` with no path, or one that cannot be gone along at `speed`.
+    ///
+    /// **PROVISIONAL**: the climb and the landing a chain can begin and end with (`FUN_1407a6e40`, `FUN_1407a6510`) are
+    /// left out.
+    pub fn chain(parts: &[Spline], speed: f32) -> Option<Spline> {
+        let first = parts.first()?;
+        let mut nodes: Vec<Node> = Vec::new();
+        // The time the next node taken is reached, less its own.
+        let mut clock = 0.0;
+        let mut joined = None;
+        for (k, part) in parts.iter().enumerate() {
+            let (by, n) = (part.time_scale(speed)?, part.nodes.len());
+            let time = |i: usize| part.nodes[i].time * by;
+            let start = match (k, joined) {
+                (0, _) => 0,
+                (_, Some(at)) => at,
+                _ => (part.nodes[0].time == part.nodes[1].time) as usize,
+            };
+            let next = parts.get(k + 1);
+            let marked = next.and_then(|next| {
+                let out = (start + 1..n).find(|&i| part.nodes[i].event == JOIN_OUT).filter(|&i| i >= 2)?;
+                let onto = next.nodes.iter().position(|n| n.event == JOIN_IN)?;
+                (next.nodes.len() > onto + 2).then_some((out, onto))
+            });
+            let end = match marked {
+                _ if next.is_none() => n - 1,
+                Some((out, _)) => out,
+                None => if part.nodes[n - 2].time == part.nodes[n - 1].time { n - 2 } else { n - 1 },
+            };
+            clock -= time(start);
+            nodes.extend((start..=end).map(|i| Node { time: time(i) + clock, delay: 0.0, ..part.nodes[i] }));
+            clock += time(end);
+            if let Some(next) = next {
+                let onto = marked.map_or(1, |m| m.1);
+                let after = (onto + 2).min(next.nodes.len() - 1);
+                let (a, b) = (&part.nodes, &next.nodes);
+                let long = |nodes: [Node; 4]| Spline::new(first.curved as u32, nodes.to_vec()).map_or(0.0, |s| s.length);
+                let gap = long([a[end - 1], a[end], b[onto], b[onto + 1]]);
+                let sides = long([a[end.saturating_sub(2)], a[end - 1], a[end], b[onto]]) + long([a[end], b[onto], b[onto + 1], b[after]]);
+                let pace = time(end) - time(end - 1) + (b[onto + 1].time - b[onto].time) * next.time_scale(speed)?;
+                if sides > 0.0 {
+                    clock += pace * gap / sides;
+                }
+            }
+            joined = marked.map(|m| m.1);
+        }
+        Spline::new(first.curved as u32, nodes)
+    }
+
+    /// Where `offset` (right, up, back) off the path at `at` is (`FUN_1407a5460`): across the way it goes over the ground,
+    /// at the height of the nearest point of the path.
+    pub fn beside(&self, at: &Sample, offset: Vec3) -> Vec3 {
+        if offset == [0.0; 3] {
+            return at.position;
+        }
+        let [x, _, z] = at.tangent;
+        let size = x.hypot(z);
+        // PROVISIONAL: what the client has for a way straight up was not read.
+        if size < 1e-6 {
+            return at.position;
+        }
+        let back = [-x / size, 0.0, -z / size];
+        // Up × back.
+        let right = [back[2], 0.0, -back[0]];
+        let [px, py, pz] = at.position;
+        let (x, z) = (px + right[0] * offset[0] + back[0] * offset[2], pz + right[2] * offset[0] + back[2] * offset[2]);
+        [x, self.nearest([x, py + offset[1], z])[1], z]
+    }
+
+    /// The point of the path nearest to `p` (vtable `+0x98`). **PROVISIONAL**: among the chords of [`STEPS`] a segment.
+    fn nearest(&self, p: Vec3) -> Vec3 {
+        let mut best = (f32::INFINITY, p);
+        for (i, segment) in self.segments.iter().enumerate() {
+            let mut a = self.nodes[i + 1].position;
+            for step in 1..=STEPS {
+                let b = point(&self.nodes, self.curved, i + 1, segment, step as f32 / STEPS as f32);
+                let (along, to) = (sub(b, a), sub(p, a));
+                let dot: f32 = along.iter().zip(&to).map(|(u, v)| u * v).sum();
+                let on = add(a, scale(along, (dot / squared(along).max(1e-12)).clamp(0.0, 1.0)));
+                let far = squared(sub(p, on));
+                if far < best.0 {
+                    best = (far, on);
+                }
+                a = b;
+            }
+        }
+        best.1
     }
 
     /// How much of the path is gone along in a second at its own speed (`FUN_1407a2ed0`), and how many metres that is on
@@ -256,6 +375,7 @@ impl Splines {
         let position = [column(nodes, "position0")?, column(nodes, "position1")?, column(nodes, "position2")?];
         let facing = [column(nodes, "facing0")?, column(nodes, "facing1")?, column(nodes, "facing2")?, column(nodes, "facing3")?];
         let (time, delay, fov) = (column(nodes, "frameTime")?, column(nodes, "delay")?, column(nodes, "fovy")?);
+        let event = column(nodes, "eventId")?;
         let mut by_spline: HashMap<u32, Vec<(u32, Node)>> = HashMap::new();
         for r in 0..nodes.row_count {
             let node = Node {
@@ -264,6 +384,7 @@ impl Splines {
                 time: nodes.f32(r, time),
                 delay: nodes.f32(r, delay),
                 fov_y: nodes.f32(r, fov),
+                event: nodes.u32(r, event),
             };
             by_spline.entry(nodes.u32(r, spline)).or_default().push((nodes.u32(r, ordinal), node));
         }
@@ -283,7 +404,7 @@ mod tests {
     use super::*;
 
     fn node(x: f32, time: f32) -> Node {
-        Node { position: [x, 0.0, 0.0], facing: [0.0, 0.0, 0.0, 1.0], time, delay: 0.0, fov_y: 1.0 }
+        Node { position: [x, 0.0, 0.0], facing: [0.0, 0.0, 0.0, 1.0], time, delay: 0.0, fov_y: 1.0, event: 0 }
     }
 
     /// The ends only shape it: it goes from the second node to the last but one.
@@ -316,6 +437,40 @@ mod tests {
         let x = |seconds: f32| s.at(seconds * s.rate(), 0).position[0];
         assert!((x(1.0) - 4.0).abs() < 1e-4 && (x(3.9) - 4.0).abs() < 1e-4);
         assert!((x(4.5) - 5.0).abs() < 1e-3);
+    }
+
+    #[test]
+    fn a_speed_takes_the_times_and_leaves_the_delays() {
+        let mut nodes = vec![node(-1.0, 0.0), node(0.0, 0.0), node(4.0, 1.0), node(6.0, 2.0), node(7.0, 0.0)];
+        nodes[2].delay = 3.0;
+        let s = Spline::new(0, nodes).unwrap();
+        // 6 m at 1 m/s and 3 s of standing.
+        assert!((s.at_speed(1.0).unwrap().duration - 9.0).abs() < 1e-3);
+        assert_eq!(s.at_speed(-1.0).unwrap().duration, 5.0);
+        assert!(s.at_speed(0.0).is_none());
+    }
+
+    #[test]
+    fn an_offset_is_across_the_way_at_the_height_of_the_path() {
+        let s = line(0);
+        let at = s.at(0.25, 0);
+        assert_eq!(s.beside(&at, [0.0; 3]), at.position);
+        // Along +x its right is +z, and back is where it came from.
+        let [x, y, z] = s.beside(&at, [2.0, 5.0, 1.0]);
+        assert!((x - (at.position[0] - 1.0)).abs() < 1e-4 && y == 0.0 && (z - 2.0).abs() < 1e-4, "{x} {y} {z}");
+    }
+
+    #[test]
+    fn a_chain_goes_from_path_to_path() {
+        let far = |x: f32, time| node(x + 10.0, time);
+        let next = Spline::new(0, vec![far(-1.0, 0.0), far(0.0, 0.0), far(4.0, 2.0), far(5.0, 2.0)]).unwrap();
+        let first = Spline::new(0, vec![node(-1.0, 0.0), node(0.0, 0.0), node(4.0, 2.0), node(5.0, 2.0)]).unwrap();
+        // Two metres a second all the way, over the gap too.
+        let whole = Spline::chain(&[first.clone(), next.clone()], -1.0).unwrap();
+        assert!((whole.length - 14.0).abs() < 1e-3 && (whole.duration - 7.0).abs() < 1e-3, "{} {}", whole.length, whole.duration);
+        assert!((whole.at(0.5, 0).position[0] - 7.0).abs() < 1e-3);
+        assert!((Spline::chain(&[first, next], 4.0).unwrap().duration - 3.5).abs() < 1e-3);
+        assert!(Spline::chain(&[], 1.0).is_none());
     }
 
     #[test]

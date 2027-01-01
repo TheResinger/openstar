@@ -303,6 +303,11 @@ impl WorldCamera {
         self.eased_offset.y = wrap(self.eased_offset.y - turn);
     }
 
+    /// What the figure stands on turned by `by`, and the view with it.
+    pub fn turn_along(&mut self, by: f32) {
+        self.base.y = wrap(self.base.y + by);
+    }
+
     /// Make the direction looked in the base one.
     fn fold(&mut self) {
         self.base += self.eased_offset;
