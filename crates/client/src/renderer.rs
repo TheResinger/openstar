@@ -14,6 +14,7 @@
 
 use crate::gpu_memory;
 use crate::graphics::GraphicsSettings;
+use crate::grey_under::GreyUnder;
 use crate::textures;
 use crate::post::{self, PostChain, PostOptions};
 use crate::scene::{Part, Scene, SceneTargets, FRAMES_IN_FLIGHT};
@@ -117,6 +118,8 @@ pub struct GfxContext {
     post: Option<PostChain>,
     /// The window system's renderer (openstar-ui draw lists).
     ui: Option<UiRenderer>,
+    /// While the error screen is up: what turns the frame under it to grey.
+    grey: Option<GreyUnder>,
     egui: Option<Renderer>,
     allocator: Option<Arc<Mutex<Allocator>>>,
     /// Per-pass GPU times for OPENSTAR_FRAME_PROFILE (`None` otherwise).
@@ -391,6 +394,7 @@ impl GfxContext {
             scene: None,
             post: None,
             ui: None,
+            grey: None,
             egui: Some(egui),
             allocator: Some(allocator),
             gpu_timer,
@@ -633,6 +637,8 @@ impl GfxContext {
 
     fn recreate_swapchain(&mut self, window: &Window) -> Result<()> {
         unsafe { self.device.device_wait_idle()? };
+        // Of the old size; the next frame that needs one makes another.
+        self.grey = None;
         self.destroy_swapchain();
         // Read before the swapchain is made, so that a change in between is seen at the next frame.
         self.window_size = window.inner_size().into();
@@ -848,6 +854,22 @@ impl GfxContext {
             // this frame there is no UI (the last one's vertices are not
             // drawn again).
             let mut draw_ui = ui_frame.is_some();
+            let fade = ui_frame.as_ref().and_then(|(list, _)| list.greyed_so_far()).map(|(_, fade)| fade);
+            match (fade, &self.grey) {
+                (Some(_), None) => {
+                    let allocator = self.allocator.as_ref().expect("allocator present until drop");
+                    match GreyUnder::new(&self.device, allocator, self.extent, self.surface_format.format) {
+                        Ok(grey) => self.grey = Some(grey),
+                        // The error is worth more than its look.
+                        Err(e) => gpu_memory::log_failure("ui:", "the error screen without its grey", &e),
+                    }
+                }
+                (None, Some(_)) => {
+                    self.wait_frame_idle();
+                    self.grey = None;
+                }
+                _ => {}
+            }
             // The costume windows' models, whose textures the UI's quads name.
             let (costumes, scale) = ui_frame.as_ref().map_or((&[][..], 1.0), |(list, _)| (&list.previews[..], list.scale()));
             let previews = self.scene.as_mut().map(|s| s.prepare_previews(slot, costumes, scale)).unwrap_or_default();
@@ -922,9 +944,20 @@ impl GfxContext {
                 .color_attachments(&color_attachment);
 
             self.device.cmd_begin_rendering(cb, &rendering_info);
-            if let Some(ui) = self.ui.as_ref().filter(|_| draw_ui) {
+            let ui = self.ui.as_ref().filter(|_| draw_ui);
+            if let Some(ui) = ui {
                 let _t = crate::frame_profile::span("  ui draw");
-                ui.draw(cb, extent);
+                ui.draw(cb, extent, false);
+            }
+            if let (Some(fade), Some(grey)) = (fade, &self.grey) {
+                self.device.cmd_end_rendering(cb);
+                grey.copy(cb, image);
+                let again = [color_attachment[0].load_op(vk::AttachmentLoadOp::LOAD)];
+                self.device.cmd_begin_rendering(cb, &rendering_info.color_attachments(&again));
+                grey.draw(cb, fade);
+            }
+            if let Some(ui) = ui {
+                ui.draw(cb, extent, true);
             }
             self.egui
                 .as_mut()
@@ -1323,6 +1356,7 @@ impl Drop for GfxContext {
             drop(self.scene.take());
             drop(self.post.take());
             drop(self.ui.take());
+            drop(self.grey.take());
             drop(self.egui.take());
             self.destroy_depth();
             drop(self.allocator.take());

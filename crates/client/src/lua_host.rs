@@ -59,6 +59,7 @@ use winit::event::{ElementState, MouseScrollDelta, WindowEvent};
 use winit::keyboard::{Key as WKey, NamedKey, PhysicalKey};
 
 use crate::charscreen::{CharScreen, CreationData, Event};
+use crate::error_screen::ErrorScreen;
 use crate::stage::StageModels;
 
 /// How soon a second press makes a double click. **PROVISIONAL**: Windows' default; the client has the user's setting
@@ -77,10 +78,6 @@ const LOGIN_ADDONS: &[&str] = &["UI/PreGame/Login", "UI/PreGame/Credits"];
 /// `FUN_140045760`.
 const REALM_STRATA: &[&str] = &["Realm", "DefaultStratum"];
 const REALM_ADDONS: &[&str] = &["UI/PreGame/RealmSelect"];
-
-/// `FUN_140033780`.
-const ERROR_STRATA: &[&str] = &["ErrorScreen", "DefaultStratum"];
-const ERROR_FORM: &str = "UI/PreGame/ErrorScreen/ErrorScreen.xml";
 
 const CHARACTER_STRATA: &[&str] = &[
     "Top",
@@ -128,8 +125,6 @@ pub enum Screen {
     Login,
     RealmSelect,
     Character,
-    /// The error screen, with nothing but its text.
-    Error,
     InGame,
 }
 
@@ -240,6 +235,8 @@ pub struct LuaHost {
     actions: Rc<RefCell<Vec<PreGameAction>>>,
     requests: Rc<RefCell<Vec<PreGameRequest>>>,
     screen: Screen,
+    /// The error screen, over `screen`.
+    error: Option<ErrorScreen>,
     /// The character screen's state, while it is shown.
     characters: Option<Rc<CharScreen>>,
     /// What the character screen reads of the game data, loaded once.
@@ -348,6 +345,7 @@ impl LuaHost {
             actions: Rc::default(),
             requests: Rc::default(),
             screen: Screen::None,
+            error: None,
             characters: None,
             creation: None,
             keys: KeyMods::default(),
@@ -392,9 +390,9 @@ impl LuaHost {
         Some((&self.stage, self.models.as_ref()?))
     }
 
-    /// Where the mouse is on the stage, `None` while the Options screen is over it.
+    /// Where the mouse is on the stage, `None` while the Options or the error screen is over it.
     pub fn stage_cursor(&self) -> Option<(f32, f32)> {
-        let covered = self.options.as_ref().is_some_and(|o| o.visible());
+        let covered = self.error.is_some() || self.options.as_ref().is_some_and(|o| o.visible());
         self.held_mouse.map(|(at, _)| at).or(self.mouse).filter(|_| !covered)
     }
 
@@ -406,6 +404,9 @@ impl LuaHost {
     /// The name of the cursor to show (`openstar_ui::cursor`): what the screen on top asks for, else in the world the one
     /// for the unit under the mouse, or the game's own over none.
     pub fn cursor(&self) -> String {
+        if self.error.is_some() {
+            return cursor::DEFAULT.to_owned();
+        }
         let options = self.options.as_ref().filter(|o| o.visible()).map(|o| &o.tree);
         let store = self.store.as_ref().filter(|s| s.visible()).map(|s| &s.tree);
         let on_top = options.or(store);
@@ -621,28 +622,38 @@ impl LuaHost {
         self.realm_messages.replace(messages);
     }
 
-    /// The error screen (`FUN_1400481b0`): `text` large on black, until a key is pressed.
-    pub fn enter_error(&mut self, text: &str) {
-        let mut log = |line: String| log::warn!(target: "ui", "{line}");
-        self.start_screen(Screen::Error, ERROR_STRATA, ScreenAddons::Folders(&[]), |_, _| Ok(()), &mut log);
-        let Some(rt) = &self.runtime else { return };
-        let form = rt.lua().create_table().map_err(Into::into);
-        let form = form.and_then(|handlers| rt.load_form(ERROR_FORM, "ErrorMessage", Some("ErrorScreen"), handlers));
-        match form {
-            Ok(Some(root)) => {
-                let mut tree = self.tree.borrow_mut();
-                // Half black over a screen the client has drawn nothing on. Ours still has the PreGame scene there.
-                if let Some(w) = tree.get_mut(root) {
-                    w.bg_color.a = 1.0;
-                }
-                let label = tree.find_child(root, "ErrorMessageText");
-                if let Some(w) = label.and_then(|id| tree.get_mut(id)) {
-                    w.text = text.to_owned();
-                }
-            }
-            Ok(None) => log::warn!(target: "ui", "{ERROR_FORM}: no ErrorMessage form"),
-            Err(e) => log::warn!(target: "ui", "{ERROR_FORM}: {e}"),
-        }
+    /// The error screen ([`crate::error_screen`]) over the one there is, which goes on below it.
+    pub fn show_error(&mut self, text: &str) {
+        let files = self.files.clone().map(|files| files as Rc<dyn UiFiles>);
+        self.error = Some(ErrorScreen::new(files, &self.res, &self.cvars, text));
+    }
+
+    /// Whether the error screen is up.
+    pub fn shows_error(&self) -> bool {
+        self.error.is_some()
+    }
+
+    /// Take the error screen down. Returns whether there was one.
+    pub fn close_error(&mut self) -> bool {
+        self.error.take().is_some()
+    }
+
+    /// Draw the error screen over `below`, the frame's other windows, if there are any and it is up.
+    pub fn with_error(&self, below: Option<&DrawList>, (width, height): (f32, f32)) -> Option<DrawList> {
+        let error = self.error.as_ref()?;
+        let mut list = below.cloned().unwrap_or_else(|| {
+            let mut list = DrawList::default();
+            list.set_scale(self.display.scale);
+            list
+        });
+        // A list in the window's pixels, as the loading screen's, goes on in them.
+        let scaled = list.scale() == self.display.scale;
+        let display = if scaled { self.display } else { DisplaySize::unscaled(width, height) };
+        let mut res = self.res.borrow_mut();
+        res.fonts.set_scale(display.scale);
+        error.draw(&mut list, display, &mut res);
+        res.fonts.set_scale(self.display.scale);
+        Some(list)
     }
 
     /// The character screen's game data, read on the first call.
@@ -1033,7 +1044,7 @@ impl LuaHost {
             tree_event(&mut store.tree.borrow_mut(), &self.display, self.keys, event, &|_| String::new());
             return true;
         }
-        if self.screen == Screen::Error {
+        if self.error.is_some() {
             // Any character typed (`FUN_140033be0`: WM_CHAR, so not a click nor an arrow).
             if matches!(event, WindowEvent::KeyboardInput { event: k, .. } if k.state == ElementState::Pressed && k.text.is_some()) {
                 self.actions.borrow_mut().push(PreGameAction::LeaveError);
@@ -1114,15 +1125,14 @@ impl LuaHost {
         changed
     }
 
-    /// Whether the mouse is over a window: one of the in-game UI's, or anything while the Options screen or the store
-    /// covers the world.
+    /// Whether the mouse is over a window: one of the in-game UI's, or anything while another screen covers the world.
     pub fn mouse_over_window(&self) -> bool {
         self.tree.borrow().hover().is_some() || self.covers_world()
     }
 
-    /// Whether the Options screen or the store covers the world.
+    /// Whether the Options screen, the store or the error screen covers the world.
     pub fn covers_world(&self) -> bool {
-        self.options.as_ref().is_some_and(|o| o.visible()) || self.store.as_ref().is_some_and(|s| s.visible())
+        self.error.is_some() || self.options.as_ref().is_some_and(|o| o.visible()) || self.store.as_ref().is_some_and(|s| s.visible())
     }
 
     /// Whether a window of the in-game UI wants the mouse ([`WindowTree::interrupts`]).
@@ -1304,6 +1314,9 @@ impl LuaHost {
         // ([`alpha_test`]), and with them still taken it counted as solid all over, so that of buttons that overlap,
         // as the class hexagons of the character creation do, the topmost had the mouse wherever it was.
         drop(res);
+        if self.error.is_some() {
+            return;
+        }
         // A screen that opens or closes under a mouse that lies still: the one that has it now is told where it is, or a
         // click would go to what was under it when that one had it last (Switch Character for Exit Game). So is the one that
         // is there when the UI's scale changes.

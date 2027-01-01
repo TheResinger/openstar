@@ -165,6 +165,8 @@ pub struct DrawList {
     saturation: Option<f32>,
     /// The quads that keep only a part of it, as `turned` ([`saturation`](Self::saturation)).
     greyed: Vec<(usize, f32)>,
+    /// [`greyed_so_far`](Self::greyed_so_far).
+    grey_below: Option<(usize, f32)>,
     /// `None` for 1.
     scale: Option<f32>,
 }
@@ -182,6 +184,7 @@ impl DrawList {
         self.masked.clear();
         self.saturation = None;
         self.greyed.clear();
+        self.grey_below = None;
     }
 
     /// The pixels of the window a unit of the list is (`crate::scale`); 1 for a list drawn in pixels. It outlasts
@@ -227,6 +230,17 @@ impl DrawList {
     /// The part of its colour quad `i` keeps.
     pub fn saturation(&self, i: usize) -> f32 {
         self.greyed.binary_search_by_key(&i, |g| g.0).map_or(1.0, |at| self.greyed[at].1)
+    }
+
+    /// Turn the whole picture drawn so far to grey, what is under the list too, `part` (0 to 1) of the way: a screen that
+    /// lies over the others is drawn next. The list must be in order ([`sort`](Self::sort)).
+    pub fn grey_so_far(&mut self, part: f32) {
+        self.grey_below = Some((self.quads.len(), part));
+    }
+
+    /// The quad before which the picture is turned to grey and by how much, if it is.
+    pub fn greyed_so_far(&self) -> Option<(usize, f32)> {
+        self.grey_below
     }
 
     /// The alpha mask of quad `i`, if it has one.

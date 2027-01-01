@@ -929,7 +929,8 @@ The client runs the PreGame addons from the game data
   `UI/PreGame/CharacterSelection`, `UI/PreGame/Credits`; strata `Top`,
   `AccountServices`, `Navigation`, `DefaultStratum`, `TempBlocker`.
 - The error screen has no addon: `UI/PreGame/ErrorScreen/ErrorScreen.xml`,
-  strata `ErrorScreen`, `DefaultStratum`.
+  strata `ErrorScreen`, `DefaultStratum`, in a window tree of its own over the
+  screen that failed, whose addons go on running below it.
 
 All load and run with no Lua errors, but that `RealmSelect.lua` ends its
 `OnRealmListChanged` with `ipairs(PreGameLib.GetLastRealmMessages())`, an error

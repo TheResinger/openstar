@@ -912,7 +912,8 @@ fn compile(device: &ash::Device, name: &str, wgsl: &str) -> Result<vk::ShaderMod
     Ok(unsafe { device.create_shader_module(&vk::ShaderModuleCreateInfo::default().code(&spv), None)? })
 }
 
-fn build_pipeline(
+/// A pipeline of `vs_main` and `fs_name` with no vertices of its own, which replaces what it draws on.
+pub(crate) fn build_pipeline(
     device: &ash::Device,
     layout: vk::PipelineLayout,
     vs_module: vk::ShaderModule,

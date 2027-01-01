@@ -25,7 +25,7 @@ Document any `OPENSTAR_*` variable you add for others to use here.
   materials can be shaded (`backdrop::is_unshaded_prop`).
 - `OPENSTAR_FAKE_REALMS=1` starts on the realm-select screen with a made-up list. `OPENSTAR_FAKE_LOGIN=<state>` puts the
   login screen in a state a server brings about: `otp` (the one-time password's keypad), `ip` (the mailed code) or
-  `error:<LocalizedText id>` (the error screen with that text). The license and the credits come up from an
+  `error:<LocalizedText id>` (the error screen with that text over it). The license and the credits come up from an
   `OPENSTAR_LUA_SCRIPT` that calls `OnEULA()` or `OnCredits()` in a timer of 2 s or so.
 - `OPENSTAR_WINDOW_SIZE=<w>x<h>` sets the window size in physical pixels (to
   match a reference screenshot's aspect); `OPENSTAR_SCENE_TIME=<seconds>`
