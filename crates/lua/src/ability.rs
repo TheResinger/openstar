@@ -29,7 +29,7 @@
 //! - In 0x00B1's staged tiers (`FUN_1403bb480`), the record's spell (`+4`) is read as the ability's `Spell4` row at
 //!   the record's tier, and `FUN_1403d8c10(spell) == 0` is taken as true.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use openstar_wire::{
     AbilityButton, ActionSetTierRequest, AnyMessage, CastAbilitySlot, RequestActionSetChanges, RespecAmps, SetSpec, CommitAmpSpec,
@@ -40,6 +40,8 @@ use crate::unit::{ClientRequest, Units};
 
 /// `ItemLocation.location` of an ability record.
 const ABILITY_LOCATION: u16 = 4;
+/// `Item.CodeEnumItemUpdateReason.Gadget`: the ability added is the worn gadget's.
+const GADGET_REASON: u8 = 27;
 /// Specs in the Ability Book; 0x017B's `spec_index` 4 means all of them.
 pub(crate) const SPECS: usize = 4;
 /// Action sets at `world + 0xAC0`, one per spec.
@@ -65,6 +67,8 @@ pub struct Ability {
 pub(crate) struct Abilities {
     /// `world + 0xA90`: `Spell4Base` id by index.
     list: BTreeMap<u16, u32>,
+    /// The indices of `list` added for the reason [`GADGET_REASON`] (an entry's `+0x44`, read by its vtable `+0x70`).
+    gadgets: HashSet<u16>,
     /// `world + 0xAA8`: tier per spec, by `Spell4Base` id.
     book: HashMap<u32, [u8; SPECS]>,
     /// The current spec (`world + 0x6DEC`, set by 0x0175 SpecChanged).
@@ -107,6 +111,7 @@ impl Abilities {
     /// repeat, and 0x0175 SpecChanged tell them.
     pub(crate) fn change_world(&mut self) {
         self.list.clear();
+        self.gadgets.clear();
         self.book.clear();
         self.shortcut_bars = Default::default();
         self.floating_bar = None;
@@ -127,12 +132,28 @@ impl Abilities {
         self.staged_points = None;
     }
 
-    fn add(&mut self, location: u16, slot: u32, spell4_base_id: u32) {
+    fn add(&mut self, location: u16, slot: u32, spell4_base_id: u32, reason: u8) {
         if location == ABILITY_LOCATION {
             if let Ok(index) = u16::try_from(slot) {
                 self.list.insert(index, spell4_base_id);
+                if reason == GADGET_REASON {
+                    self.gadgets.insert(index);
+                } else {
+                    self.gadgets.remove(&index);
+                }
             }
         }
+    }
+
+    /// The shortcut `FUN_1403c1bf0` builds of an action set's entry: an ability (type 4) in the list as the gadget's is the
+    /// gadget built-in.
+    fn built_shortcut(&self, kind: u8, object_id: u32) -> (u8, u32) {
+        const ABILITY: u8 = 4;
+        let index = self.list.iter().find(|&(_, &id)| id == object_id).map(|(i, _)| i);
+        if kind == ABILITY && object_id != 0 && index.is_some_and(|i| self.gadgets.contains(i)) {
+            return (crate::pet::GAME_COMMAND as u8, crate::gc_bar::GADGET as u32);
+        }
+        (kind, object_id)
     }
 
     fn tier(&self, spell4_base_id: u32) -> u8 {
@@ -196,20 +217,21 @@ impl Units {
                 self.set_supply_satchel(&m.supply_satchel);
                 for item in &m.items {
                     let r = &item.record;
-                    a.add(r.location.location, r.location.slot, r.item_id);
+                    a.add(r.location.location, r.location.slot, r.item_id, item.reason);
                     self.add_item_record(r);
                 }
                 // `spec/rules/ui-lifecycle.md`: its only source.
                 self.fire("CharacterCreated", Vec::new());
             }
             AnyMessage::ItemAdd(m) => {
-                a.add(m.item.location.location, m.item.location.slot, m.item.item_id);
+                a.add(m.item.location.location, m.item.location.slot, m.item.item_id, m.reason);
                 self.item_added(&m.item, m.reason);
             }
             // FUN_1403b7e80: the location is not checked.
             AnyMessage::AbilityItemRemove(m) => {
                 if let Ok(index) = u16::try_from(m.slot) {
                     a.list.remove(&index);
+                    a.gadgets.remove(&index);
                 }
             }
             // FUN_1403b92a0: updates in place, never clears.
@@ -261,7 +283,8 @@ impl Units {
                     if e.shortcut_type == 0 {
                         a.action_sets.remove(&(m.action_set_index, slot));
                     } else {
-                        a.action_sets.insert((m.action_set_index, slot), (e.shortcut_type, e.object_id));
+                        let built = a.built_shortcut(e.shortcut_type, e.object_id);
+                        a.action_sets.insert((m.action_set_index, slot), built);
                     }
                 }
                 if m.result != 1 {

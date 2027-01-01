@@ -681,7 +681,7 @@ fn a_thrown_item_waits_for_its_place() {
 fn an_item_thrown_from_a_mount_waits_for_the_player_to_get_off() {
     use openstar_lua::ground_reticle::GroundPlace;
     const MOUNT: u32 = 51;
-    let thrown = |swapped: bool| {
+    let thrown = |swapped: bool, cooldown_ms: u32| {
         let s = Setup::new();
         s.add(7, GRENADE, 1, 0, 1);
         s.units.insert(MOUNT, UnitState { kind: 7, unit_vehicle: 411, ..UnitState::default() });
@@ -691,8 +691,14 @@ fn an_item_thrown_from_a_mount_waits_for_the_player_to_get_off() {
         s.click(0, MouseButton::Right, 0);
         assert!(s.units.ground_reticle().is_some());
         s.units.set_ground_place(Some(GroundPlace { at: [12.0, 0.0, 0.0], in_sight: true }));
+        // A global cooldown, as getting on leaves one: one short enough to queue behind does not keep the player on.
+        let global = SpellCooldown { r#type: 0, cooldown_id: 100, duration_ms: cooldown_ms, ..Default::default() };
+        s.units.apply(&AnyMessage::SpellCooldown(global));
         assert!(s.units.reticle_clicked());
-        assert!(matches!(s.sent()[..], [ClientRequest::Disembark(_)]));
+        if !matches!(s.sent()[..], [ClientRequest::Disembark(_)]) {
+            return false;
+        }
+        s.units.apply(&AnyMessage::SpellCooldown(SpellCooldown { r#type: 0, cooldown_id: 100, ..Default::default() }));
         if swapped {
             s.add(8, GRENADE, 1, 0, 1);
         }
@@ -702,6 +708,8 @@ fn an_item_thrown_from_a_mount_waits_for_the_player_to_get_off() {
         s.units.set_ground_place(Some(GroundPlace { at: [12.0, 0.0, 0.0], in_sight: true }));
         s.units.reticle_clicked() && matches!(&s.sent()[..], [ClientRequest::ItemUse(m)] if m.position.x == 12.0)
     };
-    assert!(thrown(false));
-    assert!(!thrown(true));
+    assert!(thrown(false, 0));
+    assert!(!thrown(true, 0));
+    assert!(thrown(false, 100));
+    assert!(!thrown(false, 5000));
 }

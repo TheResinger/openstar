@@ -313,7 +313,8 @@ pub(crate) fn update_action_buttons(lua: &Lua) {
     let units = crate::unit::units(lua);
     let queue_max_ms = crate::action_bar::ActionBarSettings::read(&crate::host::host(lua).cvars).queue_max_ms;
     let mut changed = Vec::new();
-    let events = units.as_deref().map(crate::unit::Units::take_shortcut_events).unwrap_or_default();
+    // Taken by the first button: the Store and the Options screen run this on the same units, and have none.
+    let mut taken = None;
     let now = ui.tree.borrow().time();
     ui.tree.borrow_mut().for_each_window_mut(|id, w| {
         // FUN_1406da8d0: an AbilityItemWindow whose ability is not in the Ability Book loses its icon and text.
@@ -328,7 +329,9 @@ pub(crate) fn update_action_buttons(lua: &Lua) {
         if w.class != "ActionBarButton" {
             return;
         }
-        if let Some((u, id)) = units.as_deref().and_then(|u| Some((u, u.button_builtin(&w.content_type, w.content_id)?))) {
+        let events = &*taken
+            .get_or_insert_with(|| units.as_deref().map(crate::unit::Units::take_shortcut_events).unwrap_or_default());
+        if let Some((u, id)) = units.as_deref().and_then(|u| Some((u, u.button_builtin_unfiltered(&w.content_type, w.content_id)?))) {
             crate::gc_bar::refresh(lua, u, id);
         }
         if let Some((u, slot)) = units.as_deref().and_then(|u| Some((u, u.button_bar_slot(&w.content_type, w.content_id)?))) {
@@ -351,7 +354,7 @@ pub(crate) fn update_action_buttons(lua: &Lua) {
         w.shortcut_state = match spell {
             Some((u, spell)) => ShortcutState {
                 pressed: u.button_key_held(&w.content_type, w.content_id),
-                ..shortcut_state(u, spell, u.cast_by_other(&w.content_type, w.content_id), queue_max_ms, &events, now, &w.shortcut_state)
+                ..shortcut_state(u, spell, u.cast_by_other(&w.content_type, w.content_id), queue_max_ms, events, now, &w.shortcut_state)
             },
             None => ShortcutState::default(),
         };

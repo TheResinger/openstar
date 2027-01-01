@@ -25,8 +25,7 @@
 //!   the zone's flags 0x40 / 0x4) as passed.
 //! - A shortcut's spell (`+0x114`) is known only for the ability shortcuts: types 4 and 13 (`Spell4Base` id, its
 //!   tier-1 spell, `FUN_1405c79c0`) and 6 (`Spell4` id, `FUN_1405c7620`). Other types answer 0 here.
-//! - A type 4 ability that `FUN_1403c1780` resolves to a built-in `GCBar` shortcut (its vtable `+0x70` is `0x1b`)
-//!   is not detected; the player's override spells (`FUN_1405a5b90`) are not applied.
+//! - The player's override spells (`FUN_1405a5b90`) are not applied.
 
 use mlua::{Lua, Table, Value};
 
@@ -203,15 +202,41 @@ fn validate_action_set(u: &Units, slots: &[u32], class_id: u32, in_combat: bool)
 pub(crate) fn slot_base_id(u: &Units, spec: u8, slot: u8) -> Option<u32> {
     let (kind, object_id) = u.action_set_slot(spec, slot)?;
     let spell4_id = match kind {
+        _ if u.action_set_builtin(spec, slot).is_some() => u.builtin_spell(object_id as i32)?,
         4 | 13 => u.spells.spell4_for(object_id, 1)?,
         6 => object_id,
         _ => return None,
     };
     let spell = u.spells.get(spell4_id)?;
-    let shown = match slot {
-        0..=7 => spell.spell_type == CLASS_ABILITY,
-        8..=11 => spell.spell_type != CLASS_ABILITY,
+    slot_shows(slot, Some(spell.spell_type)).then_some(spell.base_id)
+}
+
+/// `FUN_1403c1ea0`'s filter: whether `slot` shows a shortcut whose spell is of type `spell_type`, `None` without a spell.
+fn slot_shows(slot: u8, spell_type: Option<u32>) -> bool {
+    match slot {
+        0..=7 => spell_type == Some(CLASS_ABILITY),
+        8..=11 => spell_type.is_some_and(|t| t != CLASS_ABILITY),
         _ => true,
-    };
-    shown.then_some(spell.base_id)
+    }
+}
+
+impl Units {
+    /// The built-in (type 3, `DAT_140c89d80[id]`) in `slot` of action set `spec`. The worn gadget's ability is one too
+    /// (`crate::ability`).
+    pub(crate) fn action_set_builtin(&self, spec: u8, slot: u8) -> Option<i32> {
+        let (kind, id) = self.action_set_slot(spec, slot)?;
+        i32::try_from(id).ok().filter(|_| u32::from(kind) == crate::pet::GAME_COMMAND)
+    }
+
+    /// Whether the action set's `slot` shows built-in `id` as last refreshed: slot 8 the gadget only while one is worn.
+    pub(crate) fn builtin_fits(&self, slot: u8, id: i32) -> bool {
+        let spell = self.builtin_spell(id).and_then(|s| self.spells.get(s));
+        slot_shows(slot, spell.map(|s| s.spell_type))
+    }
+
+    /// The spell of built-in `id` (`+0x114`): the one bound to it, or its item's.
+    fn builtin_spell(&self, id: i32) -> Option<u32> {
+        let shown = self.gc_bar(id)?;
+        shown.spell4_id.or(shown.item.and_then(|i| i.spell4_id))
+    }
 }

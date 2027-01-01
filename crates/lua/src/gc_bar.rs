@@ -458,6 +458,43 @@ mod tests {
     }
 
     #[test]
+    fn the_gadgets_ability_in_the_action_set_is_the_gadget_built_in() {
+        use openstar_wire::{ActionSet, ActionSetEntry};
+        let (lua, u) = (Lua::new(), units());
+        u.set_player(Some(PLAYER));
+        let def = ItemDef { icon: "IconSprites:Icon_Gadget".to_owned(), special: 5, ..Default::default() };
+        let special = crate::item::ItemSpecialRow { spell_on_activate: ILLIUM, ..Default::default() };
+        let (items, specials) = (HashMap::from([(POTION_ITEM, def)]), HashMap::from([(5, special)]));
+        lua.set_app_data(Rc::new(ItemData { items, specials, ..Default::default() }));
+        let set = |reason| {
+            let location = ItemLocation { location: 4, slot: 3 };
+            let item = ItemRecord { item_guid: 9, item_id: ILLIUM_BASE, location, ..Default::default() };
+            u.apply(&AnyMessage::ItemAdd(ItemAdd { item, reason }));
+            let location = ItemLocation { location: 4, slot: 8 };
+            let entry = ActionSetEntry { shortcut_type: 4, location, object_id: ILLIUM_BASE };
+            u.apply(&AnyMessage::ActionSet(ActionSet { result: 1, entries: vec![entry], ..Default::default() }));
+        };
+        // Added for any other reason it is an ability like the rest.
+        set(4);
+        assert_eq!(u.button_builtin_unfiltered("LASBar", 8), None);
+        set(27);
+        // The built-in, but not while no gadget is worn.
+        let shown = || {
+            refresh(&lua, &u, u.button_builtin_unfiltered("LASBar", 8).unwrap());
+            u.button_builtin("LASBar", 8)
+        };
+        assert_eq!((shown(), u.button_shortcut("LASBar", 8)), (None, None));
+        add_item(&u, 0, 11, POTION_ITEM);
+        assert_eq!(shown(), Some(0));
+        assert_eq!(u.button_shortcut("LASBar", 8).unwrap().icon, "IconSprites:Icon_Gadget");
+        assert_eq!(crate::action_set::slot_base_id(&u, 0, 8), Some(ILLIUM_BASE));
+        // Its button uses the gadget.
+        u.action_bar_mouse("LASBar", 8, openstar_ui::ShortcutSignal::ReleasedInside, Default::default());
+        let used = u.shortcut_uses.take();
+        assert!(matches!(used[..], [crate::item_use::ShortcutUse::Item { item_id: POTION_ITEM, state: 0, .. }]), "{used:?}");
+    }
+
+    #[test]
     fn the_potion_shows_its_item_and_how_many() {
         let (lua, u) = (Lua::new(), units());
         let def = ItemDef { icon: "IconSprites:Icon_Potion".to_owned(), ..Default::default() };

@@ -74,7 +74,8 @@ target's side:
    the place with [0x009B](../protocol/0x009B-CastAbilitySlotAtPosition.md), any other with
    [0x009A](../protocol/0x009A-CastAbilitySlot.md). So another ground ability pressed while one is armed is cast at once
    at the place, and is not armed itself.
-3. A cast that is only refused because the player rides (67, 69) arms it again, and the player gets off.
+3. A cast that is only refused because the player rides (67, 69) arms it again, and the player gets off. `FUN_1403988d0` takes
+   `Queued` (317) from its second check as no failure, so a cooldown short enough to queue behind does not keep them on.
 
 **The key** (`FUN_1405c9900`). With `spell.holdToContinueCasting` on, a press asks the listing check, the place among it
 (§4), then `FUN_1403bd3d0` hands a `targetType` 4 to `FUN_1403bd6d0`, which passes the debounce of `FUN_1403a1630` a second
@@ -97,8 +98,8 @@ casts as it goes down and, as it comes up, selects whatever is under the mouse, 
 
 ### 2.1 Items, bars and context spells `[code]`
 
-Unlike an ability, each asks the cast check (conditions, cooldowns, costs) before it arms, all but the place; a spell that
-is refused arms nothing.
+Unlike an ability, each asks the cast check (conditions, cooldowns, costs) before it arms, all but the place (and, for an item,
+its cooldown: below); a spell that is refused arms nothing.
 
 | | Item (`FUN_1403998e0`) | Bar (`FUN_14039ac90`) | Context spell (`FUN_14039b340`) |
 |---|---|---|---|
@@ -111,8 +112,9 @@ is refused arms nothing.
 A bar's shortcut that is refused only shakes its button; the click raises `SpellCastFailed`. A pet (unit kind 0x18) is cast
 for without a check; any other caster goes through the whole check as the player does, less what is the player's alone.
 
-An item's listing check (`FUN_14056a070`) ignores the caster conditions 0x60, so riding does not refuse the arming, but a target
-out of range does (105). The check before the request then finds the range again, and is what starts the walk
+An item's listing check (`FUN_14056a070`, mask 0x60 and params `+0x14` = 0, 0x14056a19a to 0x14056a1e2) ignores the caster
+conditions 0x60, so riding does not refuse the arming. It lists a cooldown without refusing for it, so an item on cooldown can
+be aimed and is refused at the throw. A target out of range does refuse (105). The check before the request then finds the range again, and is what starts the walk
 ([interaction.md](interaction.md) §3.4).
 
 A spell that helps and is refused for want of a friend (0x5b, 0x63) arms a mode of its own, in which the next unit clicked is

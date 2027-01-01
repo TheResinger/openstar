@@ -245,7 +245,7 @@ pub(crate) fn run_mouse_signals(lua: &Lua) -> mlua::Result<()> {
 
 /// The action set slot an ActionBarButton with `content_type` and `content_id` shows: `content_id % 12` for `LASBar`,
 /// `content_id` for `ABar`, none for the other types or past the set.
-fn button_slot(content_type: &str, content_id: i32) -> Option<u8> {
+pub(crate) fn button_slot(content_type: &str, content_id: i32) -> Option<u8> {
     let id = content_id as u32;
     let slot = match content_type {
         "LASBar" => id % 12,
@@ -782,6 +782,12 @@ impl Units {
 
     /// `FUN_1405c9900`: the shortcut in `slot` of the current action set activated with `state`.
     fn activate_slot(&self, slot: u8, state: u8, settings: ActionBarSettings, now: u64) {
+        if let Some(id) = self.action_set_builtin(self.spec(), slot) {
+            if self.builtin_fits(slot, id) {
+                self.activate_builtin(id, state, settings, now);
+            }
+            return;
+        }
         let Some(base_id) = crate::action_set::slot_base_id(self, self.spec(), slot) else {
             log::debug!(target: "action_bar", "slot {slot}: no shortcut in action set {} ({:?})", self.spec(),
                 self.action_set_slot(self.spec(), slot));
@@ -1133,7 +1139,7 @@ impl Units {
     ///
     /// - `LASBar` and `ABar`: [`Units::button_shortcut_spell`] and that spell's `Spell4Base.icon` (`FUN_1405c8600`).
     /// - `GCBar` shows the world's built-in shortcut `content_id` (`DAT_140c89d80[id]`, ids below 36), as its last
-    ///   refresh left it ([`Units::gc_bar`]); so does an `SBar` or an `RMSBar` whose shortcut is one of them.
+    ///   refresh left it ([`Units::gc_bar`]); so does a button of another type whose shortcut is one of them.
     /// - A pet command in a shortcut bar has an icon of its own and no spell, and so has a macro, its sprite. An item has
     ///   its icon and what it shows ([`crate::gc_bar::refresh_bar_item`]).
     pub(crate) fn button_shortcut(&self, content_type: &str, content_id: i32) -> Option<crate::gc_bar::Builtin> {

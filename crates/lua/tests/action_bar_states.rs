@@ -579,6 +579,17 @@ fn an_items_shortcut_uses_its_first_stack() {
     add_potion(&bar, 20, 1, 4, 1);
     add_potion(&bar, 21, 1, 2, 1);
     assert_eq!(tap(POTION_ACTION), [(1, 2)]);
+    assert_eq!(bar.state("Potion").refused_at, None);
+    bar.cooldown(1, DRINK, 40_000);
+    assert_eq!(tap(POTION_ACTION), [], "on cooldown");
+    // The Store and the Options screen have a runtime of their own on the same units, and no buttons.
+    let mut other = LuaRuntime::new().unwrap();
+    let tree = Rc::new(RefCell::new(WindowTree::new(&["Top", "DefaultStratum"])));
+    other.attach_ui(tree, Rc::new(RefCell::new(UiResources::empty())), Rc::new(Files));
+    other.attach_units(Rc::clone(&bar.units));
+    other.update(0.0);
+    assert!(bar.state("Potion").refused_at.is_some(), "the button shakes");
+    bar.cooldown(1, DRINK, 0);
     assert_eq!(tap(GADGET_ACTION), [], "none worn");
     assert!(bar.state("Gadget").darkened);
     add_potion(&bar, 22, 0, 11, 1);

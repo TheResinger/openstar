@@ -34,7 +34,7 @@ the field's offset in the client's in-memory struct, which is how the codec addr
 - Fires `ItemAdded(item, nCount, eReason)` (`FUN_1403b8060`) with `item.stack_count` and `reason` `[code]`.
 - For reasons `4, 5, 10, 11, 15, 19, 25, 36, 38, 39, 40, 43, 44`, also fires `ChannelUpdate_Loot(GameLib.ChannelUpdateLootType.Item, {itemNew, nCount})`; reason `17` fires `ChannelUpdate_Crafting`; `Vendor` (`7`) and `Quest` (`8`) rely on `ItemAdded` alone `[code][lua]`.
 - Signals inventory update (`events + 0xE88`) `[code]`.
-- When `item.location.location == 4`, records ability ID `item.item_id` at `world + 0xA90[slot]` without creating an item object and fires `AbilityBookChange` unless `reason == 49` `[code]`.
+- When `item.location.location == 4`, records ability ID `item.item_id` at `world + 0xA90[slot]` without creating an item object and fires `AbilityBookChange` unless `reason == 49` `[code]`. The entry keeps the `reason` (`+0x44`): `27` (`Gadget`) makes it the gadget's in the action set ([0x019D](0x019D-ActionSet.md)), and a slot from 12 on takes only an ability of reason `4` from the player (`FUN_1403c2020`) `[code]`.
 
 ## Evidence
 

@@ -181,7 +181,9 @@ impl Units {
         let Some(player) = self.player() else { return false };
         let steers = self.get(player).is_some_and(|p| p.riding.1 == SEAT_PILOT);
         let disabled = !matches!(held, Held::Activate(_)) && self.in_cc_state(player, CC_DISABLE_ABILITIES);
-        let check = self.cast_check(spell4_id, 0);
+        // `FUN_1403988d0` takes `Queued` (317) from its second check as it takes no failure.
+        let queue_max_ms = if matches!(held, Held::Activate(_)) { 0 } else { self.action_bar.borrow().settings.queue_max_ms };
+        let check = self.cast_check(spell4_id, queue_max_ms);
         let others = match held {
             Held::Activate(_) => check.failures.iter().any(|&f| Some(f) != riding),
             _ => self.sent_check(spell4_id, &check).is_err_and(|(f, _)| Some(f) != riding),

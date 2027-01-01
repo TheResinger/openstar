@@ -241,10 +241,21 @@ impl Units {
 
     /// The world's built-in shortcut an ActionBarButton shows (`FUN_1406c5440`): `GCBar`'s `content_id`, or the object of
     /// a shortcut of type 3 in the bar `content_id / 12` of an `SBar` or an `RMSBar` (`FUN_1403c1bf0` takes it from the
-    /// same list).
+    /// same list), or in the action set's slot of a `LASBar` or an `ABar` that shows it ([`Units::builtin_fits`]).
     pub(crate) fn button_builtin(&self, content_type: &str, content_id: i32) -> Option<i32> {
+        let id = self.button_builtin_unfiltered(content_type, content_id)?;
+        let slot = crate::action_bar::button_slot(content_type, content_id);
+        slot.is_none_or(|slot| self.builtin_fits(slot, id)).then_some(id)
+    }
+
+    /// [`Units::button_builtin`] also for a slot that does not show it: the client refreshes its built-ins each frame, shown
+    /// or not (`FUN_14053a990`), and what a refresh binds decides whether the slot shows it.
+    pub(crate) fn button_builtin_unfiltered(&self, content_type: &str, content_id: i32) -> Option<i32> {
         if content_type == "GCBar" {
             return Some(content_id);
+        }
+        if let Some(slot) = crate::action_bar::button_slot(content_type, content_id) {
+            return self.action_set_builtin(self.current_spec(), slot);
         }
         let slot = self.button_bar_slot(content_type, content_id)?;
         i32::try_from(slot.object).ok().filter(|_| slot.kind == GAME_COMMAND)
