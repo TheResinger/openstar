@@ -10,7 +10,8 @@
 //!   (failed), or 2 alone for one cancelled before it started.
 //! - **End**: its own result, `CancelActiveCSI`, the target out of the spell's range (`FUN_140779be0`), the player's
 //!   death, or the server ending the cast (0x07F9, 0x07FA, 0x07FE; [`Units::end_csi`]).
-//! - The Interact key goes to it as `CSIKeyPressed` in place of what it does otherwise ([`crate::interaction`]).
+//! - The Interact key goes to it as `CSIKeyPressed` in place of what it does otherwise ([`crate::interaction`]), and the
+//!   shortcut of an item whose spell it is for is its input too ([`crate::item_use`]).
 //!
 //! The events are queued and fire after the state has moved on, where the client fires them in the middle of its
 //! work. What `CSIsLib` answers then is kept with the event ([`CsiView`]): the addon asks for the interaction when it

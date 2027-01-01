@@ -2488,6 +2488,10 @@ fn world_action(
             let bar = openstar_lua::action_bar::ActionBarSettings::read(lua.cvars());
             game.units.mount_key(ev.held_down(), bar, now_ms);
         }
+        openstar_lua::action_bar::GADGET_ACTION | openstar_lua::action_bar::POTION_ACTION => {
+            let bar = openstar_lua::action_bar::ActionBarSettings::read(lua.cvars());
+            game.units.item_key(ev.action, ev.held_down(), bar, now_ms);
+        }
         openstar_lua::communicator::ACTION_COMMUNICATOR => game.units.call_contact(None),
         openstar_lua::interface::ACTION_TOGGLE_INTERFACE => game.units.toggle_interface(),
         // `FUN_1404d7a10` case 0x30: as the key comes up, or at once for a binding that has no release.

@@ -8,13 +8,11 @@
 //!
 //! Abilities, items out of a bag, the spells of the shortcut bars and the context shortcuts' spells are aimed so
 //! ([`Aimed`]).
-//!
-//! **PROVISIONAL**, not built: the creatures of `GameFormula` 0x22a..0x22c, whose surroundings refuse the spells with an effect of type 105
-//! (`FUN_140565d40`).
 
 use openstar_rules::cast_rules::{range_failure, NO_LINE_OF_SIGHT, PLACE_NEEDS_NO_SIGHT};
 
-use crate::unit::{ClientRequest, Units};
+use crate::item_use::ItemUse;
+use crate::unit::Units;
 use crate::vehicle::KIND_VEHICLE;
 
 /// `Spell4TargetMechanics.targetType` of a ground-reticle spell.
@@ -32,22 +30,12 @@ pub struct GroundReticle {
 pub enum Aimed {
     /// Mode 0: the ability at this index of the list (`+0x6cfc`).
     Ability(u16),
-    /// Mode 1: an item.
-    Item(GroundItem),
+    /// Mode 1: an item (`world + 0x6cf8`).
+    Item(ItemUse),
     /// Modes 2 to 4 and 6: the spell in a slot of a shortcut bar (`+0x6d00`, `+0x6cfc`).
     Bar { caster: BarCaster, bar: u8, slot: u8 },
     /// Mode 5: a context shortcut's.
     Context,
-}
-
-/// An item whose spell is aimed (`world + 0x6cf8`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct GroundItem {
-    pub location: u16,
-    pub slot: u32,
-    /// `Item2.requiredLevel`, and whether it has charges at all (`maxCharges`).
-    pub required_level: u32,
-    pub charged: bool,
 }
 
 /// Who casts a shortcut bar's spell, as the reticle remembers them (`FUN_14039ac90`).
@@ -116,7 +104,7 @@ impl Units {
                 self.cast_ability(index, r.spell4_id, settings);
                 return true;
             }
-            Aimed::Item(item) => self.use_on_ground(item, r.spell4_id),
+            Aimed::Item(item) => self.use_item_spell(item),
             Aimed::Context => self.cast_context_spell(r.spell4_id),
             Aimed::Bar { caster, bar, slot } => {
                 let caster = match caster {
@@ -135,49 +123,6 @@ impl Units {
         true
     }
 
-    /// Uses `item` to cast its ground spell `spell4_id` (`FUN_1403998e0`): the first use arms the reticle, the next sends
-    /// 0x0943 with the place (`FUN_140398cc0`), or tells why it is refused here.
-    ///
-    /// **PROVISIONAL**: riding refuses it, where the client may get the player off first (`world + 0x6648` 1).
-    pub(crate) fn use_on_ground(&self, item: GroundItem, spell4_id: u32) -> Result<(), u16> {
-        /// `ItemNotFound`, `ItemCharges` and `ItemTooHighLevel` (`Spell4CastResult`).
-        const NOT_FOUND: u16 = 0x16;
-        const NO_CHARGES: u16 = 0x19;
-        const TOO_HIGH_LEVEL: u16 = 0x1a;
-        let held = self.item_at(item.location, item.slot).ok_or(NOT_FOUND)?;
-        let check = self.cast_check(spell4_id, self.action_bar.borrow().settings.queue_max_ms);
-        if let Some(&reason) = check.failures.first() {
-            return Err(reason);
-        }
-        if self.ground_reticle().is_none() {
-            self.arm_reticle(Aimed::Item(item), spell4_id);
-            return Ok(());
-        }
-        let caster = self.player().unwrap_or(0);
-        let (place, failure) = (self.ground_place().at, self.place_failure(spell4_id, caster));
-        self.cancel_reticle();
-        if item.charged && held.charges == 0 {
-            return Err(NO_CHARGES);
-        }
-        if self.get(caster).map_or(0, |s| s.level) < item.required_level {
-            return Err(TOO_HIGH_LEVEL);
-        }
-        if let Some(reason) = failure {
-            return Err(reason);
-        }
-        let client_cast_id = self.next_client_cast();
-        self.begin_own_cast(client_cast_id, spell4_id, 0);
-        let [x, y, z] = place;
-        self.push_request(ClientRequest::ItemUse(openstar_wire::ItemUseRequest {
-            client_cast_id,
-            item_location: openstar_wire::ItemLocation { location: held.location, slot: held.slot },
-            target_item_location: openstar_wire::ItemLocation { location: 300, slot: u32::MAX },
-            position: openstar_wire::Vector3 { x, y, z },
-            ..Default::default()
-        }));
-        Ok(())
-    }
-
     /// How far the place is from the middle of `caster`, up or down too, and how far it reaches.
     fn place_distance(&self, at: [f32; 3], caster: u32) -> (f32, f32, f32) {
         let own = self.player_position.get();
@@ -188,12 +133,26 @@ impl Units {
     }
 
     /// Whether the armed spell can be cast at the place, by which its circle is coloured (`FUN_14053a210`): always from
-    /// where the player is, whoever casts it.
+    /// where the player is, whoever casts it. A spell with an effect of type 105 (a settler's campfire) is not made near
+    /// one of three creatures (`FUN_140565d40`), which the cast itself does not ask.
     pub fn ground_place_valid(&self) -> bool {
         let Some(spell) = self.ground_reticle.get().and_then(|r| self.spells.get(r.spell4_id)) else { return false };
         let place = self.ground_place();
         let (distance, _, radius) = self.place_distance(place.at, self.player().unwrap_or(0));
-        place.in_sight && (spell.min_range..=spell.max_range).contains(&(distance - radius).abs())
+        place.in_sight && (spell.min_range..=spell.max_range).contains(&(distance - radius).abs()) && !self.beside_campfire(place.at)
+    }
+
+    /// Whether the armed spell makes a campfire and the place is too near one: a creature of `GameFormula` 0x22a to 0x22c
+    /// (`dataint0`) within the `datafloat0` metres of 0x22d.
+    fn beside_campfire(&self, at: [f32; 3]) -> bool {
+        const CREATURES: std::ops::RangeInclusive<u32> = 0x22a..=0x22c;
+        const RANGE: u32 = 0x22d;
+        if !self.ground_reticle.get().is_some_and(|r| self.spells.cast_rules.makes_campfire(r.spell4_id)) {
+            return false;
+        }
+        let creatures: Vec<u32> = CREATURES.map(|f| self.formulas().int(f, 0, 0)).filter(|&id| id != 0).collect();
+        let near = self.positions_near(at, self.formulas().float(RANGE, 0, 0.0));
+        near.iter().any(|&(unit, _)| self.get(unit).is_some_and(|u| creatures.contains(&u.creature_id)))
     }
 
     /// Why `caster` cannot cast `spell4_id` at the place while a reticle is armed (`FUN_1403b0880`): its ranges, then the line of
@@ -212,5 +171,39 @@ impl Units {
             let blind = !place.in_sight && rules.mechanic_flags & PLACE_NEEDS_NO_SIGHT == 0;
             blind.then_some(NO_LINE_OF_SIGHT)
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use openstar_rules::{FormulaRow, Formulas, SpellCast, SpellCasts};
+    use openstar_wire::{AnyMessage, RegisterWorldUnit};
+
+    use super::*;
+
+    /// `FUN_140565d40`.
+    #[test]
+    fn a_campfire_keeps_its_distance_from_another() {
+        const CAMPFIRE: u32 = 32759;
+        let row = |id, metres| FormulaRow { ints: [id, 0, 0, 0, 0], floats: [metres, 0.0, 0.0, 0.0, 0.0] };
+        let formulas = Formulas::from_rows([(0x22b, row(77, 0.0)), (0x22d, row(0, 10.0))]);
+        let spell = SpellCast { target_type: TARGET_TYPE_RETICLE, max_range: 30.0, ..Default::default() };
+        let mut spells = SpellCasts::from_spells([(CAMPFIRE, spell.clone()), (2, spell)]);
+        spells.cast_rules.add_campfire(CAMPFIRE);
+        let units = Units::new(formulas).with_spells(spells);
+        for unit_id in [1, 2] {
+            units.apply(&AnyMessage::RegisterWorldUnit(RegisterWorldUnit { unit_id, ..Default::default() }));
+        }
+        units.set_player(Some(1));
+        units.update(2, |u| u.creature_id = 77);
+        units.set_unit_positions([(2, [15.0, 0.0, 0.0])].into_iter());
+        let valid = |spell, x| {
+            units.arm_reticle(Aimed::Context, spell);
+            units.set_ground_place(Some(GroundPlace { at: [x, 0.0, 0.0], in_sight: true }));
+            units.ground_place_valid()
+        };
+        assert_eq!([valid(CAMPFIRE, 4.0), valid(CAMPFIRE, 6.0), valid(2, 6.0)], [true, false, true]);
+        units.update(2, |u| u.creature_id = 78);
+        assert!(valid(CAMPFIRE, 6.0));
     }
 }

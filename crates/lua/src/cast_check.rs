@@ -11,6 +11,7 @@ use openstar_rules::cast_rules::{self as rules, CastRules, RefusedLook, RunnerAr
 use openstar_rules::unit::prop;
 use openstar_rules::CombatUnit;
 
+use crate::action_bar::CastCheck;
 use crate::cast::CastEffect;
 use crate::combat_state::Cooldown;
 use crate::targeting::PlayerMotion;
@@ -70,6 +71,19 @@ pub(crate) struct ShortcutEvents {
     pub ended: Vec<Cooldown>,
     /// The spells of the player's casts that were cut short.
     pub interrupted: Vec<u32>,
+    /// The shortcuts whose activation was refused, whose buttons shake (`+0x148`).
+    pub refused: Vec<Shaken>,
+}
+
+/// A button whose shortcut was refused (`FUN_1405c9590`, `FUN_1405c97a0`, `FUN_1405c9b90`; not an ability's).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Shaken {
+    /// A slot of a shortcut bar.
+    Bar(u8, u8),
+    /// A built-in.
+    Builtin(i32),
+    /// The button of a thing that offers this spell (0x0176).
+    Context(u32),
 }
 
 /// What the buttons remember between two looks.
@@ -77,6 +91,7 @@ pub(crate) struct ShortcutEvents {
 pub(crate) struct ShortcutMemory {
     running: Vec<Cooldown>,
     interrupted: Vec<u32>,
+    refused: Vec<Shaken>,
 }
 
 impl Units {
@@ -150,7 +165,7 @@ impl Units {
         let (mask, value) = self.spells.caster_conditions(spell);
         let row = (mask & !ignored, value);
         self.state_failure(caster, row, &[DEAD, IN_COMBAT, MOVING], false)
-            .or_else(|| self.riding_failure(spell, ignored))
+            .or_else(|| self.riding_failure(spell, ignored).filter(|_| self.player() == Some(caster)))
             .or_else(|| self.state_failure(caster, row, &[SWIMMING, JUMPING, IN_STEALTH, FALLING, SPRINTING], false))
             .or_else(|| {
                 let cc = self.spells.cast_rules.get(spell4_id).caster_cc;
@@ -236,7 +251,7 @@ impl Units {
             }
             target
         };
-        let (distance, height) = (self.edge_distance(reached)?, self.edge_height(reached)?);
+        let (distance, height) = self.edges_between(caster, reached)?;
         rules::range_failure(spell.min_range, spell.max_range, rules.vertical_range, distance, height)
     }
 
@@ -258,10 +273,75 @@ impl Units {
     /// `FUN_1403ad540`: whether the unit a cast of `spell4_id` names is of the wrong side. Not built: the
     /// harvest node `FUN_140466b90` refuses, which answers 181 before it (`spec/rules/ability-queue.md`).
     pub(crate) fn faction_failure(&self, spell4_id: u32) -> Option<u16> {
-        let (player, target) = (self.player()?, self.cast_target(spell4_id));
-        self.get(target).filter(|_| target != player)?;
+        self.side_failure(self.player()?, self.cast_target(spell4_id), spell4_id)
+    }
+
+    /// The same of `caster` and `target`.
+    fn side_failure(&self, caster: u32, target: u32, spell4_id: u32) -> Option<u16> {
+        self.get(target).filter(|_| target != caster)?;
         let checks = self.spells.cast_rules.get(spell4_id);
-        checks.faction_failure(self.disposition(player, target), self.same_party(player, target))
+        checks.faction_failure(self.disposition(caster, target), self.same_party(caster, target))
+    }
+
+    /// The check of a cast that is about to be sent (`FUN_1403988d0`): whether the server queues it, or the first failure
+    /// and the unit the spell is asked about, which a cast refused for its range (105) is walked to. `check` is what the
+    /// [cast check](Units::cast_check) says.
+    ///
+    /// With `player.moveToTargetOnSelfAOE` on, a harmful spell round its caster (`targetType` 2) is first asked of the
+    /// unit they have targeted, for its range. A failure for riding gives way to any other.
+    pub(crate) fn sent_check(&self, spell4_id: u32, check: &CastCheck) -> Result<bool, (u16, u32)> {
+        let (Some(spell), Some(player)) = (self.spells.get(spell4_id), self.player()) else { return Ok(check.queued) };
+        let (rules, aimed) = (self.spells.cast_rules.get(spell4_id), self.current_target());
+        let harmful = spell.target_type == 2 && rules.mechanic_flags & rules::MECHANIC_HELPFUL == 0;
+        if harmful && self.walk_settings.get().on_self_aoe && self.get(aimed).is_some() && check.failures.is_empty() {
+            let failure = self.target_failure(player, aimed, spell4_id, &rules);
+            if failure == Some(rules::TARGET_RANGE_MAX) {
+                return Err((rules::TARGET_RANGE_MAX, aimed));
+            }
+        }
+        let target = self.cast_target(spell4_id);
+        let all = check.failures.iter().copied().chain(self.target_failure(player, target, spell4_id, &rules));
+        let riding = self.riding_failure(spell, 0);
+        let mut all = all.peekable();
+        let Some(&first) = all.peek() else { return Ok(check.queued) };
+        let other = all.find(|&f| Some(f) != riding).filter(|_| Some(first) == riding);
+        Err((other.unwrap_or(first), target))
+    }
+
+    /// The check of a cast by a unit that is not the player (`FUN_14039ac90` and, for the button, `FUN_1405c8ec0` with its
+    /// shortcut's caster): what the player's has, of the caster, but for what only a player has, which is the charges, the
+    /// weapon and what they ride. The client asks nothing of a pet before its cast.
+    ///
+    /// **PROVISIONAL**: the client has cooldowns for every unit (`unit + 0x1608`), but 0x0804 names none; they are taken to
+    /// be the player's.
+    pub(crate) fn others_check(&self, caster: u32, spell4_id: u32, queue_max_ms: u32) -> CastCheck {
+        let Some(spell) = self.spells.get(spell4_id) else { return CastCheck::default() };
+        let target = self.bar_target(caster, spell4_id);
+        let refused = |reason| CastCheck { failures: vec![reason], queued: false };
+        if matches!(spell.target_type, 1 | 3 | 5 | 8) && target == 0 {
+            return refused(rules::NO_TARGET);
+        }
+        if let Some(reason) = self.side_failure(caster, target, spell4_id) {
+            return refused(reason);
+        }
+        let checks = self.spells.cast_rules.get(spell4_id);
+        let timers = self.timers_check(spell4_id, queue_max_ms);
+        let failures = self
+            .caster_failure(caster, spell4_id, spell, SHOWN_IGNORES)
+            .into_iter()
+            .chain(timers.failures)
+            .chain(self.requirement_failure(caster, spell))
+            .chain(self.unpaid_cost(caster, spell4_id))
+            .chain(self.target_failure(caster, target, spell4_id, &checks))
+            .chain(self.caster_prerequisite_failure(caster, target, spell))
+            .chain(self.target_prerequisite_failure(caster, target, &checks));
+        CastCheck { failures: failures.collect(), queued: timers.queued }
+    }
+
+    /// 281 while `Spell4.prerequisiteIdTargetCast` does not hold for `target`.
+    fn target_prerequisite_failure(&self, caster: u32, target: u32, checks: &CastRules) -> Option<u16> {
+        let id = Some(checks.target_prerequisite).filter(|&id| id != 0 && target != 0)?;
+        (self.check_prerequisite_about(target, caster, id) == Some(false)).then_some(PREREQ_TARGET_CAST)
     }
 
     /// The last failure the check of a button lists for `spell4_id` (`FUN_1405c8ec0`, `FUN_14039a040` without a cast), by
@@ -292,13 +372,9 @@ impl Units {
             return Some(rules::NO_TARGET);
         }
         let checks = self.spells.cast_rules.get(spell4_id);
-        let of_target = || {
-            let id = Some(checks.target_prerequisite).filter(|&id| id != 0 && target != 0)?;
-            (self.check_prerequisite_about(target, player, id) == Some(false)).then_some(PREREQ_TARGET_CAST)
-        };
         self.target_failure(player, target, spell4_id, &checks)
             .or_else(|| self.caster_prerequisite_failure(player, target, spell))
-            .or_else(of_target)
+            .or_else(|| self.target_prerequisite_failure(player, target, &checks))
     }
 
     /// `FUN_1403ace00`: 151 while `Spell4.prerequisiteIdCasterCast` does not hold. A spell with a vital requirement and
@@ -404,6 +480,11 @@ impl Units {
         }
     }
 
+    /// The button of `shortcut` shakes.
+    pub(crate) fn shake(&self, shortcut: Shaken) {
+        self.shortcuts.borrow_mut().refused.push(shortcut);
+    }
+
     /// What happened to the cooldowns and casts since the last call (`0x1405c8950`, `0x1405c8ab0`).
     ///
     /// **PROVISIONAL**: the client hears of a cooldown by an event that does not say here whether it began or ended; the
@@ -419,6 +500,7 @@ impl Units {
             ready,
             ended: ended.into_iter().filter(|c| c.kind != 0).collect(),
             interrupted: std::mem::take(&mut memory.interrupted),
+            refused: std::mem::take(&mut memory.refused),
         }
     }
 

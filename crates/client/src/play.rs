@@ -1285,7 +1285,8 @@ impl WorldSession {
     /// draw there (`FUN_14053a210`, `spec/rules/ground-reticle.md`); nothing is drawn while the mouse is on the sky.
     ///
     /// The ray and the sight (flags 0x4041) meet what a mover collides with: the ground, the props' collision meshes and the
-    /// units that collide, which are doors here; a unit one walks through stops neither.
+    /// units that collide, which are doors here (**PROVISIONAL**: the client's platforms and `SimpleCollidable` units do too);
+    /// a unit one walks through stops neither.
     fn aim_reticle(&self, units: &Units, size: (f32, f32)) -> Option<crate::telegraph::Reticle> {
         /// How far along the ray to the ground the place is.
         const SHORT_OF: f32 = 0.99;

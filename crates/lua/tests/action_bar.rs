@@ -5,6 +5,7 @@ use std::collections::HashMap;
 use std::rc::Rc;
 
 use openstar_lua::action_bar::{slot_of_action, ActionBarSettings};
+use openstar_lua::auto_walk::{WalkInput, WalkSettings};
 use openstar_lua::escape::{escape, Escape};
 use openstar_lua::ground_reticle::{Aimed, BarCaster, GroundPlace};
 use openstar_lua::innate::ClassInnate;
@@ -60,7 +61,7 @@ fn store_with(debounce_ms: Option<u32>, row: u32) -> Rc<Units> {
         (SOOTHE, SpellCast { cast_method: 2, threshold_time_ms: 2000, ..class(900, 0, [0; 5]) }),
         (RETICLE, SpellCast { max_range: 20.0, ..class(RETICLE_BASE, 4, [0; 5]) }),
         (TAGGED, class(TAGGED_BASE, 0, [10, 0, 0, 0, 0])),
-        (AIMED, class(AIMED_BASE, 1, [0; 5])),
+        (AIMED, SpellCast { max_range: 10.0, ..class(AIMED_BASE, 1, [0; 5]) }),
     ]);
     spells.add_cooldown_row(GLOBAL_ROW, GLOBAL_MS);
     for (base, id) in [(STRIKE_BASE, STRIKE), (RETICLE_BASE, RETICLE), (TAGGED_BASE, TAGGED), (AIMED_BASE, AIMED)] {
@@ -738,4 +739,93 @@ fn only_an_emptied_bar_that_had_the_spell_takes_the_reticle() {
     assert!(units.ground_reticle().is_some());
     fill_bar(&units, 1, &[]);
     assert_eq!(units.ground_reticle(), None);
+}
+
+const FOE: u32 = 50;
+
+/// `with_pet` with the player's target `x` metres off.
+fn with_foe(x: f32) -> Rc<Units> {
+    let units = with_pet();
+    units.apply(&AnyMessage::RegisterWorldUnit(RegisterWorldUnit { unit_id: FOE, ..Default::default() }));
+    units.update(PLAYER, |u| u.target = FOE);
+    foe_at(&units, x);
+    units
+}
+
+fn foe_at(units: &Units, x: f32) {
+    units.set_unit_positions([(PET, [5.0, 0.0, 0.0]), (FOE, [x, 0.0, 0.0])].into_iter());
+}
+
+/// The walk's ticks from arriving to the cast.
+fn arrive(units: &Units) {
+    foe_at(units, 4.0);
+    for _ in 0..4 {
+        units.walk_step(WalkInput::default());
+    }
+}
+
+/// `player.moveToTargetOnSelfAOE`, off unless the player turns it on.
+const WALKS: WalkSettings = WalkSettings { to_activate: true, on_self_aoe: true };
+
+#[test]
+fn a_cast_out_of_range_is_refused_or_walks_there() {
+    let off = ActionBarSettings { hold_to_continue: false, ..HOLD };
+    let cast = |units: &Units| {
+        units.action_bar_key(3, true, off, 0);
+        units.action_bar_key(3, false, off, 0);
+    };
+    // The press asks and tells without walking, hold-to-continue or not (`FUN_1405c9900`, `FUN_14039a040` with 1); the release
+    // refuses again, or walks.
+    let units = with_foe(30.0);
+    cast(&units);
+    assert_eq!((sent(&units), refused(&units), units.walking_to()), (vec![], vec![105, 105], None));
+    let units = with_foe(30.0);
+    units.set_walk_settings(WALKS);
+    cast(&units);
+    assert_eq!((sent(&units), refused(&units), units.walking_to()), (vec![], vec![105], Some(FOE)));
+    // In range, but not within 0.85 of it, where the walk ends.
+    foe_at(&units, 9.0);
+    assert!(units.walk_step(WalkInput::default()).is_some());
+    units.action_bar_tick(off, 5000);
+    arrive(&units);
+    assert_eq!((sent(&units), units.walking_to()), (vec![("009A", 6, true)], None));
+    // The press of a held key asks another check, and never walks.
+    let units = with_foe(30.0);
+    units.set_walk_settings(WALKS);
+    units.action_bar_key(3, true, HOLD, 0);
+    assert_eq!((sent(&units), refused(&units), units.walking_to()), (vec![], vec![105], None));
+}
+
+#[test]
+fn a_bars_spell_walks_into_its_range_too() {
+    let units = with_foe(30.0);
+    fill_bar(&units, 0, &[(6, AIMED)]);
+    units.action_bar_key(0, false, HOLD, 0);
+    assert_eq!((bar_casts(&units), units.walking_to()), (vec![], None));
+    units.set_walk_settings(WALKS);
+    units.action_bar_key(0, false, HOLD, 0);
+    assert_eq!((bar_casts(&units), units.walking_to()), (vec![], Some(FOE)));
+    arrive(&units);
+    assert_eq!(bar_casts(&units), [(0, 0, FOE, 4.0)]);
+}
+
+#[test]
+fn a_bars_spell_is_checked_for_the_unit_that_casts_it() {
+    let units = with_foe(30.0);
+    fill_bar(&units, 1, &[(10, AIMED)]);
+    // Nothing is asked of a pet.
+    tap_bar(&units, 190);
+    assert_eq!(bar_casts(&units), [(0, 1, FOE, 30.0)]);
+    // Of another unit the range from where it is, not from the player.
+    units.update(PET, |u| u.kind = 0);
+    tap_bar(&units, 190);
+    assert_eq!((bar_casts(&units), refused(&units)), (vec![], vec![]));
+    foe_at(&units, 14.0);
+    tap_bar(&units, 190);
+    assert_eq!(bar_casts(&units), [(0, 1, FOE, 14.0)]);
+    // And its own states.
+    units.update(PET, |u| u.target = 0);
+    units.update(PLAYER, |u| u.target = 0);
+    tap_bar(&units, 190);
+    assert_eq!(bar_casts(&units), [], "no target");
 }

@@ -778,6 +778,10 @@ pub struct Units {
     pub(crate) walk_settings: Cell<crate::auto_walk::WalkSettings>,
     /// Automatic mouse mode is on ([`Units::set_auto_look`]).
     pub(crate) auto_look: Cell<bool>,
+    /// The item shortcuts the shortcut bars show ([`crate::gc_bar::refresh_bar_item`]).
+    pub(crate) bar_items: RefCell<crate::gc_bar::BarItems>,
+    /// The item and macro shortcuts activated, for [`crate::item_use::run_shortcut_uses`].
+    pub(crate) shortcut_uses: RefCell<Vec<crate::item_use::ShortcutUse>>,
     /// The units' hit radii, as the host last said ([`Units::set_hit_radii`]).
     pub(crate) hit_radii: RefCell<HashMap<u32, f32>>,
     /// The ability waiting for a place, and the place under the mouse ([`crate::ground_reticle`]).
@@ -1626,6 +1630,8 @@ impl Units {
             auto_walk: Cell::new(None),
             walk_settings: Cell::default(),
             auto_look: Cell::default(),
+            bar_items: RefCell::default(),
+            shortcut_uses: RefCell::default(),
             hit_radii: RefCell::default(),
             ground_reticle: Cell::default(),
             ground_place: Cell::default(),

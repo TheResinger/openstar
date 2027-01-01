@@ -254,7 +254,7 @@ Although `CCreatureDataManager` builds cumulative-weight trees for `Creature2Dis
 | `8` | `"Collectible"` | `18b creature_id, i8 quest_obj_bit` | **Yes** | Collectible object; activates slot `0x18` (`24`). |
 | `9` | `"Taxi"` | `18b creature_id, 14b vehicle_id, passengers` | No | Flight-path taxi (`vehicleTypeEnum == 5`, postures `3`/`4`/`13`). |
 | `10` | `"Simple"` | `18b creature_id, i8 quest_obj_bit` | **Yes** | Lightweight non-combat prop/NPC; sets `unit + 0x38 = clamp_u16(Creature2.minLevel)` (`0x140457669`): the level the server sent makes the properties, the least level the ratings (creature-stats.md, "When it runs"). |
-| `11` | `"Platform"` | `18b creature_id, i8 quest_obj_bit` | **Yes** | Moving platform (`EntityCommand` type `1` `SetPlatform`). |
+| `11` | `"Platform"` | `18b creature_id, i8 quest_obj_bit` | **Yes** | Moving platform (`EntityCommand` type `1` `SetPlatform`). One of the two kinds whose units collide (actor vtable `+0x128`, `0x14038d520`) `[code]`. |
 | `12` | `"Mailbox"` | `18b creature_id` | **Yes** | Mailbox prop (`Activation 0x44` when `CreationTypeEnum == 12`). |
 | `13` | `"Turret"` | `18b creature_id, i8 quest_obj_bit` | No | Combat turret; mortal. |
 | `14` | `"InstancePortal"` | `18b creature_id, u32 lifetime_ms` | **Yes** | Instance portal (`instancePortalId`, `Activation 0x24`). |
@@ -275,7 +275,7 @@ Although `CCreatureDataManager` builds cumulative-weight trees for `Creature2Dis
 | `29` | `"Trap"` | `18b creature_id, u32 aux` | No | Ground trap unit. |
 | `30` | `"DestructibleDoor"` | `18b creature_id` | **Yes** | Door whose collision toggles with posture `3` (`FUN_14045bf30`). |
 | `31` | `"Pickup"` | Pickup body (`FUN_140096db0`) | No | Buff/orb pickup. |
-| `32` | `"SimpleCollidable"` | `18b creature_id, i8 quest_obj_bit` | No | Collidable prop. |
+| `32` | `"SimpleCollidable"` | `18b creature_id, i8 quest_obj_bit` | No | Collidable prop: its unit collides, as a `Platform`'s does `[code]`. |
 | `33` | `"HousingMannequin"` | `18b creature_id` | No | Costume mannequin (`Activation 0x41`/`0x50`). |
 | `34` | `"HousingHarvestPlug"` | `FUN_140096e20` | No | Housing harvest node plug. |
 | `35` | `"HousingPlant"` | `FUN_140096e20` | No | Housing garden plant (note: `FUN_140649e20` shares `"Lockbox"` fallback on `35`/`36` in switch `[code]`). |

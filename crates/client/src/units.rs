@@ -322,6 +322,9 @@ pub fn load(fs: Option<&FileSystem>) -> Units {
         }
         if let Some(rules) = cast_rules(fs, spell4.as_ref(), spell4_base.as_ref()) {
             spells.cast_rules = rules;
+            if let Some(t) = &spell4_effects {
+                spells.cast_rules.read_campfires(t).unwrap_or_else(|e| log::warn!("{SPELL4_EFFECTS}: {e}"));
+            }
         }
         if let Some(t) = table(fs, SPELL_COOL_DOWN) {
             spells.read_cooldown_rows(&t).unwrap_or_else(|e| log::warn!("{SPELL_COOL_DOWN}: {e}"));
@@ -523,7 +526,7 @@ pub fn load(fs: Option<&FileSystem>) -> Units {
                 }
                 let unknown_command = openstar_lua::chat::UNKNOWN_COMMAND_TEXT;
                 ui_texts.insert(unknown_command, text(unknown_command));
-                for id in openstar_lua::incident_report::REPORT_TEXTS {
+                for id in openstar_lua::incident_report::REPORT_TEXTS.into_iter().chain(openstar_lua::pet::PET_COMMAND_TEXTS) {
                     ui_texts.insert(id, text(id));
                 }
                 for id in openstar_lua::reputation::REPUTATION_LEVEL_TEXTS

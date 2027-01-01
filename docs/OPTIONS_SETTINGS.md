@@ -86,7 +86,8 @@ What the binary showed, and where it is built:
 **Movement and targeting.**
 - `player.doubleTapToDash` and `player.directionalDashBackward` (`crates/client/src/play/dash.rs`; `docs/CONTROLS.md`).
 - `player.moveSpeed`, which ToggleWalk steps and the server is told of.
-- `player.moveToActivate` and `player.moveToTargetOnSelfAOE`: the walk to a unit out of reach
+- `player.moveToActivate` and `player.moveToTargetOnSelfAOE`: the walk to a unit out of reach, of an interaction and an item,
+  and of a spell
   (`crates/lua/src/auto_walk.rs`).
 - `player.stickyTargeting`, `player.clickToMove` for which mouse button turns the camera (`targeting.rs`), and
   `spell.disableAutoTargeting`: the hits of a fight give no target.

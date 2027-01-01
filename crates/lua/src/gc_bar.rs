@@ -16,6 +16,7 @@
 //!
 //! | id | refresh | binds | runs the generic refresh when |
 //! |----|---------|-------|-------------------------------|
+//! | 0 gadget | `FUN_14077e150` | the gadget worn (equipped slot 11) | always (an item shortcut) |
 //! | 2 innate | `FUN_14077e040` | the innate record's current entry ([`crate::innate`]) | always |
 //! | 8 disembark | `FUN_1405c8ec0` | nothing | always |
 //! | 9 loot | `FUN_1405c8ec0` | nothing | always |
@@ -29,7 +30,7 @@
 //! | 28 | `FUN_14077fd60` | `GameFormula` 0x458 | a player |
 //! | 29 | `FUN_14077fdd0` | `GameFormula` 0x457 | a player |
 //!
-//! The other built slots (0, 1, 3..6, 10..16, 23, 30..35), which the Non-Combat Abilities window lists, show their
+//! The other built slots (1, 3..6, 10..16, 23, 30..35), which the Non-Combat Abilities window lists, show their
 //! command's icon (vtable `+0xb0`, [`crate::game_command::command_icon`]) as it reads now.
 //!
 //! A `GameFormula` binding is the row's `dataint0` (`FUN_140200220`, `+0x04`); a spell of 0 or one that is not found
@@ -37,9 +38,11 @@
 //! (`0x1405b3b20`), except the interact one's, `sprAlert_InteractMarkBase` (`0x14077f800`).
 //!
 //! **PROVISIONAL**: the other built-ins' refreshes (vtable `+0x30`) are not read, so they bind no spell but Sprint's
-//! and the default attack's ([`crate::game_command::command_spell`]) and are never disabled (the client greys the
-//! gadget's button with no gadget equipped); the warplot guild's `+0x230` is taken as 0; spells are looked up in the
+//! and the default attack's ([`crate::game_command::command_spell`]) and are never disabled; the
+//! warplot guild's `+0x230` is taken as 0; spells are looked up in the
 //! static spells, not first in the player's own copies (`FUN_1405a5b90`).
+
+use std::collections::HashMap;
 
 use mlua::Lua;
 
@@ -53,6 +56,10 @@ pub const DEFAULT_ICON: &str = "Icon_ItemMisc_gadget_0001";
 /// The interact built-in's default icon (`0x14077f800`).
 pub const INTERACT_ICON: &str = "sprAlert_InteractMarkBase";
 
+/// The gadget built-in, an item shortcut (`DAT_140c89d80`, `FUN_14077e150`).
+pub const GADGET: usize = 0;
+/// The equipped slot of the gadget.
+const GADGET_SLOT: u32 = 11;
 /// The innate bar's built-in (`DAT_140c89d90`).
 pub const INNATE: usize = 2;
 /// The mount built-in (`DAT_140c89e50`).
@@ -60,8 +67,8 @@ pub const MOUNT: usize = 26;
 /// The potion built-in, an item shortcut (`FUN_14077fce0`).
 pub const POTION: usize = 27;
 
-/// `FUN_1403ac840`'s scan mask for the potion's count (`FUN_1405c8ec0` case 1): locations 0, 1, 8 and 9.
-const POTION_SCAN_MASK: u32 = 0x303;
+/// `FUN_1403ac840`'s scan mask for an item shortcut's count (`FUN_1405c8ec0` case 1): locations 0, 1, 8 and 9.
+const ITEM_SCAN_MASK: u32 = 0x303;
 /// `World.tbl` types (mask `0xa4`) where the housing recall (20) refreshes: 2, 5 and 7.
 const HOUSING_WORLD_TYPES: u32 = 0xa4;
 
@@ -72,8 +79,8 @@ pub struct GcBar {
     spell: [u32; BUILTINS],
     /// Each built-in's icon string (`+0x10`).
     icon: [String; BUILTINS],
-    /// What the potion's item shows, while the player holds any.
-    potion: Option<ItemShown>,
+    /// What the gadget and the potion show, `None` without one.
+    items: [Option<ItemShown>; 2],
 }
 
 impl Default for GcBar {
@@ -82,7 +89,7 @@ impl Default for GcBar {
             spell: [0; BUILTINS],
             // `FUN_1405b3270` copies each command's icon into its icon string.
             icon: std::array::from_fn(|i| crate::game_command::fixed_icon(i as u32).to_owned()),
-            potion: None,
+            items: [None; 2],
         }
     }
 }
@@ -94,7 +101,7 @@ pub fn is_built(id: i32) -> bool {
 
 /// Whether built-in `id`'s refresh is modelled (see the module docs).
 pub fn is_modelled(id: i32) -> bool {
-    matches!(id, 2 | 8 | 9 | 17..=21 | 26..=29)
+    matches!(id, 0 | 2 | 8 | 9 | 17..=21 | 26..=29)
 }
 
 /// A built-in as a button sees it: its bound spell, if any, and its icon string.
@@ -110,9 +117,21 @@ pub struct Builtin {
 /// casts, whose cooldown it is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ItemShown {
+    /// Its `Item2` id.
+    pub item_id: u32,
     pub count: u32,
     pub spell4_id: Option<u32>,
 }
+
+impl ItemShown {
+    /// How the count is written: not for one, and "0" when the player holds none.
+    pub(crate) fn count_text(&self) -> String {
+        if self.count == 1 { String::new() } else { self.count.to_string() }
+    }
+}
+
+/// The item shortcuts of the shortcut bars, as last refreshed, by `Item2` id.
+pub(crate) type BarItems = HashMap<u32, Builtin>;
 
 impl Units {
     /// Built-in `id` as it stands, `None` for a slot that is not built.
@@ -122,9 +141,18 @@ impl Units {
         }
         let bar = self.gc_bar.borrow();
         let i = id as usize;
+        let item = match i {
+            GADGET => bar.items[0],
+            POTION => bar.items[1],
+            _ => None,
+        };
         let spell = (i != POTION && bar.spell[i] != 0).then_some(bar.spell[i]);
-        let item = bar.potion.filter(|_| i == POTION);
         Some(Builtin { spell4_id: spell, icon: bar.icon[i].clone(), item })
+    }
+
+    /// The `Item2` id of the gadget worn, 0 for none.
+    pub(crate) fn worn_gadget(&self) -> u32 {
+        self.item_at(crate::item::EQUIPPED_LOCATION, GADGET_SLOT).map_or(0, |i| i.item_id)
     }
 
     /// The `Spell4` id bound to built-in `id`, 0 for none.
@@ -196,6 +224,7 @@ pub(crate) fn refresh(lua: &Lua, units: &Units, id: i32) {
     }
     let player = units.player().is_some();
     match i {
+        GADGET | POTION => refresh_item(lua, units, i),
         INNATE => {
             units.refresh_innate_shortcut();
             units.generic_refresh(i);
@@ -235,7 +264,6 @@ pub(crate) fn refresh(lua: &Lua, units: &Units, id: i32) {
             }
             units.generic_refresh(i);
         }
-        POTION => refresh_potion(lua, units),
         28 | 29 => {
             if player {
                 units.bind_formula_recall(i);
@@ -246,23 +274,40 @@ pub(crate) fn refresh(lua: &Lua, units: &Units, id: i32) {
     }
 }
 
-/// `FUN_14077fce0`: the potion built-in takes the potion shortcut's item (`FUN_1405c7ad0`), then `FUN_1405c8ec0`'s
-/// item case: while the player holds the item in locations 0, 1, 8 or 9 (`FUN_1403ac840` with 0x303) and it has an
-/// `Item2` row (`FUN_140444550`), the icon string becomes the item's icon (`FUN_1400b5df0`, `+0x1e8`) when that is
-/// not empty. Otherwise it keeps the icon it had. The button also shows how many the player holds and the cooldown of the
-/// item's spell ([`ItemShown`]). **PROVISIONAL**: what refuses the item does not show, and `+0x144` is taken as clear.
-fn refresh_potion(lua: &Lua, units: &Units) {
-    units.gc_bar.borrow_mut().potion = None;
-    let item = units.shortcut_potion.get();
-    let count = units.item_count(POTION_SCAN_MASK, item);
-    if item == 0 || count == 0 {
-        return;
-    }
+/// An item's shortcut (type 1): `FUN_1405c7ad0` takes its icon (`+0x1e8`) from the `Item2` row, and the refresh
+/// (`FUN_1405c8ec0` case 1) how many the player holds in the locations 0, 1, 8 and 9 (`FUN_1403ac840` with 0x303). `None`
+/// without a row. **PROVISIONAL**: a boss token's (`+0x144`), of the warplot bar, is not built.
+fn item_shortcut(lua: &Lua, units: &Units, item_id: u32) -> Option<Builtin> {
     let data = crate::item::data(lua);
-    let Some(def) = data.items.get(&item) else { return };
-    units.gc_bar.borrow_mut().potion = Some(ItemShown { count, spell4_id: crate::bag_window::use_spell(units, &data, def) });
-    if !def.icon.is_empty() {
-        units.gc_bar.borrow_mut().icon[POTION] = def.icon.clone();
+    let def = data.items.get(&item_id)?;
+    let count = units.item_count(ITEM_SCAN_MASK, item_id);
+    let item = ItemShown { item_id, count, spell4_id: crate::bag_window::use_spell(units, &data, def) };
+    Some(Builtin { spell4_id: None, icon: def.icon.clone(), item: Some(item) })
+}
+
+/// The gadget's (`FUN_14077e150`) or the potion's (`FUN_14077fce0`) refresh: it takes the gadget worn or the potion
+/// shortcut's item (`world + 0x7f70`). The gadget's icon is the default one while none is worn; an item without an icon
+/// leaves the one there is.
+fn refresh_item(lua: &Lua, units: &Units, id: usize) {
+    let item_id = if id == GADGET { units.worn_gadget() } else { units.shortcut_potion.get() };
+    let shown = item_shortcut(lua, units, item_id).filter(|_| item_id != 0);
+    let mut bar = units.gc_bar.borrow_mut();
+    bar.items[usize::from(id == POTION)] = shown.as_ref().and_then(|s| s.item);
+    match shown {
+        Some(s) if !s.icon.is_empty() => bar.icon[id] = s.icon,
+        None if id == GADGET => bar.icon[id] = DEFAULT_ICON.to_owned(),
+        _ => {}
+    }
+}
+
+/// Refreshes the item shortcut of `item_id` in a shortcut bar. The client builds none of an item without a spell
+/// (`FUN_1403c1bf0`).
+pub(crate) fn refresh_bar_item(lua: &Lua, units: &Units, item_id: u32) {
+    let shown = item_shortcut(lua, units, item_id).filter(|s| s.item.is_some_and(|i| i.spell4_id.is_some()));
+    let mut items = units.bar_items.borrow_mut();
+    match shown {
+        Some(s) => _ = items.insert(item_id, s),
+        None => _ = items.remove(&item_id),
     }
 }
 
@@ -401,16 +446,31 @@ mod tests {
     }
 
     #[test]
-    fn the_potion_shows_its_item_while_held() {
+    fn the_gadget_is_the_one_worn() {
+        let (lua, u) = (Lua::new(), units());
+        let def = ItemDef { icon: "IconSprites:Icon_Gadget".to_owned(), ..Default::default() };
+        lua.set_app_data(Rc::new(ItemData { items: HashMap::from([(POTION_ITEM, def)]), ..Default::default() }));
+        add_item(&u, 1, 0, POTION_ITEM);
+        assert_eq!((icon(&lua, &u, 0).as_str(), u.gc_bar(0).unwrap().item), (DEFAULT_ICON, None));
+        add_item(&u, 0, 11, POTION_ITEM);
+        assert_eq!(icon(&lua, &u, 0), "IconSprites:Icon_Gadget");
+        assert_eq!(u.gc_bar(0).unwrap().item.map(|i| i.item_id), Some(POTION_ITEM));
+    }
+
+    #[test]
+    fn the_potion_shows_its_item_and_how_many() {
         let (lua, u) = (Lua::new(), units());
         let def = ItemDef { icon: "IconSprites:Icon_Potion".to_owned(), ..Default::default() };
         lua.set_app_data(Rc::new(ItemData { items: HashMap::from([(POTION_ITEM, def)]), ..Default::default() }));
         u.shortcut_potion.set(POTION_ITEM);
-        assert_eq!(icon(&lua, &u, 27), DEFAULT_ICON, "none held");
+        let shown = |count| Some(ItemShown { item_id: POTION_ITEM, count, spell4_id: None });
+        assert_eq!(icon(&lua, &u, 27), "IconSprites:Icon_Potion");
+        assert_eq!(u.gc_bar(27).unwrap().item, shown(0));
         add_item(&u, 1, 0, POTION_ITEM);
         assert_eq!(icon(&lua, &u, 27), "IconSprites:Icon_Potion");
         assert_eq!(u.gc_bar(27).unwrap().spell4_id, None);
-        assert_eq!(u.gc_bar(27).unwrap().item, Some(ItemShown { count: 1, spell4_id: None }));
+        assert_eq!(u.gc_bar(27).unwrap().item, shown(1));
+        assert_eq!([0, 1, 7].map(|n| shown(n).unwrap().count_text()), ["0", "", "7"]);
         assert_eq!(u.gc_bar(26).unwrap().item, None);
     }
 }

@@ -243,6 +243,8 @@ pub struct ShortcutState {
     pub off_cooldown_at: Option<f64>,
     /// When a cast of it was cut short (`+0x800`).
     pub interrupted_at: Option<f64>,
+    /// When using it was refused, for which it shakes (`+0xa4`).
+    pub refused_at: Option<f64>,
 }
 
 impl Default for ShortcutState {
@@ -259,6 +261,7 @@ impl Default for ShortcutState {
             ready_at: None,
             off_cooldown_at: None,
             interrupted_at: None,
+            refused_at: None,
         }
     }
 }

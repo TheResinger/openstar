@@ -59,6 +59,9 @@ pub const BARS: usize = 9;
 pub const SLOTS: usize = 12;
 /// `ActionBarShortcutSet.tbl` row slots: (`shortcutTypeNN`, `objectIdNN`).
 pub type ShortcutSetRow = [(u32, u32); SLOTS];
+/// The shortcut types of an item (`Item2` id) and a macro.
+pub(crate) const ITEM: u32 = 1;
+pub(crate) const MACRO: u32 = 2;
 /// The shortcut types of a spell: the player's, the ridden vehicle's and a unit's.
 pub(crate) const PLAYER_SPELL: u32 = 6;
 pub(crate) const VEHICLE_SPELL: u32 = 7;
@@ -70,6 +73,8 @@ pub(crate) const PET_COMMAND: u32 = 12;
 pub(crate) const GAME_COMMAND: u32 = 3;
 /// The icons of the pet commands (`FUN_1405c7de0`): attack, stop, dismiss.
 const PET_COMMAND_ICONS: [&str; 3] = ["Icon_PowerSlash", "Icon_SkillMisc_UI_misc_dshbck", "Icon_SkillMisc_UI_ss_recharge"];
+/// The `LocalizedText` ids of their names (`FUN_1405c6000`).
+pub const PET_COMMAND_TEXTS: [u32; 3] = [0x37f82, 0x38acd, 0x38ace];
 /// The pet command that dismisses (`Icon_SkillMisc_UI_ss_recharge`).
 const DISMISS_COMMAND: u32 = 2;
 /// The `Spell4` tag of a vanity pet.
@@ -131,10 +136,12 @@ pub struct PetState {
     summon_limit: Option<SendLimit>,
 }
 
-/// `FUN_1403c1bf0` for the fields kept here: `None` for type 0 and for a unit pet command past 2.
+/// `FUN_1403c1bf0` for the fields kept here: `None` for type 0, for the types the client builds no shortcut of in a bar (5,
+/// 8 and a context spell's 9), and for a unit pet command past 2. An item without a spell and a macro that is not there have
+/// none either, which shows when the button looks for them ([`Units::button_shortcut`]).
 fn build_slot(kind: u32, object: u32, unit: u32) -> Option<Slot> {
     match kind {
-        0 => None,
+        0 | 5 | 8 | 9 => None,
         UNIT_PET_COMMAND if object > 2 => None,
         UNIT_SPELL | UNIT_PET_COMMAND => Some(Slot { kind, object, unit }),
         _ => Some(Slot { kind, object, unit: 0 }),
