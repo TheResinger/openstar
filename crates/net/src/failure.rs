@@ -137,6 +137,20 @@ impl Failure {
         Failure::event(event::LOST, detail)
     }
 
+    /// Platform event 0x18: the STS server ended the account's session (`FUN_1400b3bb0`). Every screen shows these
+    /// (`FUN_140037220`, `FUN_140021380`, in the world `FUN_1403ec5a0`).
+    pub(crate) fn kicked(reason: u32) -> Failure {
+        let text_id = match reason {
+            0 => 0x62f72,
+            1 => 0x62f73,
+            // "Another client has tried to log in with this account".
+            2 => 0x62f75,
+            3 => 0x62f76,
+            _ => UNKNOWN_ERROR,
+        };
+        Failure::new(text_id, format!("logged out by the STS server (reason {reason})"))
+    }
+
     /// `LoginFinish` asked for an authentication the client has no form for.
     pub(crate) fn auth_type(auth_type: u32) -> Failure {
         Failure::event(event::BAD_AUTH_TYPE, format!("STS asks for authentication type {auth_type}"))
@@ -265,6 +279,12 @@ mod tests {
         // These end the session whatever the message asks for.
         assert_eq!(Failure::left_world(true, 7).map(text), Some(0xa638e));
         assert_eq!(text(Failure::logged_out(3)), 0x99e58);
+    }
+
+    #[test]
+    fn being_kicked() {
+        let texts = [0, 1, 2, 3, 4].map(|reason| text(Failure::kicked(reason)));
+        assert_eq!(texts, [0x62f72, 0x62f73, 0x62f75, 0x62f76, UNKNOWN_ERROR]);
     }
 
     #[test]

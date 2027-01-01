@@ -16,6 +16,9 @@
 //!    used from before. `POST /Auth/VerifySecondaryAuth` answers either, and `LoginFinish` goes out again.
 //! 6. `POST /Auth/RequestGameToken` — reply `<Token>` is a GUID; its 16 bytes
 //!    (`UuidFromStringA` memory order) are 0x0592's `guid_b`.
+//!
+//! The connection then stays open for as long as the session lasts ([`SignIn::poll`]): the server says on it, with
+//! `POST /Presence/UserLogout`, that the account was kicked or that another client signed in to it.
 
 use base64::Engine as _;
 use openstar_protocol::{game_token_from_guid, srp6_respond, Rc4};
@@ -57,9 +60,20 @@ const AUTH_IP: u32 = 8;
 /// The client pings the STS server this often while it waits (`_STS.md`).
 pub(crate) const PING_INTERVAL: Duration = Duration::from_secs(30);
 
-/// A sign-in under way.
+/// What the connection brought since the last [`SignIn::poll`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Polled {
+    Quiet,
+    /// The server ended the account's session.
+    Kicked(Failure),
+    /// The connection is gone.
+    Lost(Failure),
+}
+
+/// A sign-in under way, or done and kept for what the server says later.
 pub struct SignIn {
     client: StsClient,
+    last_ping: Instant,
     /// The verification asked for, if any.
     wants: Option<u32>,
 }
@@ -115,7 +129,7 @@ impl SignIn {
         // The KeyData reply was the last plaintext message; everything after is RC4.
         client.arm_rc4(&srp.key);
 
-        let mut sign_in = SignIn { client, wants: None };
+        let mut sign_in = SignIn { client, last_ping: Instant::now(), wants: None };
         let step = sign_in.finish(None, log)?;
         Ok((sign_in, step))
     }
@@ -178,7 +192,25 @@ impl SignIn {
 
     /// `/Sts/Ping`, no reply.
     pub fn ping(&mut self) -> Result<(), Failure> {
+        self.last_ping = Instant::now();
         self.client.send_raw("POST /Sts/Ping STS/1.0\r\nl:0\r\n\r\n".to_owned())
+    }
+
+    /// Ping when it is time to, and take what the server sent, without waiting for it.
+    pub(crate) fn poll(&mut self) -> Polled {
+        if self.last_ping.elapsed() >= PING_INTERVAL {
+            if let Err(e) = self.ping() {
+                return Polled::Lost(e);
+            }
+        }
+        // What came right before the connection closed still counts.
+        let received = self.client.receive_ready();
+        match (self.client.take_kick(), received) {
+            (Err(e), _) => Polled::Lost(e),
+            (Ok(Some(reason)), _) => Polled::Kicked(Failure::kicked(reason)),
+            (Ok(None), Err(e)) => Polled::Lost(e),
+            (Ok(None), Ok(())) => Polled::Quiet,
+        }
     }
 }
 
@@ -249,54 +281,117 @@ impl StsClient {
     fn read_reply(&mut self, phase: Phase) -> Result<(u16, String), Failure> {
         let start = Instant::now();
         loop {
-            if let Some(reply) = self.try_parse().map_err(|e| Failure::sts_reply(e.to_string()))? {
-                return Ok(reply);
+            while let Some(m) = self.next_message()? {
+                if let Some(reason) = m.kick_reason() {
+                    return Err(Failure::kicked(reason));
+                }
+                if !m.is_request() {
+                    return Ok((m.status()?, m.body));
+                }
+                log::debug!("STS: {:?} ignored", m.start_line);
             }
             if start.elapsed() > self.deadline {
                 return Err(Failure::sts(phase, TIMED_OUT));
             }
-            let mut buf = [0u8; 4096];
-            match self.stream.read(&mut buf) {
-                Ok(0) => return Err(Failure::sts_lost("STS connection closed by server".into())),
-                Ok(n) => {
-                    let mut chunk = buf[..n].to_vec();
-                    // RC4 is a stream cipher: decrypt each chunk exactly once on
-                    // arrival so the plaintext buffer stays consistent.
-                    if let Some(rc4) = self.rc4_in.as_mut() {
-                        rc4.apply(&mut chunk);
-                    }
-                    self.plain.extend_from_slice(&chunk);
-                }
-                Err(e) if is_timeout(&e) => continue,
-                Err(e) => return Err(Failure::sts_lost(format!("STS: {e}"))),
-            }
+            self.receive()?;
         }
     }
 
-    /// Try to split one complete STS response out of the plaintext buffer.
-    fn try_parse(&mut self) -> anyhow::Result<Option<(u16, String)>> {
-        let Some(hdr_end) = find_subslice(&self.plain, b"\r\n\r\n") else {
-            return Ok(None);
+    /// Read once. `Ok(false)`: nothing came within the socket's read timeout.
+    fn receive(&mut self) -> Result<bool, Failure> {
+        let mut buf = [0u8; 4096];
+        match self.stream.read(&mut buf) {
+            Ok(0) => Err(Failure::sts_lost("STS connection closed by server".into())),
+            Ok(n) => {
+                // RC4 is a stream cipher: decrypt each chunk exactly once on
+                // arrival so the plaintext buffer stays consistent.
+                if let Some(rc4) = self.rc4_in.as_mut() {
+                    rc4.apply(&mut buf[..n]);
+                }
+                self.plain.extend_from_slice(&buf[..n]);
+                Ok(true)
+            }
+            Err(e) if is_timeout(&e) => Ok(false),
+            Err(e) => Err(Failure::sts_lost(format!("STS: {e}"))),
+        }
+    }
+
+    /// Read what is there already.
+    fn receive_ready(&mut self) -> Result<(), Failure> {
+        let lost = |e: std::io::Error| Failure::sts_lost(format!("STS: {e}"));
+        self.stream.set_nonblocking(true).map_err(lost)?;
+        let received = loop {
+            match self.receive() {
+                Ok(true) => {}
+                Ok(false) => break Ok(()),
+                Err(e) => break Err(e),
+            }
         };
-        let head = String::from_utf8_lossy(&self.plain[..hdr_end]).to_string();
+        self.stream.set_nonblocking(false).map_err(lost)?;
+        received
+    }
+
+    /// Go through the messages received, up to one that ends the account's session: its reason.
+    fn take_kick(&mut self) -> Result<Option<u32>, Failure> {
+        while let Some(m) = self.next_message()? {
+            if let Some(reason) = m.kick_reason() {
+                return Ok(Some(reason));
+            }
+            log::debug!("STS: {:?} ignored", m.start_line);
+        }
+        Ok(None)
+    }
+
+    /// Split one complete STS message off the plaintext buffer.
+    fn next_message(&mut self) -> Result<Option<StsMessage>, Failure> {
+        let Some((message, len)) = StsMessage::parse(&self.plain) else { return Ok(None) };
+        self.plain.drain(..len);
+        Ok(Some(message))
+    }
+}
+
+/// A reply, or a request of the server's own.
+struct StsMessage {
+    start_line: String,
+    body: String,
+}
+
+impl StsMessage {
+    /// The first message in `bytes` and its length there; `None` until it has arrived whole.
+    fn parse(bytes: &[u8]) -> Option<(StsMessage, usize)> {
+        let hdr_end = find_subslice(bytes, b"\r\n\r\n")?;
+        let head = String::from_utf8_lossy(&bytes[..hdr_end]);
         let mut lines = head.split("\r\n");
-        let status_line = lines.next().unwrap_or("");
-        // "STS/1.0 200  OK" — the status code is the first all-digit field.
-        let status = status_line
-            .split_whitespace()
-            .find_map(|t| t.parse::<u16>().ok())
-            .ok_or_else(|| anyhow::anyhow!("bad STS status line: {status_line:?}"))?;
-        let content_len = lines
+        let start_line = lines.next().unwrap_or("").to_owned();
+        let body_len = lines
             .find_map(|l| l.strip_prefix("l:").and_then(|v| v.trim().parse::<usize>().ok()))
             .unwrap_or(0);
-
         let body_start = hdr_end + 4;
-        if self.plain.len() < body_start + content_len {
-            return Ok(None); // body not fully arrived yet
+        let end = body_start.checked_add(body_len)?;
+        let body = String::from_utf8_lossy(bytes.get(body_start..end)?).into_owned();
+        Some((StsMessage { start_line, body }, end))
+    }
+
+    fn is_request(&self) -> bool {
+        self.start_line.starts_with("POST ")
+    }
+
+    /// "STS/1.0 200  OK": the status code is the first all-digit field.
+    fn status(&self) -> Result<u16, Failure> {
+        let status = self.start_line.split_whitespace().find_map(|t| t.parse().ok());
+        status.ok_or_else(|| Failure::sts_reply(format!("bad STS status line: {:?}", self.start_line)))
+    }
+
+    /// The `Reason` of a `/Presence/UserLogout` (`StsConnLib64.MT.dll` `0x180002c90`, read at `0x180008460`, which
+    /// drops one without `UserId` or `Reason`).
+    fn kick_reason(&self) -> Option<u32> {
+        let path = self.start_line.strip_prefix("POST ")?.split_whitespace().next()?;
+        if !path.eq_ignore_ascii_case("/Presence/UserLogout") {
+            return None;
         }
-        let body = String::from_utf8_lossy(&self.plain[body_start..body_start + content_len]).to_string();
-        self.plain.drain(..body_start + content_len);
-        Ok(Some((status, body)))
+        extract_tag(&self.body, "UserId")?;
+        // A reason that is no number is an unknown one.
+        Some(extract_tag(&self.body, "Reason")?.trim().parse().unwrap_or(u32::MAX))
     }
 }
 
@@ -347,7 +442,7 @@ fn extract_attr(xml: &str, attr: &str) -> Option<String> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     #[test]
@@ -369,6 +464,72 @@ mod tests {
             extract_attr("<Error code=\"3002\" server=\"0\"/>", "code").as_deref(),
             Some("3002")
         );
+    }
+
+    /// A signed-in connection, and the server's end of it.
+    pub(crate) fn signed_in() -> (SignIn, TcpStream) {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let stream = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let (server, _) = listener.accept().unwrap();
+        let mut client = StsClient::new(stream, Duration::from_secs(1));
+        client.arm_rc4(b"key");
+        (SignIn { client, last_ping: Instant::now(), wants: None }, server)
+    }
+
+    /// What the server of [`signed_in`] sends to end the session, after a message of no interest.
+    pub(crate) fn user_logout(reason: u32) -> Vec<u8> {
+        let body = format!("<Request>\n<UserId>A</UserId>\n<Reason>{reason}</Reason>\n</Request>\n");
+        let mut bytes = format!(
+            "POST /Friend/NotifyFriend STS/1.0\r\nl:0\r\n\r\nPOST /Presence/UserLogout STS/1.0\r\nl:{}\r\n\r\n{body}",
+            body.len()
+        )
+        .into_bytes();
+        Rc4::new(b"key").apply(&mut bytes);
+        bytes
+    }
+
+    /// Poll until the connection has something to say.
+    fn poll_until_told(sign_in: &mut SignIn) -> Polled {
+        let start = Instant::now();
+        loop {
+            match sign_in.poll() {
+                Polled::Quiet if start.elapsed() < Duration::from_secs(5) => std::thread::sleep(Duration::from_millis(1)),
+                other => return other,
+            }
+        }
+    }
+
+    #[test]
+    fn another_client_signing_in_ends_the_session() {
+        let (mut sign_in, mut server) = signed_in();
+        assert_eq!(sign_in.poll(), Polled::Quiet);
+        let bytes = user_logout(2);
+        // In two pieces, and with the connection closed right after.
+        let (first, second) = bytes.split_at(60);
+        server.write_all(first).unwrap();
+        assert_eq!(sign_in.poll(), Polled::Quiet);
+        server.write_all(second).unwrap();
+        drop(server);
+        assert_eq!(poll_until_told(&mut sign_in), Polled::Kicked(Failure::kicked(2)));
+    }
+
+    #[test]
+    fn a_closed_connection_is_lost() {
+        let (mut sign_in, server) = signed_in();
+        drop(server);
+        assert!(matches!(poll_until_told(&mut sign_in), Polled::Lost(_)));
+    }
+
+    #[test]
+    fn a_logout_needs_its_user_and_reason() {
+        let reason = |line: &str, body: &str| {
+            StsMessage { start_line: line.into(), body: body.into() }.kick_reason()
+        };
+        let logout = "POST /Presence/UserLogout STS/1.0";
+        assert_eq!(reason(logout, "<R><UserId>A</UserId><Reason>0</Reason></R>"), Some(0));
+        assert_eq!(reason(logout, "<R><Reason>2</Reason></R>"), None);
+        assert_eq!(reason(logout, "<R><UserId>A</UserId></R>"), None);
+        assert_eq!(reason("STS/1.0 200 OK", "<R><UserId>A</UserId><Reason>2</Reason></R>"), None);
     }
 
     #[test]
