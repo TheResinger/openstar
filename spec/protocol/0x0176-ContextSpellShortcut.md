@@ -37,7 +37,7 @@ the field's offset in the client's in-memory struct, which is how the codec addr
   - `2` (`QuestObjective`): fires `ContractObjectiveUpdated` when `(Quest2.flags & 0x80000) != 0`, else `QuestObjectiveUpdated(idQuest, index of that objective)` (`Quest:GetSpell(nObjective)` `FUN_140668cc0` — returns `nil` while quest state is `2 Achieved`; `ContentType="TSQOBar"`).
   - `3` (`PublicEventObjective`) & `4` (`Challenge`): no owner-refresh branch in `FUN_1403b9fb0` (`PublicEventTracker.lua:894` subscribes to `AddSpellShortcut` / `RemoveSpellShortcut` and queries `PublicEventObjective:GetSpell()` `FUN_14068dc10`, `ContentType="TSPEOBar"`; `ChallengeTracker.lua:476` binds `SetContentId(clgChallenge)` for `ChallengeType_Ability`, `ContentType="TSCBar"`).
 - Adding with owner type 1 or 2 plays UI sound 0x7E.
-- `CastObjectiveAbility` (`0x30`, default `'T'`, `FUN_14039b930(world, 0x1e)`) casts `owner_type` `1..4` in three priority passes: (1) valid unit-targeted spells (`(castMethod & ~4) != 0`), (2) self/reticle spells on `owner_type` `3..4` or **tracked** quests (`(active_quest + 0x6c) & 2 != 0`, `FUN_14054f480`), (3) untracked quest self/reticle spells. `PathAction` (`0x23`, `FUN_14056f9f0`) calls `FUN_14039b930(world, 0x01)` (`owner_type == 0` only).
+- `CastObjectiveAbility` (`0x30`, default `'T'`, `FUN_14039b930(world, 0x1e)`) casts `owner_type` `1..4` in three priority passes: (1) valid unit-targeted spells (`(targetType & ~4) != 0`), (2) self/reticle spells on `owner_type` `3..4` or **tracked** quests (`(active_quest + 0x6c) & 2 != 0`, `FUN_14054f480`), (3) untracked quest self/reticle spells. `PathAction` (`0x23`, `FUN_14056f9f0`) calls `FUN_14039b930(world, 0x01)` (`owner_type == 0` only).
 
 ## Sending the shortcut from the server
 

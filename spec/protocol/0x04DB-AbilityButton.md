@@ -52,7 +52,7 @@ Types: `bits` = unsigned value of that many bits, LSB first in the stream; `bool
     sent `0x04DB` `pressed = 1`. The test server answered with the slot's spell cast ([rig]).
   - On button-up (`param_2 == 3`), `FUN_1405c9900` calls `FUN_1403bd8b0`, which sends `0x04DB` with `pressed = 0` and removes `spell4_base_id` from `world + 0x6368` when `spell.holdToContinueCasting` (`0x140c45e50`) is enabled.
 - **When `0x009A` / `0x009B` is sent instead of `0x04DB` ([code]):**
-  - Ground-reticle spells (`spell + 0x7c == 4`) delegate to `FUN_1403bd6d0` -> `0x009A` / `0x009B`.
+  - Ground-reticle spells (`targetType`, `spell + 0x7c == 4`) delegate to `FUN_1403bd6d0`: the first press arms the reticle, the second sends `0x009B`. The release (`FUN_1403bd8b0`) cancels an armed reticle once it passes the debounce ([ground-reticle.md](../rules/ground-reticle.md)).
   - Spells whose 5-int property list (`+0x198`, tested by `FUN_1403d8c10`) contains `3`, `4`, `5`, or `10`.
   - Any ability when `spell.holdToContinueCasting` is off (cast on `param_2 == 0` activate via `FUN_1403bd6d0`, or `FUN_1403bdb90` for press-hold / charge-release kinds `{2, 7}`).
   - Pressing the `RecallBind` keybind (`0x1404d85ef`), which invokes `slot->vt+0x40(slot, 0)` directly (`param_2 == 0` with prior state `!= 2`), routing straight to `FUN_1403bd6d0` -> `0x009A`.

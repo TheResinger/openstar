@@ -361,7 +361,7 @@ impl UserData for LuaPublicEvent {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct LuaPublicEventObjective(pub u32);
 
-fn objective_of(v: &Value) -> Option<LuaPublicEventObjective> {
+pub(crate) fn objective_of(v: &Value) -> Option<LuaPublicEventObjective> {
     let Value::UserData(ud) = v else { return None };
     ud.borrow::<LuaPublicEventObjective>().ok().map(|o| *o)
 }

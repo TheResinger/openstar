@@ -28,6 +28,8 @@ pub struct AutoLookSettings {
     pub combat: bool,
     /// `mouseLookWhileUI`: also while a window wants the mouse.
     pub ui: bool,
+    /// `mouseLookWhilePositionalAOESpell`: also while a ground spell waits for its place.
+    pub placing: bool,
 }
 
 impl AutoLookSettings {
@@ -43,6 +45,8 @@ impl AutoLookSettings {
 pub struct AutoLook {
     /// A window wants the mouse (`+0`).
     interrupted: bool,
+    /// A ground reticle is armed (`FUN_1403a1600`).
+    placing: bool,
     /// What the player does asks for it (`+4`).
     due: bool,
     /// ExplicitMouseLook has it off until it is pressed again (`+8`).
@@ -62,9 +66,14 @@ impl AutoLook {
         }
     }
 
+    /// Whether a ground spell waits for its place this frame.
+    pub fn set_placing(&mut self, placing: bool) {
+        self.placing = placing;
+    }
+
     /// Whether it is on (`FUN_14055a260`), the game having the keys.
     pub fn is_on(&self, set: &AutoLookSettings) -> bool {
-        !self.held_off && (set.ui || !self.interrupted) && !self.off && self.due
+        !self.held_off && (set.ui || !self.interrupted) && (set.placing || !self.placing) && !self.off && self.due
     }
 
     /// ExplicitMouseLook (118): off if it is on, and no longer off if it was.
@@ -120,6 +129,9 @@ mod tests {
         let ui = AutoLookSettings { ui: true, ..set };
         auto.update(&ui, true, true, true, false);
         assert!(auto.is_on(&ui));
+        // A ground spell's place is picked with the mouse.
+        auto.set_placing(true);
+        assert!(!auto.is_on(&ui) && auto.is_on(&AutoLookSettings { placing: true, ..ui }));
         // Standing alone leaves the turn keys to turn.
         let idle = AutoLookSettings { idle: true, ..Default::default() };
         assert!(idle.keys_turn(true) && !set.keys_turn(false));

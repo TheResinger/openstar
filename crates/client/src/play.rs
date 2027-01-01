@@ -201,7 +201,7 @@ impl Default for PlaySettings {
 impl PlaySettings {
     /// The variables a change of which is read again.
     pub fn affected_by(name: &str) -> bool {
-        const NAMES: [&str; 15] = [
+        const NAMES: [&str; 16] = [
             "camera.fovY",
             "camera.distanceMax",
             "camera.invertMouse",
@@ -212,6 +212,7 @@ impl PlaySettings {
             "player.mouseLookWhileMoving",
             "player.mouseLookWhileCombat",
             "player.mouseLookWhileUI",
+            "player.mouseLookWhilePositionalAOESpell",
             "player.turningSpeedKeyboard",
             "player.turningSpeedMouse",
             "player.moveSpeed",
@@ -237,6 +238,7 @@ impl PlaySettings {
                 moving: on("player.mouseLookWhileMoving"),
                 combat: on("player.mouseLookWhileCombat"),
                 ui: on("player.mouseLookWhileUI"),
+                placing: on("player.mouseLookWhilePositionalAOESpell"),
             },
             camera: CameraSettings {
                 fov_y_deg: num("camera.fovY", d.camera.fov_y_deg),
@@ -832,6 +834,13 @@ fn ray_meets(world: &impl crate::collision::TriangleSource, (near, far): (Vec3, 
     crate::collision::sweep_sphere(world, 0.02, near, to).map(|t| near.lerp(to, t).to_array())
 }
 
+/// Whether a figure of hit radius `radius` standing at `from` sees the place `to` (`FUN_14047d830`): from eyes 2 m up, or
+/// the radius when that is more, to the place or a metre over it.
+fn sees_place(world: &impl crate::collision::TriangleSource, from: Vec3, radius: f32, to: Vec3) -> bool {
+    let eye = from + Vec3::Y * radius.max(2.0);
+    [to, to + Vec3::Y].iter().any(|&p| crate::collision::sweep_sphere(world, 0.01, eye, p).is_none())
+}
+
 /// The world as the text floaters see it, through this frame's camera.
 pub struct FloaterView<'a> {
     scene: &'a crate::scene::Scene,
@@ -1272,6 +1281,28 @@ impl WorldSession {
         self.cursor_ray.get().and_then(|ray| ray_meets(&world, ray))
     }
 
+    /// The place of the armed ground reticle under the mouse, on a screen of `size` pixels, told to `units`, and what to
+    /// draw there (`FUN_14053a210`, `spec/rules/ground-reticle.md`); nothing is drawn while the mouse is on the sky.
+    ///
+    /// The ray and the sight (flags 0x4041) meet what a mover collides with: the ground, the props' collision meshes and the
+    /// units that collide, which are doors here; a unit one walks through stops neither.
+    fn aim_reticle(&self, units: &Units, size: (f32, f32)) -> Option<crate::telegraph::Reticle> {
+        /// How far along the ray to the ground the place is.
+        const SHORT_OF: f32 = 0.99;
+        let armed = units.ground_reticle()?;
+        let world = WorldTriangles { areas: &self.areas, props: &self.collision };
+        let place = self.cursor.and_then(|(x, y)| {
+            let (near, far) = screen_ray(&self.camera(), (x as f32, y as f32), size);
+            Some(near.lerp(Vec3::from_array(ray_meets(&world, (near, far))?), SHORT_OF))
+        });
+        units.set_ground_place(place.map(|at| openstar_lua::ground_reticle::GroundPlace {
+            at: at.to_array(),
+            in_sight: sees_place(&world, self.position, crate::telegraph::HIT_RADIUS, at),
+        }));
+        let valid = units.ground_place_valid();
+        place.map(|at| crate::telegraph::Reticle { spell4_id: armed.spell4_id, at, yaw: self.yaw, valid })
+    }
+
     /// Outline the unit `units` marks this frame (`spec/rules/unit-highlight.md`), once its mouse-over unit is set; none
     /// while the mouse is over a window (`over_window`) or the world loads.
     pub fn mark_unit(&mut self, units: &Units, over_window: bool, scene: &mut Scene) {
@@ -1384,14 +1415,14 @@ impl WorldSession {
 
     /// Automatic mouse mode this frame (`FUN_14055a3f0`, `FUN_14055a260`), and the mouse with it.
     ///
-    /// **PROVISIONAL**: `player.mouseLookWhilePositionalAOESpell` has nothing to hold off, as no spell waits for its place
-    /// to be picked here; what else holds it off (`0x140c659f0`) was not followed; and a passenger's vehicle does not
+    /// **PROVISIONAL**: what else holds it off (`0x140c659f0`) was not followed; and a passenger's vehicle does not
     /// count as moving.
     fn look_by_itself(&mut self, units: &openstar_lua::Units, input: &KeyBindings, locked: bool) {
         let set = self.settings.auto_look;
         let moving = self.state & 0x2 != 0;
         let focused = self.focused || self.driven;
         self.auto_look.update(&set, self.interrupted, focused, moving, self.in_combat(units));
+        self.auto_look.set_placing(units.ground_reticle().is_some());
         let on = focused && !self.covered && !locked && !self.loading && self.auto_look.is_on(&set);
         if on != self.auto_looks {
             log::debug!("automatic mouse mode {}", if on { "on" } else { "off" });
@@ -1781,6 +1812,7 @@ impl WorldSession {
         self.send_zone(net, units);
         let _scene_span = crate::frame_profile::span("tick: scene");
         let aspect = gfx.aspect();
+        let screen = (gfx.height() * aspect, gfx.height());
         if let Some(scene) = gfx.scene_mut() {
             let span = crate::frame_profile::span("  scene: player");
             scene.set_world_camera(self.camera());
@@ -2134,6 +2166,8 @@ impl WorldSession {
             }
             drop(span);
             let span = crate::frame_profile::span("  scene: telegraphs");
+            let reticle = units.and_then(|u| self.aim_reticle(u, screen));
+            self.telegraphs.set_reticle(reticle);
             let draws = self.telegraphs.tick(units.filter(|_| !self.offline), &stage, self.casts.take_demo_step());
             scene.set_telegraphs(draws, self.telegraphs.settings.style);
             drop(span);

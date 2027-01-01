@@ -30,7 +30,10 @@ The chain from a physical key to an input action follows the client and uses the
 5. **Actions with an effect:**
    - The action bar keys 49–96 press the slot's shortcut in the current action set
      ([action_bar.rs](../crates/lua/src/action_bar.rs)). It sends 0x04DB AbilityButton on the press and the release,
-     or 0x009A CastAbilitySlot for reticle and tagged spells, through the client's per-ability debounce. The headless
+     or 0x009A CastAbilitySlot for tagged spells, through the client's per-ability debounce. A ground spell's first
+     press shows its circle under the mouse; a second press or a click casts there (0x009B), and Escape, or letting go of a
+     key held longer than 200 ms, gives it up ([ground_reticle.rs](../crates/lua/src/ground_reticle.rs),
+     `spec/rules/ground-reticle.md`). The headless
      `bar <slot>` command takes the same path. A click on an ActionBarButton activates its shortcut too
      (`spec/rules/action-bar-button.md` §5); of the built-in shortcuts those of `Units::activate_builtin` are built.
    - CastInnateAbility (123) does the same for the class innate's ability (`Units::innate_key`, the headless
@@ -73,10 +76,10 @@ The chain from a physical key to an input action follows the client and uses the
      `ClearOnEscape`, as the chat's input has, it is emptied, and it raises `EditBoxEscape` and `WindowKeyEscape`.
      The stock chat addon handles neither, so letting go is the control's. **PROVISIONAL**: the client's edit box was
      not read for what it does with the key itself.
-     With no edit box focused, every shown escapable window closes, cancelling an open trade. Failing that, the
+     With no edit box focused, an armed ground reticle goes and that is all. Failing that, every shown escapable window closes, cancelling an open trade. Failing that, the
      player's cast is cancelled (0x0801 with reason 6), else the target is cleared (0x0185), else the housing decor
-     being edited is given up, else the press opens the Options screen. The modal state, the pending state at
-     `world + 0x6ce8` and the `world + 0x6648` step are not modelled.
+     being edited is given up, else the press opens the Options screen. The modal state and the `world + 0x6648` step are
+     not modelled.
    - Targeting (10, 11, 13–23, 176, 177) follows the listener (§6.10.4, [targeting.rs](../crates/lua/src/targeting.rs)).
      The window client picks the unit under the cursor each frame, which `GameLib.GetMouseOverUnit` returns and
      `MouseOverUnitChanged` reports, and sets the context bits from it, the target and the player's motion. A left
@@ -87,7 +90,7 @@ The chain from a physical key to an input action follows the client and uses the
      `TargetUnitChanged` to the addons.
    - CastObjectiveAbility (48) casts, as the key comes up, what the quests, objectives, public event objectives and
      challenges offer (`Units::objective_key`, `FUN_14039b930(world, 0x1e)`): a spell with a target first, and one of a
-     quest that is not tracked last. A ground reticle is not shown: such a spell is cast where the player stands.
+     quest that is not tracked last. No ground reticle is armed for one: a spell for the ground is cast where the player stands.
    - The Stun Breakout keys (200–203) break out of a stun when tapped as the prompt asks
      ([stun_breakout.rs](../crates/lua/src/stun_breakout.rs), `spec/rules/stun-breakout.md`).
    - VacuumLoot (34) asks for the loot around the player (0x01AD) while there is some to vacuum

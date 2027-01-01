@@ -129,14 +129,15 @@ In WildStar, `TelegraphDamage.tbl` holds **both** visual ground telegraphs and i
 
 ```c
 bool ShouldClientDrawTelegraph(const TelegraphDamageRow *row, int cast_state /* cast+0x150 */) {
-    if ((row->telegraphDamageFlags & 0x140) != 0) return false; // 0x40 or 0x100 = server-only hit volume!
+    if ((row->telegraphDamageFlags & 0x140) != 0) return false; // 0x40 = server-only hit volume, 0x100 = ground reticle
     if (cast_state == 2) return (row->displayFlags & 0x04) != 0; // 0x07FF / 0x07FD casting stage
     if (cast_state == 3) return (row->displayFlags & 0x08) != 0; // 0x07F4 executing stage
     return false;
 }
 ```
 
-- **Server-only hit geometry (`(telegraphDamageFlags & 0x140) != 0` or `displayFlags == 0`):** Unconditionally skipped by the client (`FUN_140542d90` returns `0`). Encounter designers author one or two smooth composite visual rows (`displayFlags = 0x0C` or `0x0E`, `(flags & 0x140) == 0`) alongside multiple discrete per-phase hit-box rows (`flags = 0x40`, `displayFlags = 0`) `[code][table]`.
+- **Reticle rows (`telegraphDamageFlags & 0x100`, not `& 0x40`):** never drawn by a cast; `FUN_14053a210` draws them under the mouse while the spell waits for its place ([ground-reticle.md](ground-reticle.md)) `[code]`.
+- **Server-only hit geometry (`(telegraphDamageFlags & 0x40) != 0` or `displayFlags == 0`):** Unconditionally skipped by a cast's telegraphs (`FUN_140542d90` returns `0`). Encounter designers author one or two smooth composite visual rows (`displayFlags = 0x0C` or `0x0E`, `(flags & 0x140) == 0`) alongside multiple discrete per-phase hit-box rows (`flags = 0x40`, `displayFlags = 0`) `[code][table]`.
 - **Viewer filter (`displayFlags & 0x03` in `FUN_140546e60` at `0x140546fe8..0x140547052`):** If `(displayFlags & 0x03) == 0x01`, only the caster's own client renders the telegraph; if `(displayFlags & 0x03) == 0x02`, only viewers other than the caster render it; if `(displayFlags & 0x03) == 0x03` or `0x00`, both render it (subject to user telegraph options) `[code][table]`.
 
 ### 2.3 Sub-Cast Scheduling, Phase-Relative Timing (`0x2000`) & Stage Cleanup `[code][table]`
@@ -230,7 +231,7 @@ In Stormtalon's Lair, **Blade-Wind the Invoker** casts *Thunder Cross* (`Spell4 
 
 ### 5.2 Server-Only (`[unproven]`) Boundary
 
-**Server-only `telegraphDamageFlags` bits (`[unproven]`):** Beyond the client-tested bits (`0x40` & `0x100` server-only/hide in `FUN_140542d90`, `0x1000` `SpellPositionA`, `0x2000` phase-relative clock, `0x4000` `SpellPositionB`, `0x20000` freeze rotation on unit-attached telegraph, `0x40000` omit unit-list attachment, `0x80000`/`0x100000`/`0x200000`/`0x400000`/`0x1000000` interruptible/color styling in `FUN_140549e10`/`FUN_14054ae10`), remaining bits (such as `0x20` on `TD[1853]`) govern server-side hit evaluation or rendering shaders not branched on in `FUN_140546e60`.
+**Server-only `telegraphDamageFlags` bits (`[unproven]`):** Beyond the client-tested bits (`0x40` server-only and `0x100` ground reticle, both hidden in `FUN_140542d90`, `0x1000` `SpellPositionA`, `0x2000` phase-relative clock, `0x4000` `SpellPositionB`, `0x20000` freeze rotation on unit-attached telegraph, `0x40000` omit unit-list attachment, `0x80000`/`0x100000`/`0x200000`/`0x400000`/`0x1000000` interruptible/color styling in `FUN_140549e10`/`FUN_14054ae10`), remaining bits (such as `0x20` on `TD[1853]`) govern server-side hit evaluation or rendering shaders not branched on in `FUN_140546e60`.
 
 The trailing `SpellPositionA.platform_unit_id` (`+0x18`) and `SpellPositionB.platform_unit_id` (`+0x1c`) are the unit the position is relative to, a platform, or 0 for a place in the world: the effect models put there move with it ([spell-animation.md](spell-animation.md) §6.1) `[code]`. A telegraph keeps it at `tel + 0x7c`.
 

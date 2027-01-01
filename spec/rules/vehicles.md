@@ -414,7 +414,7 @@ In `ActionBarFrame.lua` (`lines 193–204, 307–336, 408–428`) and `ActionBar
 
 When a `VehicleBar` spell uses ground reticle targeting (`Spell4Base.spell4TargetMechanicId` -> `Spell4TargetMechanics.targetType == 4`, such as `TargetMech 10` on **`Q4670` `Spell 36177` *Rocket Barrage*** and **`Q4767` `Spell 26747` *Bomber Fire* / `27686` *Missile Barrage***):
 
-1. First press/click enters ground-reticle placement in `FUN_14039ac90`, storing `(bar_group, slot_index)` at `world + 0x6ce0..0x6ce4` and setting `reticle_mode` (`*(u32 *)(world + 0x6cf4)`):
+1. First press/click enters ground-reticle placement in `FUN_14039ac90`, storing the slot at `world + 0x6cfc` and the bar group at `world + 0x6d00` ([ground-reticle.md](ground-reticle.md)) and setting `reticle_mode` (`*(u32 *)(world + 0x6cf4)`):
    - **`reticle_mode = 2`** if `caster == local_player` (`shortcutType = 6`).
    - **`reticle_mode = 3`** (storing `caster_id` at `world + 0x6cf0`) if `FUN_1403c0960(world, caster_id)` finds `caster_id` in `world + 0x6fa8` (active player pets).
    - **`reticle_mode = 4`** if `caster == FUN_14039df50(world)` (**`kind == 3` vehicle ONLY!** `FUN_14039df50` rejects `kind == 9`!).

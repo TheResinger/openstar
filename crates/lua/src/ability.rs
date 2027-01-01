@@ -96,6 +96,8 @@ pub(crate) struct Abilities {
     /// `world + 0x10C0`: whether each of the nine shortcut bars (`ActionSetLib.CodeEnumShortcutSet`) is shown,
     /// from 0x016C ActionBarShortcutBar and 0x016B ActionBarShortcutDynamic.
     shortcut_bars: [bool; SHORTCUT_BARS],
+    /// `world + 0x149c`: the floating bar (7 or 8) the floating bar's keys press, the last one shown.
+    floating_bar: Option<u8>,
 }
 
 impl Abilities {
@@ -107,6 +109,16 @@ impl Abilities {
         self.list.clear();
         self.book.clear();
         self.shortcut_bars = Default::default();
+        self.floating_bar = None;
+    }
+
+    /// Shows or hides shortcut bar `bar`. The last of the bars 7 and 8 shown is the floating bar, and there is none once either
+    /// is hidden.
+    fn show_bar(&mut self, bar: u8, shown: bool) {
+        self.shortcut_bars[usize::from(bar)] = shown;
+        if matches!(bar, 7 | 8) {
+            self.floating_bar = shown.then_some(bar);
+        }
     }
 
     /// Drops the staged tiers (`world + 0x1458`) and points (`+0x6DDC`).
@@ -291,9 +303,12 @@ impl Units {
             // FUN_1403b9920: a set id of 0 hides the bar, any other shows it with how many shortcuts it has; one without an
             // `ActionBarShortcutSet.tbl` row hides it and fires nothing (`spec/protocol/0x016C-ActionBarShortcutBar.md`).
             AnyMessage::ActionBarShortcutBar(m) if usize::from(m.bar_index) < SHORTCUT_BARS => {
+                if m.shortcut_set_id == 0 {
+                    self.bar_emptied(m.bar_index);
+                }
                 let count = self.pet_bar_from_set(m);
                 let shown = m.shortcut_set_id != 0 && count.is_some();
-                a.shortcut_bars[usize::from(m.bar_index)] = shown;
+                a.show_bar(m.bar_index, shown);
                 if let Some(count) = count {
                     let args = vec![EventArg::Int(m.bar_index.into()), EventArg::Bool(shown), EventArg::Int(count as i64)];
                     self.fire("ShowActionBarShortcut", args);
@@ -301,12 +316,15 @@ impl Units {
             }
             // FUN_1403b9c60: an empty list, or any zero object id, hides the bar.
             AnyMessage::ActionBarShortcutDynamic(m) if usize::from(m.bar_index) < SHORTCUT_BARS => {
+                if m.object_ids.is_empty() {
+                    self.bar_emptied(m.bar_index);
+                }
                 self.pet_bar_dynamic(m);
                 let count = m.object_ids.len().min(12);
                 if m.object_ids.iter().any(|&id| id == 0) {
-                    a.shortcut_bars[usize::from(m.bar_index)] = false;
+                    a.show_bar(m.bar_index, false);
                 } else {
-                    a.shortcut_bars[usize::from(m.bar_index)] = count > 0;
+                    a.show_bar(m.bar_index, count > 0);
                     let args = vec![EventArg::Int(m.bar_index.into()), EventArg::Bool(count > 0), EventArg::Int(count as i64)];
                     self.fire("ShowActionBarShortcut", args);
                 }
@@ -351,6 +369,11 @@ impl Units {
     /// Whether shortcut bar `bar` (`world + 0x10C0`) is shown.
     pub(crate) fn shortcut_bar_shown(&self, bar: usize) -> bool {
         self.abilities.borrow().shortcut_bars.get(bar).copied().unwrap_or(false)
+    }
+
+    /// The bar the floating bar's keys press.
+    pub(crate) fn floating_bar(&self) -> Option<u8> {
+        self.abilities.borrow().floating_bar
     }
 
     /// Sets the `EldanAugmentation` rows and the `EldanAugmentationCategory` ids.

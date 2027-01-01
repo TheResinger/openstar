@@ -57,6 +57,8 @@ pub(crate) enum Held {
     Press(u16),
     /// Kind 5: a context shortcut's spell (0x009D).
     Spell(u32),
+    /// Kind 3: the spell in a slot of a shortcut bar (0x0096).
+    Bar { place: (u8, u8), spell4_id: u32 },
 }
 
 /// The last 0x01AF and what waits for the player to be off.
@@ -123,6 +125,13 @@ impl Units {
             Some(Held::Cast(index)) => self.ability_again(index, false),
             Some(Held::Press(index)) => self.ability_again(index, true),
             Some(Held::Spell(spell4_id)) => _ = self.cast_context_spell(spell4_id),
+            Some(Held::Bar { place, spell4_id }) => {
+                let settings = self.action_bar.borrow().settings;
+                let caster = self.player().unwrap_or(0);
+                if let Err(reason) = self.cast_bar_spell(caster, place, spell4_id, settings) {
+                    self.cast_refused(spell4_id, reason);
+                }
+            }
             None => {}
         }
     }

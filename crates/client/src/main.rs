@@ -2474,6 +2474,10 @@ fn world_action(
         let bar = openstar_lua::action_bar::ActionBarSettings::read(lua.cvars());
         game.units.action_bar_key(slot, ev.down, bar, now_ms);
     }
+    if openstar_lua::action_bar::is_bar_action(ev.action) {
+        let bar = openstar_lua::action_bar::ActionBarSettings::read(lua.cvars());
+        game.units.shortcut_bar_key(ev.action, ev.down, bar, now_ms);
+    }
     match ev.action {
         openstar_lua::action_bar::INNATE_ACTION => {
             let bar = openstar_lua::action_bar::ActionBarSettings::read(lua.cvars());
@@ -2514,6 +2518,8 @@ fn target_action(
 ) {
     use openstar_lua::targeting::{pick_tab_target, ClickOutcome, TargetAction};
     let outcome = match action {
+        // The ground reticle's, before anything is targeted.
+        TargetAction::Select if units.reticle_clicked() => ClickOutcome::Done,
         TargetAction::Select => {
             units.select(settings.sticky_targeting, settings.mouse_turning(input), session.auto_looking());
             if units.clicks_world() {

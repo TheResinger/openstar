@@ -40,6 +40,10 @@ pub const TARGET_CANNOT_BE_NPC: u16 = 103;
 pub const TARGET_RANGE_MIN: u16 = 104;
 pub const TARGET_RANGE_MAX: u16 = 105;
 pub const TARGET_RANGE_VERTICAL: u16 = 183;
+/// The caster does not see the target or the place.
+pub const NO_LINE_OF_SIGHT: u16 = 166;
+/// `Spell4TargetMechanics.flags` bits 11 and 18: a place on the ground need not be in sight (`FUN_1403b0880`).
+pub const PLACE_NEEDS_NO_SIGHT: u32 = 0x40800;
 pub const NO_CHARGES: u16 = 182;
 pub const NO_WEAPON: u16 = 169;
 pub const TARGET_MUST_BE_PARTY: u16 = 286;

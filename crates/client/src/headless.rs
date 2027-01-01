@@ -204,6 +204,7 @@ commands:
   target [<id>|nearest|none]  the unit our casts aim at (no argument: show it)
   approach [<m>]        walk to within <m> metres (default 3) of our target, round what is in the way
   cast <index> [<id>]   cast the ability at that list index (0x009A CastAbilitySlot)
+  castat <index> <x> <y> <z>  cast the ability at that list index at a place (0x009B CastAbilitySlotAtPosition)
   press <index> [<id>]  press and release its action-bar button (0x04DB AbilityButton)
   interact [<id>|list|end]  act on the unit the Interact key would, or on that one, as a click does (0x07EA, 0x0097,
                         ...), walking there first when it is out of reach; list what the units nearby offer; end the
@@ -216,6 +217,8 @@ commands:
                         rolls go through `lua GameLib.RollOnLoot(<id>, true)` and `lua GameLib.PassOnLoot(<id>)`
   bar [<slot>]          press and release action bar slot 0..47's key, as the window's keys do; no argument: what each
                         ActionBarButton showing a shortcut looks like
+  barkey <action>       press and release a shortcut bar's key by its input action: 190..195 the pet bar's slots,
+                        134..139 and 218 the floating bar's
   innate                press and release the class innate ability's key (CastInnateAbility)
   click [<x> <y> [<x2> <y2>]]  the left button down at (x, y) and up there or at (x2, y2) on the in-game UI, laid out
                         at 1920x1080; no argument: the ActionBarButtons showing and what is on top of each
@@ -1314,6 +1317,16 @@ impl Session {
                 }
                 _ => println!("usage: loot [take <id> [yes]|vacuum]"),
             },
+            "barkey" => match args.first().and_then(|a| a.parse::<u32>().ok()) {
+                Some(action) if openstar_lua::action_bar::is_bar_action(action) => {
+                    let bar = openstar_lua::action_bar::ActionBarSettings::read(&self.cvars);
+                    let now = bar_clock();
+                    self.units.shortcut_bar_key(action, true, bar, now);
+                    self.units.shortcut_bar_key(action, false, bar, now);
+                    println!("pressed input action {action}");
+                }
+                _ => println!("usage: barkey <190..195|134..139|218>"),
+            },
             "bar" => match args.first().and_then(|a| a.parse::<u8>().ok()).filter(|&s| s < 48) {
                 Some(slot) => {
                     let bar = openstar_lua::action_bar::ActionBarSettings::read(&self.cvars);
@@ -1351,6 +1364,21 @@ impl Session {
                 match (index, target, args.len() <= 2) {
                     (Some(index), Some(target), true) => self.cast(index, target, cmd == "press"),
                     _ => println!("usage: {cmd} <index> [<unit id>]"),
+                }
+            }
+            "castat" => {
+                let index = args.first().and_then(|a| a.parse::<u16>().ok());
+                let at: Vec<f32> = args.iter().skip(1).filter_map(|a| a.parse().ok()).collect();
+                match (index.and_then(|i| self.units.request_cast(i, 0)), &at[..]) {
+                    (Some(m), &[x, y, z]) => {
+                        self.net.send(&openstar_protocol::wire::CastAbilitySlotAtPosition {
+                            client_cast_id: m.client_cast_id,
+                            slot: m.slot,
+                            position: openstar_protocol::wire::Vector3 { x, y, z },
+                        });
+                        println!("cast {} ability index {} at ({x}, {y}, {z})", m.client_cast_id, m.slot);
+                    }
+                    _ => println!("usage: castat <index> <x> <y> <z>"),
                 }
             }
             "combat" => match rest {

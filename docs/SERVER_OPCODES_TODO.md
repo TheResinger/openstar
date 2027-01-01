@@ -8,7 +8,7 @@
 > (and the server's reply it must parse). Do not edit the table by hand: change
 > the `DONE` / `PARTIAL` sets in the script and regenerate.
 
-**Coverage:** 314 implemented, 5 partial, 67 to do (of 386 client → server opcodes; 347 have a spec file).
+**Coverage:** 318 implemented, 5 partial, 63 to do (of 386 client → server opcodes; 347 have a spec file).
 
 Legend: `[x]` implemented in Openstar · `[~]` partial · `[ ]` not started. Status is the spec's: `verified`, `derived`, `complete`, or `unreversed` (no spec file yet).
 
@@ -67,17 +67,17 @@ Legend: `[x]` implemented in Openstar · `[~]` partial · `[ ]` not started. Sta
 | [x] | `0x071E` | CinematicCameraSplineReport | `C2S` | `derived` | [`0x071E-CinematicCameraSplineReport.md`](../spec/protocol/0x071E-CinematicCameraSplineReport.md) |
 | [x] | `0x07EA` | SetInteraction | `C2S` | `verified` | [`0x07EA-SetInteraction.md`](../spec/protocol/0x07EA-SetInteraction.md) |
 
-## Combat, spells and abilities  (33/39 done)
+## Combat, spells and abilities  (37/39 done)
 
 | | Opcode | Message | Dir | Status | Spec |
 |---|---|---|---|---|---|
-| [ ] | `0x0073` | ActionBarPetCommand | `C2S` | `derived` | [`0x0073-ActionBarPetCommand.md`](../spec/protocol/0x0073-ActionBarPetCommand.md) |
-| [ ] | `0x0096` | CastIndexedAction | `C2S` | `verified` | [`0x0096-CastIndexedAction.md`](../spec/protocol/0x0096-CastIndexedAction.md) |
+| [x] | `0x0073` | ActionBarPetCommand | `C2S` | `derived` | [`0x0073-ActionBarPetCommand.md`](../spec/protocol/0x0073-ActionBarPetCommand.md) |
+| [x] | `0x0096` | CastIndexedAction | `C2S` | `verified` | [`0x0096-CastIndexedAction.md`](../spec/protocol/0x0096-CastIndexedAction.md) |
 | [x] | `0x0097` | ActivateTarget | `C2S` | `verified` | [`0x0097-ActivateTarget.md`](../spec/protocol/0x0097-ActivateTarget.md) |
 | [x] | `0x0098` | ActivateUnit | `C2S` | `verified` | [`0x0098-ActivateUnit.md`](../spec/protocol/0x0098-ActivateUnit.md) |
 | [x] | `0x0099` | CastTableSpell | `C2S` | `verified` | [`0x0099-CastTableSpell.md`](../spec/protocol/0x0099-CastTableSpell.md) |
 | [x] | `0x009A` | CastAbilitySlot | `C2S` | `derived` | [`0x009A-CastAbilitySlot.md`](../spec/protocol/0x009A-CastAbilitySlot.md) |
-| [ ] | `0x009B` | CastAbilitySlotAtPosition | `C2S` | `verified` | [`0x009B-CastAbilitySlotAtPosition.md`](../spec/protocol/0x009B-CastAbilitySlotAtPosition.md) |
+| [x] | `0x009B` | CastAbilitySlotAtPosition | `C2S` | `verified` | [`0x009B-CastAbilitySlotAtPosition.md`](../spec/protocol/0x009B-CastAbilitySlotAtPosition.md) |
 | [x] | `0x009D` | CastSpell | `C2S` | `verified` | [`0x009D-CastSpell.md`](../spec/protocol/0x009D-CastSpell.md) |
 | [x] | `0x00B1` | RequestActionSetChanges | `C2S` | `verified` | [`0x00B1-RequestActionSetChanges.md`](../spec/protocol/0x00B1-RequestActionSetChanges.md) |
 | [x] | `0x00B3` | ActivateUnitNoSpell | `C2S` | `verified` | [`0x00B3-ActivateUnitNoSpell.md`](../spec/protocol/0x00B3-ActivateUnitNoSpell.md) |
@@ -104,7 +104,7 @@ Legend: `[x]` implemented in Openstar · `[~]` partial · `[ ]` not started. Sta
 | [x] | `0x04DB` | AbilityButton | `C2S` | `derived` | [`0x04DB-AbilityButton.md`](../spec/protocol/0x04DB-AbilityButton.md) |
 | [x] | `0x0617` | MatchCastVoteKick | `C2S` | `derived` | [`0x0617-MatchCastVoteKick.md`](../spec/protocol/0x0617-MatchCastVoteKick.md) |
 | [x] | `0x0624` | MatchCastVoteSurrender | `C2S` | `derived` | [`0x0624-MatchCastVoteSurrender.md`](../spec/protocol/0x0624-MatchCastVoteSurrender.md) |
-| [ ] | `0x068A` | ActionBarUnitPetCommand | `C2S` | `derived` | [`0x068A-ActionBarUnitPetCommand.md`](../spec/protocol/0x068A-ActionBarUnitPetCommand.md) |
+| [x] | `0x068A` | ActionBarUnitPetCommand | `C2S` | `derived` | [`0x068A-ActionBarUnitPetCommand.md`](../spec/protocol/0x068A-ActionBarUnitPetCommand.md) |
 | [x] | `0x06EE` | PublicEventCastVote | `C2S` | `derived` | [`0x06EE-PublicEventCastVote.md`](../spec/protocol/0x06EE-PublicEventCastVote.md) |
 | [x] | `0x0799` | PvpLeaderboardRequest | `C2S` | `derived` | [`0x0799-PvpLeaderboardRequest.md`](../spec/protocol/0x0799-PvpLeaderboardRequest.md) |
 | [x] | `0x0801` | CancelCast | `C2S` | `derived` | [`0x0801-CancelCast.md`](../spec/protocol/0x0801-CancelCast.md) |

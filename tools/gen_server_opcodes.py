@@ -51,7 +51,11 @@ DONE = {
     0x0184,  # ItemFromSupplySatchel (Item:TakeFromSupplySatchel)
     0x017E,  # Sprint (the sprint key in combat / headless `sprint`)
     0x009A,  # CastAbilitySlot (headless `cast`)
+    0x009B,  # CastAbilitySlotAtPosition (a ground spell at its circle / headless `castat`)
     0x04DB,  # AbilityButton (headless `press`)
+    0x0096,  # CastIndexedAction (a spell of a pet's, vehicle's or floating bar / headless `barkey`)
+    0x068A,  # ActionBarUnitPetCommand (a pet command of such a bar)
+    0x0073,  # ActionBarPetCommand (the same without a unit)
     0x0001,  # Pong: net answers every server Ping
     0x015A,  # ResurrectRequest (Unit:Resurrect / headless `rez`)
     0x0185,  # TargetUnitChanged (GameLib.SetTargetUnit / headless `target`)
@@ -343,7 +347,7 @@ DONE = {
 PARTIAL = {
     0x0000,  # Ping: sent as an in-world keepalive
     0x012B,  # SetPlayerPreferenceOption: option 1 (GameLib.SetSharedChallengePreference) only
-    0x0943,  # ItemUseRequest: from a bag, without the ground reticle and world-target modes
+    0x0943,  # ItemUseRequest: from a bag, without the world-target mode
     0x07EA,  # SetInteraction: only {0, 0x65} from GameLib.OnClosedInstanceSettings
     0x0525,  # RequestPlugCatalog: the vendor list (kind 0), not a warplot's upkeep (kind 1)
 }

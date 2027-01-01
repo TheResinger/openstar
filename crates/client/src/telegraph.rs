@@ -391,6 +391,43 @@ impl Shown {
     }
 }
 
+/// The place a ground-reticle spell is aimed at (`FUN_14053a210`, `spec/rules/ground-reticle.md`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Reticle {
+    pub spell4_id: u32,
+    pub at: Vec3,
+    /// The player's.
+    pub yaw: f32,
+    /// Whether the spell can be cast there.
+    pub valid: bool,
+}
+
+impl Reticle {
+    /// Its circle in the player's own colour, or in an enemy creature's where the spell cannot be cast (tel `+0x88` 1 and
+    /// 2, `FUN_14054b1b0`).
+    fn draws(&self, tables: &Tables, age_ms: u32) -> Vec<TelegraphDraw> {
+        let class = if self.valid { Class::Own } else { Class::EnemyNpc };
+        let rows = tables.telegraphs.reticle_of(self.spell4_id).iter();
+        rows.flat_map(|&row| {
+            // The enemy's harmful colour, whatever the row.
+            let row = if self.valid { row } else { TelegraphRow { subtype: 0, ..row } };
+            let shown = Shown {
+                row,
+                cast: None,
+                caster: 0,
+                method: 0,
+                flags: 0,
+                unit: None,
+                at: self.at,
+                yaw: self.yaw,
+                life: Life::new(0, 0),
+            };
+            shown.draws(row.reticle_look(&tables.looks), class, age_ms).collect::<Vec<_>>()
+        })
+        .collect()
+    }
+}
+
 /// The casts in progress and their telegraphs.
 pub struct GroundTelegraphs {
     tables: Option<Tables>,
@@ -399,6 +436,8 @@ pub struct GroundTelegraphs {
     clock: Instant,
     casts: HashMap<u32, Live>,
     shown: Vec<Shown>,
+    /// The ground reticle, and when it appeared.
+    reticle: Option<(Reticle, u32)>,
 }
 
 impl GroundTelegraphs {
@@ -418,6 +457,7 @@ impl GroundTelegraphs {
             clock: Instant::now(),
             casts: HashMap::new(),
             shown: Vec::new(),
+            reticle: None,
         }
     }
 
@@ -429,6 +469,16 @@ impl GroundTelegraphs {
     pub fn clear(&mut self) {
         self.casts.clear();
         self.shown.clear();
+        self.reticle = None;
+    }
+
+    /// The ground reticle this frame, `None` for none.
+    pub fn set_reticle(&mut self, reticle: Option<Reticle>) {
+        let now = self.now();
+        self.reticle = reticle.map(|r| {
+            let since = self.reticle.filter(|(old, _)| old.spell4_id == r.spell4_id).map_or(now, |(_, since)| since);
+            (r, since)
+        });
     }
 
     /// Take a spell message, once `units` has applied it.
@@ -658,6 +708,9 @@ impl GroundTelegraphs {
             }
             true
         });
+        if let Some((reticle, since)) = self.reticle.filter(|_| settings.own) {
+            draws.extend(reticle.draws(t, now.wrapping_sub(since)));
+        }
         draws
     }
 }
@@ -696,6 +749,7 @@ mod tests {
             clock: Instant::now(),
             casts: HashMap::new(),
             shown: Vec::new(),
+            reticle: None,
         }
     }
 
@@ -722,6 +776,25 @@ mod tests {
         g.go(DEMO_CAST, 0, &at(9.0), 1000);
         g.advance(None, &at(9.0), 1001);
         assert!((1002..1500).any(|t| g.advance(None, &at(9.0), t).is_empty()));
+    }
+
+    #[test]
+    fn the_reticle_is_where_it_is_put_and_red_where_it_cannot_be() {
+        let mut g = with_rows(vec![row(1, target::CASTER, 0), row(2, 0, flags::RETICLE)]);
+        let stage = One(Some((Vec3::ZERO, 0.0)), HashMap::new());
+        let at = |x: f32, valid| Reticle { spell4_id: 1, at: Vec3::new(x, 0.0, 0.0), yaw: 0.0, valid };
+        g.set_reticle(Some(at(3.0, true)));
+        let d = g.advance(None, &stage, 50);
+        assert_eq!((d.len(), d[0].world.w_axis.x), (1, 3.0));
+        assert_eq!((d[0].channel, d[0].upper), Class::Own.slot(false));
+        assert_eq!(d[0].look.wave_strength, 0.0);
+        g.set_reticle(Some(at(40.0, false)));
+        let d = g.advance(None, &stage, 60);
+        assert_eq!((d[0].channel, d[0].upper), Class::EnemyNpc.slot(false));
+        // The cast itself does not show it.
+        g.set_reticle(None);
+        g.demo(cast(), &stage, 100);
+        assert_eq!(g.advance(None, &stage, 100).len(), 1);
     }
 
     #[test]

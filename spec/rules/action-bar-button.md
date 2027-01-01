@@ -152,6 +152,9 @@ only shown while the player carries a potion (`RedrawPotions`) `[lua]`.
 ### 3.2 The text (`FUN_1406c5f80`) `[code]`
 
 - Nothing is written without a shortcut, or for one of type 0 (vtable `+0x08`).
+- **The window's own text.** While the button has a shortcut, `FUN_1406c7e60` gives the window the shortcut's text (display
+  `+0x28`, by the window's vtable `+0x50`) each frame. `FUN_1405cacc0` empties it and no shortcut's refresh fills it, so
+  the text of a form never shows beside the key: the quest tracker's button has `TextId="CRB_T"` `[lua]`.
 - **Binding slot.** Slot 1 when it is bound, else slot 0. In automatic mouse mode (`FUN_14055a260(world + 0x7330)`,
   [camera.md](camera.md) §2.1) slot 2 when it is bound, else slot 0. The mode is asked on every paint (`0x1406c605a`), so
   no event tells the button of a change. The bindings' context conditions are not looked at.
@@ -333,14 +336,16 @@ table that follows it at `0x140b709c0` is another class's.
   | `0x23` released outside | 3 |
   | `0x1f` held down | 2, unless `spell.holdToContinueCasting` is on |
 
-  The states are the key's (`key-bindings.md`, the action bar key): 2 presses, 0 releases, 1 and 3 are only
-  remembered. The key calls 1 and then 2 at once or from its timer (`FUN_1404da870`); the mouse path starts no timer.
+  The states are the key's (`key-bindings.md`, the action bar key): 2 presses, 0 releases, 1 is only remembered, and 3
+  releases too (below). The key calls 1 and then 2 at once or from its timer (`FUN_1404da870`); the mouse path starts no timer.
   `0x1f` comes from the Button's update (`FUN_140131130`, vtable `+0xe0`): each frame it steps the state machine at
   `button + 0x400` (`FUN_1400c4090`) and signals its answer plus 0x1e. The answer is 1, once, when the button (any but
   the check kind) has been held for the time at `+0x18c` of the machine (0.25 s), and 2, signal `0x20`, each time the
   interval at `+0x190` (0.25 s) passes on a held button of the third kind `[code]`.
-- **Outside the button.** With `spell.holdToContinueCasting` on, a release outside passes 3, which sends nothing
-  (`FUN_1405c9900`): the ability stays held until a later release reaches it `[code]`.
+- **Outside the button.** A release outside passes 3. `FUN_1405c9900` then goes by the spell's `castMethod`: 2, 6 and 7
+  take the way of 0. Any other, with `spell.holdToContinueCasting` on and none of the tags of `FUN_1403d8c10`, is released
+  by `FUN_1403bd8b0` whatever the last state was, which sends 0x04DB `pressed = 0`; else nothing is sent `[code]`.
+  (Corrected 2026-12-31: this said that nothing is sent and the ability stays held.)
 - **Dragging** (`FUN_1406c8740`): while pressed, with `DAT_140c1d18f` clear or `+0xc20` set, once the mouse is more
   than `0x30` squared pixels from the press point and 125 ms have passed, a button whose `ContentType` is `ABar` or
   `GCBar` starts a drag of its shortcut (`FUN_1406c8fb0(button, 0)`, drag type `DDActionBar`) when `DAT_140c65c3c` is
@@ -521,7 +526,7 @@ the art shows while it is above 0, its frames from the start.
 ## Open
 
 - Of the check (§6.2) Openstar leaves out: the instance's and the zone's bans, the recent event (17), an item's level, reagents, costs in the vitals
-  20 to 24, how the target moves, its group, duels between players, the angle and the line of sight, and a ground reticle's place. Of the 5565 `Spell4` rows of
+  20 to 24, how the target moves, its group, duels between players, the angle and the line of sight to a unit. Of the 5565 `Spell4` rows of
   class abilities (`Spell4Base.spell4SpellTypesIdSpellType` 5) none has a zone, a reagent, an event to follow or a target that must not move, and 27 (conditions 38) a
   target that must not swim `[table]`; of the 1544 aimed at a unit whose angle is asked, 89 have a
   `Spell4TargetAngle` row with one (87 of them 180 degrees), the rest row 1, which has none.
@@ -533,5 +538,7 @@ the art shows while it is above 0, its frames from the start.
 - Openstar writes no key on a button without `DrawShortcutBottom`.
 - Not built, of the mouse: dragging a shortcut (`FUN_1406c8740`, `FUN_1406c8fb0`), the vacuum's sound, and the
   activates of the potion and of the built-ins §5.2 does not list but the disembark button's (8, `0x14077eff0`).
-- Not built: what refuses an item's shortcut (its charges, 25; its level, 26), and the bars whose shortcuts are not
-  modelled (a click on one does nothing).
+- Not built: what refuses an item's shortcut (its charges, 25; its level, 26), and the items, macros and context spells
+  (types 1, 2 and 9) of a shortcut bar. What its other types do is in
+  [_ITEM-USE-ACTION-BARS.md](../protocol/_ITEM-USE-ACTION-BARS.md) §4; a key asks for a non-zero `+0x208` of the shortcut
+  first, whose meaning is not read.

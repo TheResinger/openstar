@@ -42,7 +42,7 @@ the field's offset in the client's in-memory struct, which is how the codec addr
 - **Targeting modes (`[code]`):**
   - `Spell4TargetMechanics.targetType == 6` (item-on-item): `MainBagWindow` (`FUN_1406d34c0`) starts `"DDUseItemWithInventory"` drag; dropping on a target bag item (`FUN_1406d50f0`) populates `target_item_location` (`0x5a TargetUnknown` if empty; `0x05`/`0x5b` if not `targetType 6`).
   - `Spell4TargetMechanics.targetType == 1` (unit-targeted quest tool, e.g. Q3619 Surveying Device): `FUN_1406d34c0` tests the current target via `FUN_1403986f0`; if valid it casts immediately, else enters `"DDUseItemWithTarget"` cursor mode (`FUN_1406d5750` world click populates `target_unit_id`).
-  - `Spell4TargetMechanics.targetType == 4` (ground-reticle AoE): `FUN_1403998e0` arms reticle mode `1` (`world + 0x6cf4 = 1`, `world + 0x6cf8 = item_location`); world click (`FUN_1404d8db0`) populates `position` (`world + 0x6d10`) and sends `0x0943`.
+  - `Spell4TargetMechanics.targetType == 4` (ground-reticle AoE): `FUN_1403998e0` arms reticle mode `1` (`world + 0x6cf4 = 1`, `world + 0x6cf8 = item_location`); a world click (`FUN_1404d8db0`) sends `0x0943` with the `position` (`world + 0x6d10`) that `FUN_14053a210` keeps each frame.
   - Self / instant (`targetType == 0`): sends immediately (`target_item_location = (300, 0xFFFFFFFF)`).
 - **Quest tool & charge checks in `FUN_140398cc0` (`[code][table]`):**
   - `Item2.maxCharges != 0` (`+0x1a4`) and `item->charges == 0` (`+0x7c`) -> `0x19` (`ItemCharges`).
