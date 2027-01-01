@@ -1,32 +1,55 @@
 //! The walk the client makes for the player to a unit out of reach (`world + 0x70b0`, `spec/rules/interaction.md`
 //! §3.4): [`Units::act_on`] starts it (`FUN_1405592f0`), and the host asks [`Units::walk_step`] every frame which way to
 //! go (`FUN_140559920`) and walks the figure there as if MoveForward were held. Once the unit is in reach the figure
-//! stops, and three ticks later the ActivateTarget game command acts on the target.
+//! stops, and three ticks later it does what it came for ([`OnArrival`]): the ActivateTarget game command acts on the
+//! target, or the item or spell that was refused for its range ([`Units::start_cast_walk`]) is used again.
 //!
-//! Only the client's kind 2 is built, a game command run on arrival, and of its commands only ActivateTarget. The
-//! click-to-move walks (kinds 0 and 1) and the casts and item uses out of range (kinds 3..7) are not.
+//! The click-to-move walks (kinds 0 and 1) are not built, and of the game commands of kind 2 only ActivateTarget.
 
+use crate::item_use::ItemUse;
 use crate::unit::Units;
+
+/// `GameFormula.tbl` 434, `datafloat0`: the part of an ability's range it is walked into, 0.85 without the row
+/// (`FUN_140559500`).
+const ABILITY_RANGE_FORMULA: u32 = 0x1b2;
+
+/// What is done once the figure is in reach (`+0x04`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) enum OnArrival {
+    /// Kind 2: the ActivateTarget game command.
+    Interact,
+    /// Kind 3 (`FUN_1405593e0`): an item used again.
+    Item(ItemUse),
+    /// Kind 4 (`FUN_140559500`): the ability at this index.
+    Ability(u16),
+    /// Kinds 5 and 6 (`FUN_140559650`): the spell in this slot of a shortcut bar.
+    Bar { slot: u8, spell4_id: u32 },
+    /// Kind 7 (`FUN_1405597b0`): a context shortcut's spell.
+    Context(u32),
+}
 
 /// `world + 0x70b0` after `FUN_1405592f0`.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct AutoWalk {
+    /// `+0x04`.
+    then: OnArrival,
     /// `+0x0c`.
     unit: u32,
     /// `+0x3c`: how near is near enough, between the edges of the two units.
     range: f32,
-    /// `+0x40` and `+0x44`: in reach, with this many ticks to go before the command runs.
+    /// `+0x40` and `+0x44`: in reach, with this many ticks to go before `then` is done.
     due: Option<u8>,
     /// `+0x60`, `+0x70`, once `+0x80` is set: when to see whether the figure got anywhere, and where it was.
     check: Option<(u32, [f32; 3])>,
 }
 
-/// The console variables that allow the walk (`FUN_1405592f0`).
+/// The console variables that allow the walks.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct WalkSettings {
-    /// `player.moveToActivate` (`0x140c4d250`, on by default).
+    /// `player.moveToActivate` (`0x140c4d250`, on by default): to what is interacted with, and for an item.
     pub to_activate: bool,
-    /// `player.moveToTargetOnSelfAOE` (`0x140c4d290`, off by default), asked instead for the row `Resurrect`.
+    /// `player.moveToTargetOnSelfAOE` (`0x140c4d290`, off by default), asked instead for the row `Resurrect` and for
+    /// every spell that is not an item's.
     pub on_self_aoe: bool,
 }
 
@@ -83,19 +106,17 @@ impl Units {
     /// `FUN_1403ad690`: the metres between the edges of the player and `unit`, when the host knows where both are.
     /// **PROVISIONAL**: a hovering unit's height off the ground (`+0x1324`) is not taken off.
     pub fn edge_distance(&self, unit: u32) -> Option<f32> {
-        let radii = self.hit_radii.borrow();
-        let radius = |id: u32| radii.get(&id).copied().unwrap_or(0.0);
-        let between = self.distance_to(unit)?;
-        Some((between - radius(unit) - radius(self.player()?)).max(0.0))
+        Some(self.edges_between(self.player()?, unit)?.0)
     }
 
-    /// The metres between them up or down, less how far both reach (`FUN_1403b2240`), on the same terms.
-    pub(crate) fn edge_height(&self, unit: u32) -> Option<f32> {
+    /// The metres between the edges of two units, and those up or down less how far both reach (`FUN_1403b2240`), on the
+    /// same terms.
+    pub(crate) fn edges_between(&self, a: u32, b: u32) -> Option<(f32, f32)> {
         let radii = self.hit_radii.borrow();
-        let radius = |id: u32| radii.get(&id).copied().unwrap_or(0.0);
-        let player = self.player()?;
-        let (a, b) = (self.unit_position(player)?, self.unit_position(unit)?);
-        Some(((a[1] - b[1]).abs() - radius(unit) - radius(player)).max(0.0))
+        let reach: f32 = [a, b].iter().filter_map(|id| radii.get(id)).sum();
+        let (from, to) = (self.unit_position(a)?, self.unit_position(b)?);
+        let between = (0..3).map(|i| (from[i] - to[i]).powi(2)).sum::<f32>().sqrt();
+        Some(((between - reach).max(0.0), ((from[1] - to[1]).abs() - reach).max(0.0)))
     }
 
     /// `FUN_1405592f0(world + 0x70b0, unit, 3, _, range, _, resurrect)`: starts walking to `unit`, unless the console
@@ -105,10 +126,48 @@ impl Units {
         if !(if resurrect { settings.on_self_aoe } else { settings.to_activate }) {
             return false;
         }
-        log::debug!(target: "interaction", "walking to unit {unit}, to within {range} m");
-        self.auto_walk.set(Some(AutoWalk { unit, range, due: None, check: None }));
-        self.walk_step(WalkInput::default());
+        self.walk_to(OnArrival::Interact, unit, range);
         true
+    }
+
+    /// Starts walking into the range of `spell4_id` to `unit`, for the cast or use `then` that it was refused for
+    /// (result 105), unless the console variable is off or the unit is not known.
+    pub(crate) fn start_cast_walk(&self, then: OnArrival, unit: u32, spell4_id: u32) -> bool {
+        let settings = self.walk_settings.get();
+        let allowed = if matches!(then, OnArrival::Item(_)) { settings.to_activate } else { settings.on_self_aoe };
+        let Some(spell) = self.spells.get(spell4_id).filter(|_| allowed && self.get(unit).is_some()) else { return false };
+        let part = match then {
+            OnArrival::Ability(_) => self.formulas().float(ABILITY_RANGE_FORMULA, 0, 0.85),
+            _ => 1.0,
+        };
+        self.walk_to(then, unit, part * spell.max_range);
+        true
+    }
+
+    fn walk_to(&self, then: OnArrival, unit: u32, range: f32) {
+        log::debug!(target: "interaction", "walking to unit {unit}, to within {range} m ({then:?})");
+        self.auto_walk.set(Some(AutoWalk { then, unit, range, due: None, check: None }));
+        self.walk_step(WalkInput::default());
+    }
+
+    /// Does what the walk `w` was for (`0x140559a60` on). The client leaves the walk until after, so one this starts
+    /// ends with it.
+    fn arrived(&self, w: AutoWalk) {
+        let known = self.get(w.unit).is_some();
+        match w.then {
+            OnArrival::Interact => self.run_game_command(crate::targeting::GAME_COMMAND_ACTIVATE_TARGET),
+            OnArrival::Item(item) if known => self.use_item_again(item),
+            OnArrival::Ability(index) if known => self.ability_again(index, false),
+            OnArrival::Item(_) | OnArrival::Ability(_) => {}
+            OnArrival::Bar { slot, spell4_id } => {
+                // The client keeps no bar, and takes it to be the first or, for a slot past it, number 7. A refusal is not
+                // told of.
+                let bar = if slot >= crate::pet::SLOTS as u8 { 7 } else { 0 };
+                let settings = self.action_bar.borrow().settings;
+                _ = self.cast_bar_spell(self.player().unwrap_or(0), (bar, slot), spell4_id, settings);
+            }
+            OnArrival::Context(spell4_id) => _ = self.cast_context_spell(spell4_id),
+        }
     }
 
     /// `FUN_1405598d0`: ends the walk.
@@ -139,7 +198,7 @@ impl Units {
                 w.due = Some(ticks - 1);
                 self.auto_walk.set(Some(w));
             } else {
-                self.run_game_command(crate::targeting::GAME_COMMAND_ACTIVATE_TARGET);
+                self.arrived(w);
                 self.end_walk();
             }
             return None;

@@ -117,7 +117,7 @@ impl Units {
         true
     }
 
-    fn ui_text(&self, id: u32) -> String {
+    pub(crate) fn ui_text(&self, id: u32) -> String {
         self.ui_texts.get(&id).cloned().unwrap_or_default()
     }
 }

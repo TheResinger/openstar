@@ -52,7 +52,7 @@ the field's offset in the client's in-memory struct, which is how the codec addr
     - `obj_idx >= 0`: completed objective (`FUN_1405510d0`) -> `0x1d`; inactive/unrevealed objective (`FUN_140550c00`) -> `0x1c`; for checklist objectives (`type` in `{10, 13, 14, 18}` or `{27, 28}` subtype `1`/`2`, `FUN_1405517a0`) when `target != controlled_unit`, requires `target + 0x35f8 != -1` and checklist bit unset (`FUN_140551730 == 0`), else `0x1c`.
   - Standard cast validation (`FUN_1403988d0`) runs next; a failure fires `SpellCastFailed` locally.
 - **Deferral, approach & bar shortcuts (`[code]`):**
-  - Using while mounted or sitting/emoting (`controlled + 0x1cc != 0`) dismounts (`FUN_14039e400`) or stands up (`FUN_1403a2550`) and queues executor case `1` (`world + 0x6648 = 1`), re-verifying `item->guid` (`world + 0x66b0`) in `FUN_14039eaf0` before retrying. Out-of-range (`0x69`) triggers auto-approach mode `3` (`FUN_140559920`).
+  - Using while mounted or sitting/emoting (`controlled + 0x1cc != 0`) dismounts (`FUN_14039e400`) or stands up (`FUN_1403a2550`) and queues executor case `1` (`world + 0x6648 = 1`), re-verifying `item->guid` (`world + 0x66b0`) in `FUN_14039eaf0` before retrying. Out-of-range (`0x69`) starts the walk of kind `3` ([interaction.md](../rules/interaction.md) §3.4).
   - Action-bar item shortcuts (`shortcut_type = 1` on `ABar` slots `12..47` via [0x016A](0x016A-ActionBarShortcutSet.md), `GCBar 0` Gadget `(0, 11)`, and `GCBar 27` Potion `world + 0x7f70`) resolve the first matching stack across containers `+0xa0, +0xb8, +0x118, +0x130` (`FUN_1405c8ec0`) and call `FUN_1403998e0` -> `0x0943` (forwarding to CSI `world + 0x7188` if active for that item's spell).
 
 ## Gathering tool

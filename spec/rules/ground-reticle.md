@@ -74,7 +74,8 @@ target's side:
    the place with [0x009B](../protocol/0x009B-CastAbilitySlotAtPosition.md), any other with
    [0x009A](../protocol/0x009A-CastAbilitySlot.md). So another ground ability pressed while one is armed is cast at once
    at the place, and is not armed itself.
-3. A cast that is only refused because the player rides (67, 69) arms it again, and the player gets off.
+3. A cast that is only refused because the player rides (67, 69) arms it again, and the player gets off. `FUN_1403988d0` takes
+   `Queued` (317) from its second check as no failure, so a cooldown short enough to queue behind does not keep them on.
 
 **The key** (`FUN_1405c9900`). With `spell.holdToContinueCasting` on, a press asks the listing check, the place among it
 (§4), then `FUN_1403bd3d0` hands a `targetType` 4 to `FUN_1403bd6d0`, which passes the debounce of `FUN_1403a1630` a second
@@ -97,8 +98,8 @@ casts as it goes down and, as it comes up, selects whatever is under the mouse, 
 
 ### 2.1 Items, bars and context spells `[code]`
 
-Unlike an ability, each asks the cast check (conditions, cooldowns, costs) before it arms, all but the place; a spell that
-is refused arms nothing.
+Unlike an ability, each asks the cast check (conditions, cooldowns, costs) before it arms, all but the place (and, for an item,
+its cooldown: below); a spell that is refused arms nothing.
 
 | | Item (`FUN_1403998e0`) | Bar (`FUN_14039ac90`) | Context spell (`FUN_14039b340`) |
 |---|---|---|---|
@@ -106,10 +107,18 @@ is refused arms nothing.
 | Refused to arm | `SpellCastFailed` | `SpellCastFailed`, and 0 is returned | the reason is returned |
 | With one armed | cancels it, then charges (0x19), level (0x1a) and the cast check | a ground spell cancels it; **any other leaves it armed** | as the bar |
 | Sends | 0x0943, `position` always the place | 0x0096, the target's position, else the place | 0x009D, the same |
-| Player has to get off | held as kind 1 | held as kind 3, redone with the player as caster | held as kind 5 |
+| Player has to get off | held as kind 1; the item used again then arms it anew | held as kind 3, redone with the player as caster | held as kind 5 |
 
 A bar's shortcut that is refused only shakes its button; the click raises `SpellCastFailed`. A pet (unit kind 0x18) is cast
-for without a check.
+for without a check; any other caster goes through the whole check as the player does, less what is the player's alone.
+
+An item's listing check (`FUN_14056a070`, mask 0x60 and params `+0x14` = 0, 0x14056a19a to 0x14056a1e2) ignores the caster
+conditions 0x60, so riding does not refuse the arming. It lists a cooldown without refusing for it, so an item on cooldown can
+be aimed and is refused at the throw. A target out of range does refuse (105). The check before the request then finds the range again, and is what starts the walk
+([interaction.md](interaction.md) §3.4).
+
+A spell that helps and is refused for want of a friend (0x5b, 0x63) arms a mode of its own, in which the next unit clicked is
+its target. Openstar refuses it instead.
 
 ## 3. The place (`FUN_14053a210`, each frame) `[code]`
 
@@ -123,7 +132,7 @@ for without a check.
 - **Sight** (`FUN_14047d830`): from `max(2 m, hit radius)` over the player's feet a ray to the place, or to 1 m over it, is
   free.
 - `FUN_140565d40` asks of spells with an effect of type 105 alone: the place must not be near the creatures of `GameFormula`
-  0x22a to 0x22c, by the radius of 0x22d.
+  0x22a to 0x22c, by the radius of 0x22d: a campfire is not placed beside another.
 
 ## 4. The cast's check of it (`FUN_1403b0880`) `[code]`
 
@@ -163,7 +172,8 @@ No right click cancels it. While it is armed, automatic mouse mode is off withou
 
 ## Open
 
-- Openstar leaves out `FUN_140565d40`, and its ray and sight meet the land and the props (doors among them) but no other
-  unit: which units collide is not read.
-- For a bar's caster other than the player Openstar asks only the cooldowns.
-- Openstar does not get the player off for an item's ground spell: riding refuses it.
+- **Which units collide** `[code]`: those of the kinds 11 `Platform` and 32 `SimpleCollidable` alone (the actor's vtable
+  `+0x128`, `0x14038d520`, sets `+0xe4`). A door collides through its world prop. Openstar's ray and sight meet the land and
+  the props, doors among them, but not these two kinds: its collision has no units. The ray's test of a unit
+  (`FUN_14038ce10` -> `FUN_14038c490`) is not read.
+- 0x0804 names no unit, so Openstar takes the cooldowns of a bar's other caster to be the player's (**PROVISIONAL**).

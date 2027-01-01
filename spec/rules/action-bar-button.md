@@ -237,8 +237,8 @@ the timer against `Spell4.abilityRechargeTime` times the player's cooldown modif
   five abilities whose `abilityChargeCount` is 0 (21806, 35468, 38445, 20712, 24867) `[table]`. Openstar gives those five
   none: whether the client has a charge record for them was not read.
 - **An item's shortcut** (type 1, the potion built-in) has how many of the item the player holds, equipped and in the bags
-  (`FUN_1403ae990` with 0x303; `_ITEM-USE-ACTION-BARS.md` §2.5) `[code]`. Openstar writes 1 too: a condition on the number
-  was not read.
+  (`FUN_1403ae990` with 0x303; `_ITEM-USE-ACTION-BARS.md` §2.5) `[code]`. It is written from 2 on and as `0` with none left;
+  a single one has no number `[code]`.
 
 With the `+0x68` string set and the display's `+0x8c` above 0, the recharge bar is drawn over the rect the
 `RechargeBar*Anchor*` attributes give (`+0xb90`): the empty sprite (`+0x888`, `RechargeBarEmptyAttribute` in
@@ -366,6 +366,7 @@ A `GCBar` button's signal reaches the built-in's own vtable `+0x40` (read from t
 
 | Built-in | `+0x40` | What it does |
 |---|---|---|
+| 0 gadget | `FUN_1405c9b90` | the item activate (`FUN_1405c9590`), for the item worn at (0, 11). Its refresh (`FUN_14077e150`) shows the default icon in 0.4 grey with nothing worn there |
 | 2 innate | `0x14077e0b0` | jumps to `FUN_1405c9b90`, which reaches the ability shortcut's activate `FUN_1405c9900` |
 | 9 loot | `0x14077ebf0` | state 0 only: `FUN_140398400`, the vacuum |
 | 17 interact | `0x14077f810` | state 0 only: `FUN_1404d9450(world, 1)`, the Interact action |
@@ -521,6 +522,10 @@ the art shows while it is above 0, its frames from the start.
 | `+0xa8` | `sprAS_Interrupt` (`+0x7f8`) | 0.5 | the end of a cast of the spell with a result other than 0, 7, 8 and 185 (`0x1405c8ab0`, `0x1405c8b30`) |
 | `+0xa4` | none: the content rect jumps 2 px left and right each frame (`+0x6c0`) | 0.25 | a refused press of an item or of a pet, vehicle or spell bar (types 6, 7, 10); an ability's does not |
 
+Every result but 0 is a refusal to `+0xa4`, so in the client a press that starts a walk (2, `MovingToCast`) or gets the player
+off what they ride shakes the button as well `[code]`. Openstar shakes it only for what is refused, and changes sides 60
+times a second whatever the frame rate.
+
 `sprAS_ReadyFlash` and the other flashes are not repeating sprites `[table]`.
 
 ## Open
@@ -533,12 +538,13 @@ the art shows while it is above 0, its frames from the start.
 - `[unproven]` Whether a cast on its own caster (types 0 and 2) is refused while that caster is invulnerable (96), and whether an immune target (92) keeps a press from
   being sent. Openstar refuses neither.
 - `[unproven]` Which way the cooldown event of §8 goes; that it is the end is taken from the check and the art's names.
-- Not built, of §7 and §8: the pet and vehicle bars' jitter, the soft glow of failure 112, the premium banner, and the
+- Not built, of §7 and §8: the soft glow of failure 112, the premium banner, and the
   one runner whose prerequisite needs type 92, the Spellslinger's Flame Burst (`prerequisites.md`).
 - Openstar writes no key on a button without `DrawShortcutBottom`.
 - Not built, of the mouse: dragging a shortcut (`FUN_1406c8740`, `FUN_1406c8fb0`), the vacuum's sound, and the
-  activates of the potion and of the built-ins §5.2 does not list but the disembark button's (8, `0x14077eff0`).
-- Not built: what refuses an item's shortcut (its charges, 25; its level, 26), and the items, macros and context spells
-  (types 1, 2 and 9) of a shortcut bar. What its other types do is in
-  [_ITEM-USE-ACTION-BARS.md](../protocol/_ITEM-USE-ACTION-BARS.md) §4; a key asks for a non-zero `+0x208` of the shortcut
-  first, whose meaning is not read.
+  activates of the built-ins §5.2 does not list but the disembark button's (8, `0x14077eff0`).
+- Not built: the quest an item is for, which refuses its shortcut (28, 29), and its level in the button's look (26; a press
+  is refused for it).
+- A bar's shortcut is never of type 5, 8 or 9 (a context spell): the slot stays empty. What the types do is in
+  [_ITEM-USE-ACTION-BARS.md](../protocol/_ITEM-USE-ACTION-BARS.md) §4. A key asks for a non-zero `+0x208` of the shortcut first,
+  which the constructor (`FUN_1405c7150`) sets to 1 and nothing found clears `[code]`.

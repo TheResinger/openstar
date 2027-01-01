@@ -57,6 +57,8 @@ pub(crate) enum Held {
     Press(u16),
     /// Kind 5: a context shortcut's spell (0x009D).
     Spell(u32),
+    /// Kind 1: an item used.
+    Item(crate::item_use::ItemUse),
     /// Kind 3: the spell in a slot of a shortcut bar (0x0096).
     Bar { place: (u8, u8), spell4_id: u32 },
 }
@@ -132,6 +134,7 @@ impl Units {
                     self.cast_refused(spell4_id, reason);
                 }
             }
+            Some(Held::Item(item)) => self.use_item_again(item),
             None => {}
         }
     }
@@ -178,7 +181,13 @@ impl Units {
         let Some(player) = self.player() else { return false };
         let steers = self.get(player).is_some_and(|p| p.riding.1 == SEAT_PILOT);
         let disabled = !matches!(held, Held::Activate(_)) && self.in_cc_state(player, CC_DISABLE_ABILITIES);
-        let others = self.cast_check(spell4_id, 0).failures.iter().any(|&f| Some(f) != riding);
+        // `FUN_1403988d0` takes `Queued` (317) from its second check as it takes no failure.
+        let queue_max_ms = if matches!(held, Held::Activate(_)) { 0 } else { self.action_bar.borrow().settings.queue_max_ms };
+        let check = self.cast_check(spell4_id, queue_max_ms);
+        let others = match held {
+            Held::Activate(_) => check.failures.iter().any(|&f| Some(f) != riding),
+            _ => self.sent_check(spell4_id, &check).is_err_and(|(f, _)| Some(f) != riding),
+        };
         if !steers || disabled || others {
             return false;
         }

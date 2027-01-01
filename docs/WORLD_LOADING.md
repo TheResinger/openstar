@@ -701,7 +701,8 @@ dropped where the shape would slide by the same frictions, with 45° only for on
   (`CollisionWorld::set_bound`, `spec/rules/doors-and-barriers.md` §6).
 - `CollisionWorld` holds the props of the loaded tiles, and the sectors and props of the buildings they place,
   bucketed on a 32-unit grid once their model has arrived. Terrain triangles come from the
-  loaded cells' quad fans, with holes skipped. Units are not collided with.
+  loaded cells' quad fans, with holes skipped. Units are not collided with; in the client those of the kinds `Platform` and
+  `SimpleCollidable` are (`spec/rules/ground-reticle.md`, Open).
 - `Mover` follows the traced shape, the 64-slide limit, the step height, the step's threshold, gravity and the slopes
   that hold. Nothing sticks a unit to the ground: it flies off what falls away faster than it would fall. The following
   are ours (**PROVISIONAL**):

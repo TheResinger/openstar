@@ -201,7 +201,7 @@ Document any `OPENSTAR_*` variable you add for others to use here.
   (`path off`: straight). The grid is made on a thread of its own as the player moves (1 to 4 s in a debug build), a walk
   asked for before it is there waits for it, and with no way the walk is straight and says so. The walker is a point set on the
   grid's floors: it is not stopped by anything, and does not jump. `move` and `forward` are always straight.
-  `bar <slot>` presses and releases an action bar slot's key, `innate` the class innate's, `barkey <input action>` a pet's or floating bar's; `bar` alone tells how each
+  `bar <slot>` presses and releases an action bar slot's key, `innate` the class innate's, `gadget` and `potion` those of the worn gadget and the chosen potion, `barkey <input action>` a pet's or floating bar's; `bar` alone tells how each
   ActionBarButton looks: refused, darkened, its prompt, count and cooldown.
   With `OPENSTAR_EMOTES=1` the window client's unit tracker runs beside the session: each 0x037F is printed with the
   sequence its unit is given and whether the unit's model has it, and `emotes` prints the tally.

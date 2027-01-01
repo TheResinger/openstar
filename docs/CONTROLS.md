@@ -109,12 +109,11 @@ acts on them here:
 
 | Actions | What the client does | What it needs |
 |---|---|---|
-| 57 gadget, 103–105 stances | casts the gadget (`FUN_1404da3e0`), switches stance | the gadget shortcut, stances |
+| 103–105 stances | switches stance | stances |
 | 38 ToggleSit | sit (`FUN_1404db6d0`) | the request to the server, and sitting in `play.rs` |
 | 9 Control | flips `world + 0x70a8` on the release | what that state is |
 | 154–161 target marks | marks the target (`FUN_1406020b0`, 0x0432) | the key's call of `target_marker` |
 | 35 PathAction | the path ability | the key's call of `Units::path_action`, which `PlayerPathLib.PathAction` already makes for all four paths |
-| 198 UsePotion, 134–139 and 218, and 190 on | the potion shortcut, the floating and the pet bar's slots (`action_bar.rs` `button_action`) | activating those shortcuts |
 
 The client also drops every action but Escape while `FUN_1405ccde0(world + 0x7198)` reports a modal state. We do
 not model that state yet.

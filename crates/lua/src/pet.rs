@@ -59,6 +59,9 @@ pub const BARS: usize = 9;
 pub const SLOTS: usize = 12;
 /// `ActionBarShortcutSet.tbl` row slots: (`shortcutTypeNN`, `objectIdNN`).
 pub type ShortcutSetRow = [(u32, u32); SLOTS];
+/// The shortcut types of an item (`Item2` id) and a macro.
+pub(crate) const ITEM: u32 = 1;
+pub(crate) const MACRO: u32 = 2;
 /// The shortcut types of a spell: the player's, the ridden vehicle's and a unit's.
 pub(crate) const PLAYER_SPELL: u32 = 6;
 pub(crate) const VEHICLE_SPELL: u32 = 7;
@@ -70,6 +73,8 @@ pub(crate) const PET_COMMAND: u32 = 12;
 pub(crate) const GAME_COMMAND: u32 = 3;
 /// The icons of the pet commands (`FUN_1405c7de0`): attack, stop, dismiss.
 const PET_COMMAND_ICONS: [&str; 3] = ["Icon_PowerSlash", "Icon_SkillMisc_UI_misc_dshbck", "Icon_SkillMisc_UI_ss_recharge"];
+/// The `LocalizedText` ids of their names (`FUN_1405c6000`).
+pub const PET_COMMAND_TEXTS: [u32; 3] = [0x37f82, 0x38acd, 0x38ace];
 /// The pet command that dismisses (`Icon_SkillMisc_UI_ss_recharge`).
 const DISMISS_COMMAND: u32 = 2;
 /// The `Spell4` tag of a vanity pet.
@@ -131,10 +136,12 @@ pub struct PetState {
     summon_limit: Option<SendLimit>,
 }
 
-/// `FUN_1403c1bf0` for the fields kept here: `None` for type 0 and for a unit pet command past 2.
+/// `FUN_1403c1bf0` for the fields kept here: `None` for type 0, for the types the client builds no shortcut of in a bar (5,
+/// 8 and a context spell's 9), and for a unit pet command past 2. An item without a spell and a macro that is not there have
+/// none either, which shows when the button looks for them ([`Units::button_shortcut`]).
 fn build_slot(kind: u32, object: u32, unit: u32) -> Option<Slot> {
     match kind {
-        0 => None,
+        0 | 5 | 8 | 9 => None,
         UNIT_PET_COMMAND if object > 2 => None,
         UNIT_SPELL | UNIT_PET_COMMAND => Some(Slot { kind, object, unit }),
         _ => Some(Slot { kind, object, unit: 0 }),
@@ -234,10 +241,21 @@ impl Units {
 
     /// The world's built-in shortcut an ActionBarButton shows (`FUN_1406c5440`): `GCBar`'s `content_id`, or the object of
     /// a shortcut of type 3 in the bar `content_id / 12` of an `SBar` or an `RMSBar` (`FUN_1403c1bf0` takes it from the
-    /// same list).
+    /// same list), or in the action set's slot of a `LASBar` or an `ABar` that shows it ([`Units::builtin_fits`]).
     pub(crate) fn button_builtin(&self, content_type: &str, content_id: i32) -> Option<i32> {
+        let id = self.button_builtin_unfiltered(content_type, content_id)?;
+        let slot = crate::action_bar::button_slot(content_type, content_id);
+        slot.is_none_or(|slot| self.builtin_fits(slot, id)).then_some(id)
+    }
+
+    /// [`Units::button_builtin`] also for a slot that does not show it: the client refreshes its built-ins each frame, shown
+    /// or not (`FUN_14053a990`), and what a refresh binds decides whether the slot shows it.
+    pub(crate) fn button_builtin_unfiltered(&self, content_type: &str, content_id: i32) -> Option<i32> {
         if content_type == "GCBar" {
             return Some(content_id);
+        }
+        if let Some(slot) = crate::action_bar::button_slot(content_type, content_id) {
+            return self.action_set_builtin(self.current_spec(), slot);
         }
         let slot = self.button_bar_slot(content_type, content_id)?;
         i32::try_from(slot.object).ok().filter(|_| slot.kind == GAME_COMMAND)

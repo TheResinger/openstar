@@ -54,6 +54,7 @@ pub mod dialog;
 pub mod floater;
 pub mod forced_move;
 pub mod ground_reticle;
+pub mod item_use;
 pub mod group;
 pub mod group_events;
 pub mod match_entry;

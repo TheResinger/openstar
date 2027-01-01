@@ -438,7 +438,8 @@ the action id `[code]`:
     refresh `FUN_14077e040` bound from the innate record's current entry. It does nothing while the ability list
     lacks that id.
   - 57 CastGadgetAbility (`FUN_1404da3e0`) does the same on slot 0 (`DAT_140c89d80`), with its timer at
-    `world + 0x1538`. That built-in's activate is not read `[unproven]`, and Openstar does not handle the action.
+    `world + 0x1538`. That built-in's activate is the item shortcut's (`action-bar-button.md` §5.2), of the gadget worn.
+    198 UsePotion does the same on slot 27.
   - `FUN_1403bdac0` ends every object of the list at `world + 0x6358` (vtable `+0x20`), which `FUN_1405ca481` fills as a spell's
     telegraphs are placed, and clears `+0x6360`; when the controlled unit has `+0x1620` set with `+0x1624` 1, it clears that and
     stops the unit's timer at `+0x1628`.

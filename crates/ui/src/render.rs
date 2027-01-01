@@ -154,8 +154,8 @@ impl WindowTree {
             let held = self.hover == Some(id) && self.shortcut_pressed.iter().any(|p| p.id == id);
             let hovered = self.hover == Some(id);
             draw_shortcut_icon(w, res, opacity, t, (held, hovered), self.time, &own_clip, out);
-            draw_shortcut_count(w, res, opacity, t, &own_clip, out);
-            draw_shortcut_cooldown(w, res, opacity, t, &own_clip, out);
+            draw_shortcut_count(w, res, opacity, t, self.time, &own_clip, out);
+            draw_shortcut_cooldown(w, res, opacity, t, self.time, &own_clip, out);
         }
         if w.class == "ActionBarButton" {
             draw_shortcut_hotkey(w, res, opacity, t, &own_clip, out);
@@ -671,8 +671,7 @@ fn shortcut_tint(enabled: bool, hovered: bool, darkened: bool) -> Color {
 /// `held` is the button held down with the mouse inside, and `now` the tree's clock.
 ///
 /// The rect's scale (the `+0x620` animation) stays 1: nothing in the client moves it from there.
-/// **PROVISIONAL**: the two effects of the pet and vehicle bars' shortcuts and of one failure (the jitter `+0x6c0` of a
-/// refused press and the soft glow `+0x6a0` of 112, `Target_CannotBe_Moving`) are not drawn.
+/// **PROVISIONAL**: the soft glow `+0x6a0` of one failure (112, `Target_CannotBe_Moving`) is not drawn.
 #[allow(clippy::too_many_arguments)]
 fn draw_shortcut_icon(
     w: &Window,
@@ -687,7 +686,7 @@ fn draw_shortcut_icon(
     if uses_base_button_art(w) {
         return;
     }
-    let (rect, _) = shortcut_rects(w, res);
+    let rect = shaken_rect(w, res, now);
     let state = &w.shortcut_state;
     let tint = shortcut_tint(w.enabled, hovered, state.darkened);
     out.set_saturation(state.saturation);
@@ -721,14 +720,16 @@ fn draw_shortcut_icon(
 /// top right (text flags 2) of the content rect less `RightMargin` and `BottomMargin`, in the `CountFontAttribute` font;
 /// and while one recharges, over the rect the `RechargeBar` anchors give in the content rect, the empty art and then the
 /// full one, cut to the part that is done from the bottom up.
-fn draw_shortcut_count(w: &Window, res: &mut UiResources, opacity: f32, t: f32, clip: &Rect, out: &mut DrawList) {
+fn draw_shortcut_count(
+    w: &Window, res: &mut UiResources, opacity: f32, t: f32, now: f64, clip: &Rect, out: &mut DrawList,
+) {
     let state = &w.shortcut_state;
     if state.count.is_empty() || uses_base_button_art(w) {
         return;
     }
     let attr = |k: &str| w.attrs.get(k).map_or("", |v| v.trim());
     let number = |k: &str| attr(k).parse::<f32>().unwrap_or(0.0);
-    let (content, _) = shortcut_rects(w, res);
+    let content = shaken_rect(w, res, now);
     out.raise(1);
     // The constructor's font for a form that names none.
     let font = Some(attr("CountFontAttribute")).filter(|f| !f.is_empty()).unwrap_or("Thick");
@@ -779,13 +780,15 @@ pub(crate) fn global_cooldown_rect(content: Rect, gone: f32) -> Rect {
 ///
 /// The font at `+0xc08` is `CooldownFontAttribute` (`FUN_1406c98e0`), `CRB_HeaderMedium` without it.
 /// **PROVISIONAL**: class flag bit 14, which leaves it out, has no known attribute.
-fn draw_shortcut_cooldown(w: &Window, res: &mut UiResources, opacity: f32, t: f32, clip: &Rect, out: &mut DrawList) {
+fn draw_shortcut_cooldown(
+    w: &Window, res: &mut UiResources, opacity: f32, t: f32, now: f64, clip: &Rect, out: &mut DrawList,
+) {
     const TINT: Color = Color::rgba(0.15, 0.15, 0.15, 0.75);
     let cooldown = &w.shortcut_cooldown;
     if !(cooldown.gone > 0.0 && cooldown.gone < 1.0) {
         return;
     }
-    let (rect, _) = shortcut_rects(w, res);
+    let rect = shaken_rect(w, res, now);
     if cooldown.global {
         let rect = global_cooldown_rect(rect, cooldown.gone);
         draw_sprite(res, GLOBAL_COOLDOWN_OVERLAY, rect, Color::WHITE, opacity, t, None, clip, out);
@@ -798,6 +801,24 @@ fn draw_shortcut_cooldown(w: &Window, res: &mut UiResources, opacity: f32, t: f3
     let style = TextStyle { font: res.fonts.table.resolve(font), color: Color::WHITE };
     let flags = TextFlags { center: true, vcenter: true, ..Default::default() };
     draw_text(res, &[(cooldown.text.as_str(), &style)], rect, flags, opacity, clip, out);
+}
+
+/// How far the content rect of a button jumps to one side after a refused press, and for how long (`+0x6c0`).
+const SHAKE_PX: f32 = 2.0;
+const SHAKE_S: f64 = 0.25;
+
+/// How far to the side a button refused at `at` is at `now`: the client changes sides with every frame, here 60 times a
+/// second whatever the frame rate.
+fn shake(at: Option<f64>, now: f64) -> f32 {
+    let Some(age) = at.map(|at| now - at).filter(|age| (0.0..SHAKE_S).contains(age)) else { return 0.0 };
+    if (age * 60.0) as u32 % 2 == 0 { -SHAKE_PX } else { SHAKE_PX }
+}
+
+/// The content rect of [`shortcut_rects`] where a [`shake`] has it.
+fn shaken_rect(w: &Window, res: &mut UiResources, now: f64) -> Rect {
+    let (rect, _) = shortcut_rects(w, res);
+    let by = shake(w.shortcut_state.refused_at, now);
+    Rect { left: rect.left + by, right: rect.right + by, ..rect }
 }
 
 /// An ActionBarButton's content rect (`FUN_1406c5d70`) and, with `DrawShortcutBottom`, the line its hotkey is written
@@ -1436,6 +1457,13 @@ mod tests {
     use super::*;
     use crate::form::FormDoc;
     use crate::tree::Parent;
+
+    #[test]
+    fn a_refused_button_shakes_for_a_quarter_second() {
+        assert_eq!(shake(None, 5.0), 0.0);
+        assert_eq!([5.0, 5.02, 5.04].map(|now| shake(Some(5.0), now)), [-2.0, 2.0, -2.0]);
+        assert_eq!([4.9, 5.25, 9.0].map(|now| shake(Some(5.0), now)), [0.0; 3]);
+    }
 
     #[test]
     fn lines_are_aligned_in_their_block() {

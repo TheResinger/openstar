@@ -11,7 +11,7 @@ use openstar_lua::openstar_ui::tree::ShortcutState;
 use openstar_lua::openstar_ui::{UiFiles, UiResources, WindowTree};
 use openstar_lua::openstar_wire::{
     AbilityCharges, AbilityUpdate, ActionSet, ActionSetEntry, AnyMessage, CharacterInitialize, CharacterInitializeItem, ItemAdd,
-    ItemLocation, ItemRecord, ItemStackCount, PetDespawned, PetSpawned, RegisterWorldUnit, SpellCooldown, SpellEffectInfo, SpellFinish,
+    ItemLocation, ItemRecord, ItemRemove, ItemStackCount, PetDespawned, PetSpawned, RegisterWorldUnit, SpellCooldown, SpellEffectInfo, SpellFinish,
     SpellFinishWithReason, SpellGo, SpellStart, SpellTargetInfo, UnitIndexedValue,
 };
 use openstar_lua::item::{ItemData, ItemDef, ItemSpecialRow};
@@ -58,6 +58,10 @@ impl UiFiles for Files {
                 <Control Class="ActionBarButton" Name="Gamma" ContentType="LASBar" ContentId="6"/>
                 <Control Class="ActionBarButton" Name="Summon" ContentType="LASBar" ContentId="7"/>
                 <Control Class="ActionBarButton" Name="Potion" ContentType="GCBar" ContentId="27"/>
+                <Control Class="ActionBarButton" Name="Gadget" ContentType="GCBar" ContentId="0"/>
+                <Control Class="ActionBarButton" Name="BarItem" ContentType="SBar" ContentId="12"/>
+                <Control Class="ActionBarButton" Name="BarMacro" ContentType="SBar" ContentId="13"/>
+                <Control Class="ActionBarButton" Name="BarContext" ContentType="SBar" ContentId="14"/>
             </Form></Forms>"#
                 .to_vec()
         })
@@ -533,6 +537,104 @@ fn the_potion_shows_how_many_are_left_and_its_cooldown() {
     bar.units.set_clock(13_000);
     bar.state("Strike");
     assert_eq!(cooldown("Strike"), (0.25, "6s".to_owned()));
+}
+
+/// Adds `count` of the potion at `location` and `slot`.
+fn add_potion(bar: &Bar, item_guid: u64, location: u16, slot: u32, stack_count: u32) {
+    let location = ItemLocation { location, slot };
+    let item = ItemRecord { item_guid, item_id: POTION, location, stack_count, ..Default::default() };
+    bar.units.apply(&AnyMessage::ItemAdd(ItemAdd { item, ..Default::default() }));
+}
+
+/// The places of the items used since the last look.
+fn used(bar: &Bar) -> Vec<(u16, u32)> {
+    bar.rt.dispatch_ui_events();
+    let place = |r| match r {
+        ClientRequest::ItemUse(m) => Some((m.item_location.location, m.item_location.slot)),
+        _ => None,
+    };
+    bar.units.drain_requests().into_iter().filter_map(place).collect()
+}
+
+/// An item's shortcut in a bar, and the gadget's and the potion's keys, use the first stack: worn, then in the bags.
+#[test]
+fn an_items_shortcut_uses_its_first_stack() {
+    use openstar_lua::action_bar::{GADGET_ACTION, POTION_ACTION};
+    let bar = Bar::new();
+    let tap = |action| {
+        bar.units.item_key(action, true, Default::default(), 0);
+        assert_eq!(used(&bar), [], "not before the key comes up");
+        bar.units.item_key(action, false, Default::default(), 0);
+        used(&bar)
+    };
+    assert_eq!(tap(POTION_ACTION), [], "none chosen");
+    // Only one in the bags can be chosen.
+    add_potion(&bar, 19, 1, 0, 1);
+    let choose = format!("require 'GameLib' assert(GameLib.SetShortcutPotion({POTION}))");
+    bar.rt.exec("Test", "p.lua", choose.as_bytes()).unwrap();
+    bar.units.apply(&AnyMessage::ItemRemove(ItemRemove { item_guid: 19, ..Default::default() }));
+    assert_eq!(tap(POTION_ACTION), [], "none held");
+    let s = bar.state("Potion");
+    assert_eq!((s.count.as_str(), s.refused, s.darkened, s.saturation), ("0", true, false, 0.0));
+    add_potion(&bar, 20, 1, 4, 1);
+    add_potion(&bar, 21, 1, 2, 1);
+    assert_eq!(tap(POTION_ACTION), [(1, 2)]);
+    assert_eq!(bar.state("Potion").refused_at, None);
+    bar.cooldown(1, DRINK, 40_000);
+    assert_eq!(tap(POTION_ACTION), [], "on cooldown");
+    // The Store and the Options screen have a runtime of their own on the same units, and no buttons.
+    let mut other = LuaRuntime::new().unwrap();
+    let tree = Rc::new(RefCell::new(WindowTree::new(&["Top", "DefaultStratum"])));
+    other.attach_ui(tree, Rc::new(RefCell::new(UiResources::empty())), Rc::new(Files));
+    other.attach_units(Rc::clone(&bar.units));
+    other.update(0.0);
+    assert!(bar.state("Potion").refused_at.is_some(), "the button shakes");
+    bar.cooldown(1, DRINK, 0);
+    assert_eq!(tap(GADGET_ACTION), [], "none worn");
+    assert!(bar.state("Gadget").darkened);
+    add_potion(&bar, 22, 0, 11, 1);
+    assert_eq!(tap(GADGET_ACTION), [(0, 11)]);
+    assert!(!bar.state("Gadget").darkened);
+}
+
+#[test]
+fn a_shortcut_bar_takes_items_and_macros_but_no_context_spells() {
+    let bar = Bar::new();
+    add_potion(&bar, 20, 1, 4, 3);
+    let id = bar.units.create_macro();
+    bar.units.set_macro_data(id, true, "", "Mine".into(), "MacroIcon".into(), "/mine dig");
+    bar.units.apply(&AnyMessage::ActionBarShortcutDynamic(openstar_lua::openstar_wire::ActionBarShortcutDynamic {
+        bar_index: 1,
+        unit_id: PLAYER,
+        object_ids: vec![POTION, id, DRINK],
+        shortcut_types: vec![1, 2, 9],
+    }));
+    let icon = |name: &str| {
+        bar.rt.update(0.0);
+        let mut out = String::new();
+        bar.tree.borrow_mut().for_each_window_mut(|_, w| if w.name == name { out = w.shortcut_icon.clone() });
+        out
+    };
+    assert_eq!(["BarItem", "BarMacro", "BarContext"].map(icon), ["Icon", "MacroIcon", ""]);
+    assert_eq!(bar.state("BarItem").count, "3");
+    let tap = |action| {
+        bar.units.shortcut_bar_key(action, true, Default::default(), 0);
+        bar.units.shortcut_bar_key(action, false, Default::default(), 0);
+        used(&bar)
+    };
+    assert_eq!(tap(190), [(1, 4)]);
+    // A refusal shakes the button for a while, and no other.
+    assert_eq!(bar.state("BarItem").refused_at, None);
+    bar.cooldown(1, DRINK, 40_000);
+    assert_eq!(tap(190), []);
+    assert!(bar.state("BarItem").refused_at.is_some());
+    assert_eq!(bar.state("BarMacro").refused_at, None);
+    assert_eq!(tap(192), [], "a context spell's slot is empty");
+    let script = "Mine = { On = function(self, c, a) Ran = c .. ' ' .. a end } \
+                  Apollo.RegisterSlashCommand('mine', 'On', Mine)";
+    bar.rt.exec("Test", "m.lua", script.as_bytes()).unwrap();
+    assert_eq!(tap(191), []);
+    bar.rt.exec("Test", "m.lua", b"assert(Ran == 'mine dig', tostring(Ran))").unwrap();
 }
 
 /// `FUN_1405a4b80`: while the pet an ability summoned lives, its button is the pet's ability, at the tier the Ability Book has.

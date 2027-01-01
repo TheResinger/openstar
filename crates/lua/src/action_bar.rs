@@ -60,12 +60,16 @@ use std::collections::HashMap;
 
 use mlua::Lua;
 use openstar_rules::ability_queue::{Timers, DEFAULT_QUEUE_MAX_MS};
+use openstar_rules::cast_rules::TARGET_RANGE_MAX;
 use openstar_ui::ShortcutSignal;
 use openstar_wire::AbilityButton;
 
 use crate::cast::{Cast, CombatEvent};
 use crate::ground_reticle::{Aimed, BarCaster, TARGET_TYPE_RETICLE};
-use crate::pet::{Slot, GAME_COMMAND, PET_COMMAND, PLAYER_SPELL, UNIT_PET_COMMAND, UNIT_SPELL, VEHICLE_SPELL};
+use crate::auto_walk::OnArrival;
+use crate::cast_check::Shaken;
+use crate::item_use::ShortcutUse;
+use crate::pet::{Slot, GAME_COMMAND, ITEM, MACRO, PET_COMMAND, PLAYER_SPELL, UNIT_PET_COMMAND, UNIT_SPELL, VEHICLE_SPELL};
 use crate::ui_event::EventArg;
 use crate::unit::{ClientRequest, Units};
 
@@ -74,9 +78,10 @@ pub const FIRST_SLOT_ACTION: u32 = 49;
 /// `InputAction.tbl` 33, SprintModifier, and 123, CastInnateAbility ([`Units::innate_key`]).
 const SPRINT_ACTION: u32 = 33;
 pub const INNATE_ACTION: u32 = 123;
-/// `InputAction.tbl` 197, Mount, and 198, UsePotion.
+/// `InputAction.tbl` 197, Mount, 198, UsePotion, and 57, CastGadgetAbility.
 pub const MOUNT_ACTION: u32 = 197;
-const POTION_ACTION: u32 = 198;
+pub const POTION_ACTION: u32 = 198;
+pub const GADGET_ACTION: u32 = 57;
 /// `InputAction.tbl` 48, CastObjectiveAbility, and 35, PathAction.
 pub const OBJECTIVE_ACTION: u32 = 48;
 const PATH_ACTION: u32 = 35;
@@ -167,9 +172,9 @@ impl ActionBarSettings {
     }
 }
 
-/// The action bar slot an input action presses, if it is one.
+/// The action bar slot an input action presses, if it is one. That of slot 8 is the gadget's ([`Units::item_key`]).
 pub fn slot_of_action(action: u32) -> Option<u8> {
-    action.checked_sub(FIRST_SLOT_ACTION).filter(|&s| s < SLOTS).map(|s| s as u8)
+    action.checked_sub(FIRST_SLOT_ACTION).filter(|&s| s < SLOTS && action != GADGET_ACTION).map(|s| s as u8)
 }
 
 /// Whether an input action presses a slot of the pet bar or of the floating bar ([`Units::shortcut_bar_key`]).
@@ -240,7 +245,7 @@ pub(crate) fn run_mouse_signals(lua: &Lua) -> mlua::Result<()> {
 
 /// The action set slot an ActionBarButton with `content_type` and `content_id` shows: `content_id % 12` for `LASBar`,
 /// `content_id` for `ABar`, none for the other types or past the set.
-fn button_slot(content_type: &str, content_id: i32) -> Option<u8> {
+pub(crate) fn button_slot(content_type: &str, content_id: i32) -> Option<u8> {
     let id = content_id as u32;
     let slot = match content_type {
         "LASBar" => id % 12,
@@ -315,6 +320,7 @@ impl Units {
             // `FUN_1405c97a0`.
             let Some(spell4_id) = self.button_shortcut_spell(content_type, content_id, true).filter(|_| state == 0) else { return };
             if let Err(reason) = self.cast_context_spell(spell4_id) {
+                self.shake(Shaken::Context(spell4_id));
                 self.cast_refused(spell4_id, reason);
             }
         } else if let Some(slot) = button_slot(content_type, content_id) {
@@ -324,15 +330,16 @@ impl Units {
 
     /// `FUN_1405c9b90`: the shortcut in `slot` of shortcut bar `bar` activated with `state`. A spell is cast by the player
     /// (type 6), by the vehicle or taxi they ride, if any (7), or by the shortcut's unit (10); a pet command is sent by its
-    /// place. A refused spell is not told of: the client only flashes the button, which is not built.
-    ///
-    /// **PROVISIONAL**: items, macros and context spells in a bar are not built, and the shortcut's `+0x208`, which the keys
-    /// want non-zero, is not read.
+    /// place. A refused spell is not told of, the button only shakes. An item is used and a macro run by
+    /// [`crate::item_use::run_shortcut_uses`].
     fn activate_bar_slot(&self, bar: u8, slot: u8, state: u8, settings: ActionBarSettings, now: u64) {
         let Some(shortcut) = self.bar_slot(bar.into(), slot.into()) else { return };
         let Slot { kind, object, unit } = shortcut;
         if kind == GAME_COMMAND {
             return self.activate_builtin(object as i32, state, settings, now);
+        }
+        if kind == ITEM {
+            return self.queue_shortcut_use(ShortcutUse::Item { item_id: object, state, of: Shaken::Bar(bar, slot) });
         }
         if state != 0 {
             return;
@@ -351,19 +358,20 @@ impl Units {
                 return self.push_request(ClientRequest::ActionBarPetCommand(m));
             }
             UNIT_PET_COMMAND => None,
+            MACRO => return self.queue_shortcut_use(ShortcutUse::Macro(object)),
             _ => return log::debug!(target: "action_bar", "bar {bar} slot {slot}: shortcut type {kind} is not built"),
         };
         let Some(caster) = caster else { return };
         if let Err(reason) = self.cast_bar_spell(caster, (bar, slot), object, settings) {
             log::debug!(target: "action_bar", "bar {bar} slot {slot}: spell {object} refused here, reason {reason}");
+            self.shake(Shaken::Bar(bar, slot));
         }
     }
 
     /// `FUN_14039ac90`: 0x0096 for `spell4_id` in `place`, a bar and a slot, cast by `caster`, or why it is refused here. A
     /// ground spell arms its reticle first, once the check lets it, and tells of a refusal itself; with one armed it goes to
-    /// the place. Another spell leaves an armed reticle be.
-    ///
-    /// **PROVISIONAL**: of a caster other than the player only the cooldowns are asked. The walk into range is not built.
+    /// the place. Another spell leaves an armed reticle be. Refused for its range, the player may walk to the target
+    /// ([`Units::start_cast_walk`]), whoever casts it.
     pub(crate) fn cast_bar_spell(
         &self,
         caster: u32,
@@ -377,7 +385,7 @@ impl Units {
         let check = || match () {
             _ if own => self.cast_check(spell4_id, settings.queue_max_ms),
             _ if kind == KIND_PET => CastCheck::default(),
-            _ => self.timers_check(spell4_id, settings.queue_max_ms),
+            _ => self.others_check(caster, spell4_id, settings.queue_max_ms),
         };
         let (bar, slot) = place;
         let mut at = self.ground_place().at;
@@ -405,10 +413,22 @@ impl Units {
             return Ok(());
         }
         let check = check();
-        if let Some(reason) = check.failures.first().copied().or(place_failure) {
+        let target_unit_id = self.bar_target(caster, spell4_id);
+        let sent = match check.failures.first() {
+            _ if own => self.sent_check(spell4_id, &check),
+            Some(&reason) => Err((reason, target_unit_id)),
+            None => Ok(check.queued),
+        };
+        match sent {
+            Err((TARGET_RANGE_MAX, unit)) if self.start_cast_walk(OnArrival::Bar { slot, spell4_id }, unit, spell4_id) => {
+                return Ok(());
+            }
+            Err((reason, _)) => return Err(reason),
+            Ok(_) => {}
+        }
+        if let Some(reason) = place_failure {
             return Err(reason);
         }
-        let target_unit_id = self.bar_target(caster, spell4_id);
         at = self.unit_position(target_unit_id).unwrap_or(at);
         let client_cast_id = self.next_client_cast();
         self.begin_own_cast(client_cast_id, spell4_id, target_unit_id);
@@ -432,18 +452,31 @@ impl Units {
         CastCheck { failures: timers.cooldown.into_iter().collect(), queued: timers.queued }
     }
 
-    /// Whether a button shows a shortcut bar's spell that a unit other than the player casts.
-    pub(crate) fn cast_by_other(&self, content_type: &str, content_id: i32) -> bool {
-        self.button_bar_slot(content_type, content_id).is_some_and(|s| match s.kind {
-            UNIT_SPELL => Some(s.unit) != self.player(),
-            VEHICLE_SPELL => self.player_ridden(&[KIND_VEHICLE, crate::vehicle::KIND_TAXI]).is_some(),
-            _ => false,
-        })
+    /// The unit other than the player that casts the shortcut bar's spell a button shows.
+    pub(crate) fn cast_by_other(&self, content_type: &str, content_id: i32) -> Option<u32> {
+        let shortcut = self.button_bar_slot(content_type, content_id)?;
+        match shortcut.kind {
+            UNIT_SPELL => Some(shortcut.unit).filter(|&u| Some(u) != self.player()),
+            VEHICLE_SPELL => self.player_ridden(&[KIND_VEHICLE, crate::vehicle::KIND_TAXI]),
+            _ => None,
+        }
+    }
+
+    /// The shortcut an ActionBarButton shows, as [`Units::shake`] names those that can.
+    pub(crate) fn button_shaken(&self, content_type: &str, content_id: i32) -> Option<Shaken> {
+        if let Some(id) = self.button_builtin(content_type, content_id) {
+            return Some(Shaken::Builtin(id));
+        }
+        if let Some((bar, slot)) = crate::pet::button_bar(content_type, content_id) {
+            return Some(Shaken::Bar(bar as u8, slot as u8));
+        }
+        owner_type(content_type)?;
+        self.button_shortcut_spell(content_type, content_id, true).map(Shaken::Context)
     }
 
     /// The unit a bar's spell cast by `caster` names (`FUN_14055bdc0`): [`Units::cast_target`]'s, with another caster itself
     /// where the player would name themselves.
-    fn bar_target(&self, caster: u32, spell4_id: u32) -> u32 {
+    pub(crate) fn bar_target(&self, caster: u32, spell4_id: u32) -> u32 {
         let target = self.cast_target(spell4_id);
         let itself = self.controlled_unit() == Some(target) && !matches!(self.spell(spell4_id).target_type, 1 | 3 | 5 | 8);
         if itself { caster } else { target }
@@ -470,6 +503,8 @@ impl Units {
     /// - 2 innate (`0x14077e0b0`), the recalls 18, 19, 28 and 29 and the housing recall 20 (`FUN_1405c9b90`), and
     ///   26 mount (`FUN_14077fc70`, which first binds the mount its refresh also binds) reach the ability shortcut's
     ///   activate for the spell they are bound to;
+    /// - 0 the gadget and 27 the potion are shortcuts of an item, the one worn in equipped slot 11 and that of
+    ///   `GameLib.SetShortcutPotion` ([`crate::item_use::run_shortcut_uses`]);
     /// - 9 loot (`FUN_14077ebf0`) vacuums the loot on state 0 (`FUN_140398400`);
     /// - 17 interact (`FUN_14077f810`) does the Interact key's press on state 0 (`FUN_1404d9450(world, 1)`);
     /// - 8 disembark (`0x14077eff0`) gets the player off what they ride on state 0 (`FUN_14039e400`);
@@ -477,9 +512,15 @@ impl Units {
     ///   without one, whatever the state;
     /// - 30 to 35, the housing windows and the edit mode, on state 0 ([`Units::housing_command`]).
     ///
-    /// The others (gadget, sprint, walk, the potion, the dashes, ...) are not built.
+    /// The others (sprint, walk, the dashes, ...) are not built.
     fn activate_builtin(&self, id: i32, state: u8, settings: ActionBarSettings, now: u64) {
         match id {
+            0 | 27 => {
+                let item_id = if id == 0 { self.worn_gadget() } else { self.shortcut_potion.get() };
+                if item_id != 0 {
+                    self.queue_shortcut_use(ShortcutUse::Item { item_id, state, of: Shaken::Builtin(id) });
+                }
+            }
             2 => self.activate_innate(state, settings, now),
             18..=20 | 26 | 28 | 29 => self.activate_bound(id as usize, state, settings, now),
             9 if state == 0 => {
@@ -506,9 +547,9 @@ impl Units {
     /// Asked are the depth of water for a mount ([`Units::mount_in_water`]), the charges, what [`Units::caster_failures`]
     /// does and the caster's prerequisite (`Spell4.prerequisiteIdCasterCast`; an Esper's innate asks for combat).
     ///
-    /// **PROVISIONAL**: the target and its range are left to the server here, since the client picks a target or walks up
-    /// to it before it refuses (`FUN_14055bdc0`, `FUN_140559500`); the button's own check
-    /// ([`Units::shown_failure`]) looks at them.
+    /// The target and its range are not asked here, but before a cast is sent ([`Units::sent_check`]) and by the button's
+    /// own check ([`Units::shown_failure`]). **PROVISIONAL**: a missing target is left to the server, since the client
+    /// picks one (`FUN_14055bdc0`).
     pub(crate) fn cast_check(&self, spell4_id: u32, queue_max_ms: u32) -> CastCheck {
         let (Some(spell), Some(player)) = (self.spells.get(spell4_id), self.player()) else {
             return CastCheck::default();
@@ -536,7 +577,7 @@ impl Units {
         };
         let timers = self.cast_timers(spell4_id).check(queue_max_ms);
         let caster = self.caster_failure(player, spell4_id, spell, ignored);
-        let (requirement, cost) = (self.requirement_failure(player, spell), self.unpaid_cost(spell4_id));
+        let (requirement, cost) = (self.requirement_failure(player, spell), self.unpaid_cost(player, spell4_id));
         let weapon = self.weapon_failure(spell4_id);
         let failures = [caster, timers.cooldown, requirement, cost, weapon].into_iter().flatten().collect();
         CastCheck { failures, queued: timers.queued }
@@ -584,14 +625,14 @@ impl Units {
         timers
     }
 
-    /// The failure for the first of `spell4_id`'s costs (`Spell4.innateCostType0/1`, `innateCost0/1`) the player
+    /// The failure for the first of `spell4_id`'s costs (`Spell4.innateCostType0/1`, `innateCost0/1`) `caster`
     /// cannot pay from their Focus and class resources (`FUN_1403b3320`, which compares whole numbers). On the real
     /// client an Esper's Mind Burst (one Psi Point) is red with none.
     ///
     /// **PROVISIONAL**: the vitals 20 to 24 (interrupt armor's, the pets') are not looked at.
-    fn unpaid_cost(&self, spell4_id: u32) -> Option<u16> {
+    pub(crate) fn unpaid_cost(&self, caster: u32, spell4_id: u32) -> Option<u16> {
         let spell = self.spells.get(spell4_id)?;
-        let player = self.player().and_then(|p| self.get(p))?;
+        let player = self.get(caster)?;
         spell.innate_costs.iter().filter(|&&(_, cost)| cost != 0).find_map(|&(vital, cost)| {
             let (have, cost) = match self.vital(&player, vital) {
                 Some((focus, _)) if vital == VITAL_FOCUS => {
@@ -649,6 +690,14 @@ impl Units {
     /// The mount key (input action 197, `FUN_14077fc70`), went down or up at `now` (ms).
     pub fn mount_key(&self, down: bool, settings: ActionBarSettings, now: u64) {
         self.activate_builtin(crate::gc_bar::MOUNT as i32, u8::from(down), settings, now);
+    }
+
+    /// The gadget's key ([`GADGET_ACTION`], `FUN_1404da3e0`) or the potion's ([`POTION_ACTION`]) went down or up. Their
+    /// shortcuts do nothing on the press's own state, 2.
+    pub fn item_key(&self, action: u32, down: bool, settings: ActionBarSettings, now: u64) {
+        let id = if action == GADGET_ACTION { crate::gc_bar::GADGET } else { crate::gc_bar::POTION };
+        self.key_held(action, down);
+        self.activate_builtin(id as i32, u8::from(down), settings, now);
     }
 
     /// 0x04DB or 0x009A for the ability at `index` once the player is off what they rode (`0x14039eaf0`, kinds 4 and 10).
@@ -733,6 +782,12 @@ impl Units {
 
     /// `FUN_1405c9900`: the shortcut in `slot` of the current action set activated with `state`.
     fn activate_slot(&self, slot: u8, state: u8, settings: ActionBarSettings, now: u64) {
+        if let Some(id) = self.action_set_builtin(self.spec(), slot) {
+            if self.builtin_fits(slot, id) {
+                self.activate_builtin(id, state, settings, now);
+            }
+            return;
+        }
         let Some(base_id) = crate::action_set::slot_base_id(self, self.spec(), slot) else {
             log::debug!(target: "action_bar", "slot {slot}: no shortcut in action set {} ({:?})", self.spec(),
                 self.action_set_slot(self.spec(), slot));
@@ -873,7 +928,16 @@ impl Units {
             }
             return;
         }
-        let Some(queued) = self.may_cast(spell4_id, settings) else { return };
+        let check = self.cast_check(spell4_id, settings.queue_max_ms);
+        let queued = match self.sent_check(spell4_id, &check) {
+            Ok(queued) => queued,
+            // PROVISIONAL: the client does not walk while `FUN_1405a4ce0` gives something for the ability, which is not read.
+            Err((TARGET_RANGE_MAX, unit)) if self.start_cast_walk(OnArrival::Ability(index), unit, spell4_id) => return,
+            Err((reason, _)) => {
+                log::debug!(target: "action_bar", "spell {spell4_id}: refused here, reason {reason}");
+                return self.cast_refused(spell4_id, reason);
+            }
+        };
         if let Some(reason) = place_failure.filter(|_| on_ground.is_some()) {
             return self.cast_refused(spell4_id, reason);
         }
@@ -942,7 +1006,7 @@ impl Units {
 
     /// `FUN_14039b340`: 0x009D for the spell of a context shortcut (0x0176), or why it is refused here. The player gets off
     /// what they ride first if the spell asks for that. A ground spell (`targetType` 4) arms its reticle first, and with one
-    /// armed goes to the place. **PROVISIONAL**: the walk into range is not built.
+    /// armed goes to the place. Refused for its range, the player may walk into it ([`Units::start_cast_walk`]).
     pub(crate) fn cast_context_spell(&self, spell4_id: u32) -> Result<(), u16> {
         /// `UnableToCreateSpell`.
         const NOT_OFFERED: u16 = 1;
@@ -973,7 +1037,14 @@ impl Units {
             return Ok(());
         }
         let check = self.cast_check(spell4_id, queue_max_ms);
-        if let Some(reason) = check.failures.first().copied().or(place_failure) {
+        match self.sent_check(spell4_id, &check) {
+            Err((TARGET_RANGE_MAX, unit)) if self.start_cast_walk(OnArrival::Context(spell4_id), unit, spell4_id) => {
+                return Ok(());
+            }
+            Err((reason, _)) => return Err(reason),
+            Ok(_) => {}
+        }
+        if let Some(reason) = place_failure {
             return Err(reason);
         }
         let target_unit_id = self.cast_target(spell4_id);
@@ -1068,14 +1139,23 @@ impl Units {
     ///
     /// - `LASBar` and `ABar`: [`Units::button_shortcut_spell`] and that spell's `Spell4Base.icon` (`FUN_1405c8600`).
     /// - `GCBar` shows the world's built-in shortcut `content_id` (`DAT_140c89d80[id]`, ids below 36), as its last
-    ///   refresh left it ([`Units::gc_bar`]); so does an `SBar` or an `RMSBar` whose shortcut is one of them.
-    /// - A pet command in a shortcut bar has an icon of its own and no spell.
+    ///   refresh left it ([`Units::gc_bar`]); so does a button of another type whose shortcut is one of them.
+    /// - A pet command in a shortcut bar has an icon of its own and no spell, and so has a macro, its sprite. An item has
+    ///   its icon and what it shows ([`crate::gc_bar::refresh_bar_item`]).
     pub(crate) fn button_shortcut(&self, content_type: &str, content_id: i32) -> Option<crate::gc_bar::Builtin> {
         if let Some(id) = self.button_builtin(content_type, content_id) {
             return self.gc_bar(id);
         }
-        if let Some(icon) = self.button_bar_slot(content_type, content_id).and_then(|s| s.command_icon()) {
-            return Some(crate::gc_bar::Builtin { spell4_id: None, icon: icon.to_owned(), item: None });
+        if let Some(slot) = self.button_bar_slot(content_type, content_id) {
+            let plain = |icon: String| Some(crate::gc_bar::Builtin { spell4_id: None, icon, item: None });
+            match slot.kind {
+                ITEM => return self.bar_items.borrow().get(&slot.object).cloned(),
+                MACRO => return self.macro_by_id(slot.object).and_then(|m| plain(m.sprite)),
+                _ => {}
+            }
+            if let Some(icon) = slot.command_icon() {
+                return plain(icon.to_owned());
+            }
         }
         let spell4_id = self.button_shortcut_spell(content_type, content_id, true)?;
         Some(crate::gc_bar::Builtin { spell4_id: Some(spell4_id), icon: self.spells.icon(spell4_id).to_owned(), item: None })
@@ -1125,6 +1205,7 @@ mod tests {
         assert_eq!(button_action("LASBar", 13), Some(50), "wraps at 12");
         assert_eq!(button_action("ABar", 12), Some(61), "ActionBar1_Slot1");
         assert_eq!(button_action("RMSBar", 13), Some(50));
+        assert_eq!(button_action("GCBar", 0), None, "the gadget's shows none");
         assert_eq!(button_action("GCBar", 2), Some(123), "CastInnateAbility");
         assert_eq!(button_action("GCBar", 5), Some(33), "SprintModifier");
         assert_eq!(button_action("GCBar", 26), Some(197), "Mount");
@@ -1166,5 +1247,6 @@ mod tests {
         assert_eq!(slot_of_action(49), Some(0));
         assert_eq!(slot_of_action(96), Some(47));
         assert_eq!(slot_of_action(97), None);
+        assert_eq!(slot_of_action(57), None, "the gadget's");
     }
 }

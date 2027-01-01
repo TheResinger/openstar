@@ -7,12 +7,13 @@ use std::rc::Rc;
 
 use openstar_lua::activation::{ActivationTables, CreatureActivation};
 use openstar_lua::item::ItemSpecialRow;
-use openstar_lua::openstar_rules::{Formulas, SpellCast, SpellCasts};
+use openstar_lua::openstar_rules::{Formulas, SpellCast, SpellCasts, UnitVehicle, Vehicles};
 use openstar_lua::openstar_ui::{MouseButton, UiFiles, UiResources, WindowId, WindowTree};
 use openstar_lua::openstar_wire::{
     AnyMessage, BankQuickMoveRequest, ItemAdd, ItemDeleteRequest, ItemFlags, ItemLocation, ItemMove, ItemMoveRequest, ItemOperationError,
     ItemPlacement, ItemRecord, ItemSalvageRequest, ItemSplitRequest, ItemSwap, P2PTradeAddItem, P2PTradeResult,
-    RewardProperties, RewardPropertyEntry, SpellCooldown, SpellStart, VendorSell,
+    RewardProperties, RewardPropertyEntry, SpellCooldown, SpellStart, VehiclePassenger, VehiclePassengerAdded,
+    VehiclePassengerRemoved, VendorSell,
 };
 use openstar_lua::unit::{ClientRequest, UnitState};
 use openstar_lua::{GameInfo, GameLib, Item2Row, ItemData, ItemKindRow, LuaRuntime, Units};
@@ -124,13 +125,19 @@ impl Setup {
         let service = |flags| CreatureActivation { flags, ..CreatureActivation::default() };
         let creatures = HashMap::from([(1, service(0x1)), (2, service(0x2000_0000)), (3, service(0x8000))]);
         let healing = SpellCast { cast_time_ms: 2000, cast_bar_type: 1, ..SpellCast::default() };
-        let throw = SpellCast { target_type: 4, max_range: 20.0, ..SpellCast::default() };
+        // Not while riding (`Spell4Conditions` 3).
+        let throw = SpellCast { target_type: 4, max_range: 20.0, caster_conditions_id: 3, ..SpellCast::default() };
+        let mut spells = SpellCasts::from_spells([(HEALING, healing), (THROW, throw)]);
+        spells.add_conditions(3, 0x20, 0);
+        let mut vehicles = Vehicles::default();
+        vehicles.add(411, UnitVehicle { kind: 4, ..Default::default() });
         let texts = [(4000, "You can't use that"), (4005, "Not there"), (128963, "Not in combat")];
         let texts = texts.into_iter().map(|(id, s)| (id, s.to_owned())).collect();
         let units = Rc::new(
             Units::new(Formulas::from_rows([]))
                 .with_ui_texts(texts)
-                .with_spells(SpellCasts::from_spells([(HEALING, healing), (THROW, throw)]))
+                .with_spells(spells)
+                .with_vehicles(vehicles)
                 .with_activation_tables(ActivationTables { creatures, ..Default::default() }),
         );
         units.insert(1, UnitState { kind: 20, level: 10, ..UnitState::default() });
@@ -666,4 +673,43 @@ fn a_thrown_item_waits_for_its_place() {
     aim(12.0);
     assert!(s.units.reticle_clicked());
     assert_eq!((s.sent(), refused()), (vec![], vec![0x1a]));
+}
+
+/// On a mount the item is aimed and the player gets off at the click. Once they are down it is used again if it is still
+/// the one there (`FUN_14039eaf0`), which aims it anew, and the next click throws it.
+#[test]
+fn an_item_thrown_from_a_mount_waits_for_the_player_to_get_off() {
+    use openstar_lua::ground_reticle::GroundPlace;
+    const MOUNT: u32 = 51;
+    let thrown = |swapped: bool, cooldown_ms: u32| {
+        let s = Setup::new();
+        s.add(7, GRENADE, 1, 0, 1);
+        s.units.insert(MOUNT, UnitState { kind: 7, unit_vehicle: 411, ..UnitState::default() });
+        let passenger = VehiclePassenger { seat_type: 0, seat_index: 0, unit_id: 1 };
+        s.units.apply(&AnyMessage::VehiclePassengerAdded(VehiclePassengerAdded { vehicle_unit_id: MOUNT, passenger }));
+        s.sent();
+        s.click(0, MouseButton::Right, 0);
+        assert!(s.units.ground_reticle().is_some());
+        s.units.set_ground_place(Some(GroundPlace { at: [12.0, 0.0, 0.0], in_sight: true }));
+        // A global cooldown, as getting on leaves one: one short enough to queue behind does not keep the player on.
+        let global = SpellCooldown { r#type: 0, cooldown_id: 100, duration_ms: cooldown_ms, ..Default::default() };
+        s.units.apply(&AnyMessage::SpellCooldown(global));
+        assert!(s.units.reticle_clicked());
+        if !matches!(s.sent()[..], [ClientRequest::Disembark(_)]) {
+            return false;
+        }
+        s.units.apply(&AnyMessage::SpellCooldown(SpellCooldown { r#type: 0, cooldown_id: 100, ..Default::default() }));
+        if swapped {
+            s.add(8, GRENADE, 1, 0, 1);
+        }
+        let off = VehiclePassengerRemoved { vehicle_unit_id: MOUNT, passenger_unit_id: 1 };
+        s.units.apply(&AnyMessage::VehiclePassengerRemoved(off));
+        assert!(!s.sent().iter().any(|r| matches!(r, ClientRequest::ItemUse(_))));
+        s.units.set_ground_place(Some(GroundPlace { at: [12.0, 0.0, 0.0], in_sight: true }));
+        s.units.reticle_clicked() && matches!(&s.sent()[..], [ClientRequest::ItemUse(m)] if m.position.x == 12.0)
+    };
+    assert!(thrown(false, 0));
+    assert!(!thrown(true, 0));
+    assert!(thrown(false, 100));
+    assert!(!thrown(false, 5000));
 }

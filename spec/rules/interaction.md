@@ -425,7 +425,7 @@ the mover, sets kind 2, the unit, the range and the game command (3, ActivateTar
 | Offset | Meaning |
 |--------|---------|
 | `+0x00` | `player.clickToMove` as last seen (`key-bindings.md` §6.10.4) |
-| `+0x04` | kind: -1 none, 0 a point, 1 a unit to follow, 2 a game command, 3 and 4 a cast, 5 and 6 an item, 7 another item use |
+| `+0x04` | kind: -1 none, 0 a point, 1 a unit to follow, 2 a game command, 3 an item, 4 an ability, 5 and 6 a shortcut bar's spell, 7 a context spell |
 | `+0x08` | walk this frame |
 | `+0x0c` | the unit's id |
 | `+0x20` | where to; the unit's place each frame |
@@ -458,7 +458,23 @@ camera's offset takes up the turn, so the view does not jump. What resets the mo
 - an activation in range that succeeds, an attack (`FUN_140397850`), and a trade opening (`FUN_1403a6a40`).
 
 `FUN_140397850` (command 1, `DefaultAttack`) and `FUN_140397ce0` walk to their target the same way, asked of
-`player.moveToTargetOnSelfAOE`. Openstar builds only the interaction's walk.
+`player.moveToTargetOnSelfAOE`; Openstar does not build these two.
+
+**A cast out of range** (105) walks as well, and returns 2 (`MovingToCast`), of which nothing is told `[code]`:
+
+| Kind | Started by | Allowed by | Walks into | On arrival |
+|---|---|---|---|---|
+| 3 | `FUN_1405593e0`, an item (0x0943) | `player.moveToActivate` | the spell's `targetMaxRange` | `FUN_1403998e0` at the same place |
+| 4 | `FUN_140559500`, an ability | `player.moveToTargetOnSelfAOE` | `GameFormula` 434 `datafloat0` of it, 0.85 without the row | `FUN_14039a040` |
+| 5, 6 | `FUN_140559650`, a shortcut bar's spell | the same | `targetMaxRange` | `FUN_14039ac90`, always of bar 0, or 7 past slot 11, with the player as caster |
+| 7 | `FUN_1405597b0`, a context spell | the same | `targetMaxRange` | `FUN_14039b340` |
+
+Only the cast walks. The press of an ability's key asks first (`FUN_1405c9900` state 2, `FUN_14039a040` with its fourth argument
+1) and tells the 105, whether `spell.holdToContinueCasting` is on or not; with it off the release then casts, and walks.
+
+With `player.moveToTargetOnSelfAOE` on, a harmful spell round its caster (`targetType` 2) is asked for the range to the caster's
+target first, so it walks there too. An ability's walk is left out while `FUN_1405a4ce0` gives something, which is not read.
+On arrival the client does not look whether the item is still the one it was; Openstar does.
 
 `FUN_14047a140(unit)`, which the talk handler calls first, sets `unit + 0x18a8` to 1 and `unit + 0x3608` to
 `GameFormula` `0x178`'s value in seconds (3 when the row is missing), and `world + 0x6f98` to 1 when the unit is the

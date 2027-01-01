@@ -2,7 +2,7 @@
 //! keeps, and the prompts its action bar button can show (`spec/rules/action-bar-button.md` §6, §7): the columns
 //! `FUN_140568540` copies into the spell's descriptor for the cast check (`FUN_1403afb10`, `FUN_1403b0880`).
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use openstar_tables::format::Tbl;
 
@@ -148,6 +148,8 @@ pub struct CastRuleTable {
     runners: HashMap<u32, RunnerArt>,
     /// `Spell4GroupList.tbl`: the groups of each list.
     groups: HashMap<u32, Vec<u32>>,
+    /// The spells with an effect of type 105, `SettlerCampfire`.
+    campfires: HashSet<u32>,
 }
 
 /// The tables [`CastRuleTable::from_tbls`] reads.
@@ -227,7 +229,26 @@ impl CastRuleTable {
         let columns = (0..32).map_while(|i| t.group_lists.column_index(&format!("spellGroupId{i:02}"))).collect::<Vec<_>>();
         let of = |r: usize| columns.iter().map(|&c| t.group_lists.u32(r, c)).filter(|&g| g != 0).collect();
         let groups = (0..t.group_lists.row_count).map(|r| (t.group_lists.u32(r, id), of(r))).collect();
-        Ok(CastRuleTable { rules, runners, groups })
+        Ok(CastRuleTable { rules, runners, groups, campfires: HashSet::new() })
+    }
+
+    /// Reads which spells make a campfire from `Spell4Effects.tbl`.
+    pub fn read_campfires(&mut self, effects: &Tbl) -> Result<(), Error> {
+        const SETTLER_CAMPFIRE: u32 = 105;
+        let (spell, kind) = (column(effects, "spellId")?, column(effects, "effectType")?);
+        let rows = (0..effects.row_count).filter(|&r| effects.u32(r, kind) == SETTLER_CAMPFIRE);
+        self.campfires = rows.map(|r| effects.u32(r, spell)).collect();
+        Ok(())
+    }
+
+    /// Whether `spell4_id` makes a campfire, which is not put near another (`FUN_140565d40`).
+    pub fn makes_campfire(&self, spell4_id: u32) -> bool {
+        self.campfires.contains(&spell4_id)
+    }
+
+    /// Makes `spell4_id` one that does (tests, tools).
+    pub fn add_campfire(&mut self, spell4_id: u32) {
+        self.campfires.insert(spell4_id);
     }
 
     /// Whether `spell4_id` is in spell group `group` (`0x140561d80`).

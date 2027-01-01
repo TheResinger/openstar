@@ -256,19 +256,19 @@ fn ability_spell(u: &crate::unit::Units, base_id: u32) -> Option<u32> {
 }
 
 /// What the button of `spell` shows of its state (`FUN_1405c8600`, `FUN_1405c8ec0`, `FUN_1405c8130`; `spec/rules/action-bar-button.md`
-/// §6 to §8); `others` when a unit that is not the player casts it ([`crate::unit::Units::cast_by_other`]). The flashes `before` go on; `events` start new ones at `now`.
+/// §6 to §8); `other` is the unit that casts it instead of the player ([`crate::unit::Units::cast_by_other`]). The flashes `before` go on; `events` start new ones at `now`.
 fn shortcut_state(
     u: &crate::unit::Units,
     spell: u32,
-    others: bool,
+    other: Option<u32>,
     queue_max_ms: u32,
     events: &crate::cast_check::ShortcutEvents,
     now: f64,
     before: &ShortcutState,
 ) -> ShortcutState {
-    let failure = match others {
-        true => u.timers_check(spell, queue_max_ms).failures.first().copied(),
-        false => u.shown_failure(spell, queue_max_ms),
+    let failure = match other {
+        Some(caster) => u.others_check(caster, spell, queue_max_ms).failures.last().copied(),
+        None => u.shown_failure(spell, queue_max_ms),
     };
     let look = crate::unit::Units::refused_look(failure);
     let charges = u.spells().get(spell).and_then(|s| u.shown_charges(s));
@@ -289,6 +289,7 @@ fn shortcut_state(
         ready_at: started(events.ready, before.ready_at),
         off_cooldown_at: started(u.off_cooldown(spell, events), before.off_cooldown_at),
         interrupted_at: started(events.interrupted.contains(&spell), before.interrupted_at),
+        refused_at: before.refused_at,
     }
 }
 
@@ -312,7 +313,8 @@ pub(crate) fn update_action_buttons(lua: &Lua) {
     let units = crate::unit::units(lua);
     let queue_max_ms = crate::action_bar::ActionBarSettings::read(&crate::host::host(lua).cvars).queue_max_ms;
     let mut changed = Vec::new();
-    let events = units.as_deref().map(crate::unit::Units::take_shortcut_events).unwrap_or_default();
+    // Taken by the first button: the Store and the Options screen run this on the same units, and have none.
+    let mut taken = None;
     let now = ui.tree.borrow().time();
     ui.tree.borrow_mut().for_each_window_mut(|id, w| {
         // FUN_1406da8d0: an AbilityItemWindow whose ability is not in the Ability Book loses its icon and text.
@@ -327,8 +329,15 @@ pub(crate) fn update_action_buttons(lua: &Lua) {
         if w.class != "ActionBarButton" {
             return;
         }
-        if let Some((u, id)) = units.as_deref().and_then(|u| Some((u, u.button_builtin(&w.content_type, w.content_id)?))) {
+        let events = &*taken
+            .get_or_insert_with(|| units.as_deref().map(crate::unit::Units::take_shortcut_events).unwrap_or_default());
+        if let Some((u, id)) = units.as_deref().and_then(|u| Some((u, u.button_builtin_unfiltered(&w.content_type, w.content_id)?))) {
             crate::gc_bar::refresh(lua, u, id);
+        }
+        if let Some((u, slot)) = units.as_deref().and_then(|u| Some((u, u.button_bar_slot(&w.content_type, w.content_id)?))) {
+            if slot.kind == crate::pet::ITEM {
+                crate::gc_bar::refresh_bar_item(lua, u, slot.object);
+            }
         }
         let shortcut = units.as_deref().and_then(|u| Some((u, u.button_shortcut(&w.content_type, w.content_id)?)));
         let key = shortcut
@@ -339,20 +348,31 @@ pub(crate) fn update_action_buttons(lua: &Lua) {
             })
             .unwrap_or_default();
         (w.shortcut_hotkey, w.shortcut_mouse_key) = (key.text, key.mouse);
-        let spell = shortcut.as_ref().and_then(|(u, s)| Some((*u, s.spell4_id?)));
+        let item = shortcut.as_ref().and_then(|(_, s)| s.item);
+        let spell = shortcut.as_ref().and_then(|(u, s)| Some((*u, s.spell4_id.or(item.and_then(|i| i.spell4_id))?)));
+        let before = w.shortcut_state.refused_at;
         w.shortcut_state = match spell {
             Some((u, spell)) => ShortcutState {
                 pressed: u.button_key_held(&w.content_type, w.content_id),
-                ..shortcut_state(u, spell, u.cast_by_other(&w.content_type, w.content_id), queue_max_ms, &events, now, &w.shortcut_state)
+                ..shortcut_state(u, spell, u.cast_by_other(&w.content_type, w.content_id), queue_max_ms, events, now, &w.shortcut_state)
             },
             None => ShortcutState::default(),
         };
-        let item = shortcut.as_ref().and_then(|(_, s)| s.item);
         if let Some(item) = item {
-            w.shortcut_state.count = item.count.to_string();
+            w.shortcut_state.count = item.count_text();
+            if item.count == 0 {
+                let look = crate::unit::Units::refused_look(Some(crate::item_use::NO_CHARGES));
+                let state = &mut w.shortcut_state;
+                (state.refused, state.darkened, state.saturation, state.prompt) = (true, look.darkened, look.saturation, None);
+            }
+        } else if shortcut.is_some() && w.content_type == "GCBar" && w.content_id == crate::gc_bar::GADGET as i32 {
+            // `FUN_14077e150`: without a gadget the icon is darkened.
+            w.shortcut_state.darkened = true;
         }
-        let of = shortcut.as_ref().and_then(|(u, s)| Some((*u, s.spell4_id.or(item.and_then(|i| i.spell4_id))?)));
-        let shown = of.map(|(u, spell)| u.shown_cooldown(spell)).unwrap_or_default();
+        let shaken = shortcut.as_ref().and_then(|(u, _)| u.button_shaken(&w.content_type, w.content_id));
+        let starts = shaken.is_some_and(|s| events.refused.contains(&s));
+        w.shortcut_state.refused_at = if starts { Some(now) } else { before.filter(|_| shortcut.is_some()) };
+        let shown = spell.map(|(u, spell)| u.shown_cooldown(spell)).unwrap_or_default();
         w.shortcut_cooldown = ShortcutCooldown {
             gone: shown.fraction,
             global: shown.global,
@@ -1328,6 +1348,7 @@ pub fn dispatch(lua: &Lua) -> mlua::Result<usize> {
     for _ in 0..8 {
         calls += crate::bag_window::run_actions(lua)?;
         crate::action_bar::run_mouse_signals(lua)?;
+        crate::item_use::run_shortcut_uses(lua);
         run_zone_map_wheels(lua)?;
         run_zone_map_presses(lua)?;
         crate::mini_map::run_presses(lua)?;
@@ -1449,12 +1470,32 @@ pub(crate) mod generate {
     pub const GAME_COMMAND: i64 = 5;
     pub const MAP: i64 = 6;
     pub const UNIT_OR_PROP: i64 = 7;
+    pub const MACRO: i64 = 8;
     pub const MONEY: i64 = 10;
+    pub const PET_COMMAND: i64 = 13;
+}
+
+/// The `GenerateTooltip` type, number and name of a macro's (`"iS"`) or a pet command's (`"iiS"`) shortcut in a bar
+/// (`FUN_1405c8bb0`, `FUN_1405c6000`): `Some(None)` for a unit's command when the unit is not known, which has no tooltip,
+/// and `None` for any other shortcut.
+#[allow(clippy::type_complexity)]
+fn bar_tooltip(u: &crate::unit::Units, content_type: &str, content_id: i32) -> Option<Option<(i64, Option<i64>, String)>> {
+    let slot = u.button_bar_slot(content_type, content_id)?;
+    if slot.kind == crate::pet::MACRO {
+        return Some(Some((generate::MACRO, None, u.macro_by_id(slot.object)?.name)));
+    }
+    slot.command_icon()?;
+    if slot.kind == crate::pet::UNIT_PET_COMMAND && u.get(slot.unit).is_none() {
+        return Some(None);
+    }
+    let text = crate::pet::PET_COMMAND_TEXTS.get(slot.object as usize);
+    let name = text.map_or("Unknown pet command".to_owned(), |&id| u.ui_text(id));
+    Some(Some((generate::PET_COMMAND, Some(slot.object.into()), name)))
 }
 
 /// What a window under the mouse does for its tooltip (vtable `+0x80`): `GenerateTooltip(eType, ...)`, with
 /// - the mouse in the window (`FUN_1400cde40`), unless it has a tooltip;
-/// - an ActionBarButton's spell, or the game command of a built-in shortcut without one (`FUN_1406c8860`,
+/// - an ActionBarButton's spell, item, macro or pet command, or the game command of a built-in shortcut with none (`FUN_1406c8860`,
 ///   `FUN_1405c8bb0`, `FUN_1405b31f0`), unless it has a tooltip; without a shortcut its tooltip goes;
 /// - an AbilityItemWindow's spell, also when it has a tooltip (`FUN_1406da6a0`), and nothing without an ability;
 /// - a grid's row and column from 0 when the mouse enters another cell (`FUN_1401625a0`); over the header its
@@ -1550,15 +1591,21 @@ fn generate_tooltip(lua: &Lua, id: WindowId) -> mlua::Result<usize> {
                     let spell = lua.create_userdata(crate::buff::LuaSpell(spell))?;
                     vec![Value::Integer(generate::SPELL), Value::UserData(spell)]
                 }
-                // FUN_1405c8bb0's item case. PROVISIONAL: the item's data, also when the player holds one.
-                Some((u, _)) if content_id == 27 && u.shortcut_potion.get() != 0 => {
-                    let item = lua.create_userdata(crate::item::LuaItem::Data(u.shortcut_potion.get()))?;
-                    vec![Value::Integer(generate::ITEM_DATA), Value::UserData(item), Value::Integer(1)]
+                // FUN_1405c8bb0: the first stack held and its location, else the item's data.
+                Some((u, crate::gc_bar::Builtin { item: Some(item), .. })) => {
+                    let (kind, item, last) = match u.first_stack(item.item_id) {
+                        Some(held) => (generate::ITEM_INSTANCE, crate::item::LuaItem::Instance(held.guid), held.location.into()),
+                        None => (generate::ITEM_DATA, crate::item::LuaItem::Data(item.item_id), 1),
+                    };
+                    vec![Value::Integer(kind), item.into_lua(lua)?, Value::Integer(last)]
                 }
-                // PROVISIONAL: a pet command's tooltip is not read; it has none.
-                Some((u, _)) if u.button_bar_slot(&content_type, content_id).is_some_and(|s| s.command_icon().is_some()) => {
-                    clear(false);
-                    return Ok(0);
+                Some((u, _)) if bar_tooltip(u, &content_type, content_id).is_some() => {
+                    let Some(Some((kind, number, name))) = bar_tooltip(u, &content_type, content_id) else {
+                        clear(false);
+                        return Ok(0);
+                    };
+                    let name = Value::String(lua.create_string(&name)?);
+                    [Some(Value::Integer(kind)), number.map(Value::Integer), Some(name)].into_iter().flatten().collect()
                 }
                 Some((u, _)) => {
                     let command = u.button_builtin(&content_type, content_id).unwrap_or(content_id);

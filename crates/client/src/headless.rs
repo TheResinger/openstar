@@ -220,6 +220,8 @@ commands:
   barkey <action>       press and release a shortcut bar's key by its input action: 190..195 the pet bar's slots,
                         134..139 and 218 the floating bar's
   innate                press and release the class innate ability's key (CastInnateAbility)
+  gadget                press and release the key of the gadget worn (CastGadgetAbility); `potion` that of the potion
+                        (UsePotion), which `lua GameLib.SetShortcutPotion(<item id>)` chooses
   click [<x> <y> [<x2> <y2>]]  the left button down at (x, y) and up there or at (x2, y2) on the in-game UI, laid out
                         at 1920x1080; no argument: the ActionBarButtons showing and what is on top of each
   click bag <slot>      a right click on that inventory slot in the open Inventory window
@@ -1346,6 +1348,14 @@ impl Session {
                 self.units.innate_key(true, bar, now);
                 self.units.innate_key(false, bar, now);
                 println!("pressed the innate ability's key");
+            }
+            "gadget" | "potion" => {
+                use openstar_lua::action_bar::{ActionBarSettings, GADGET_ACTION, POTION_ACTION};
+                let action = if cmd == "gadget" { GADGET_ACTION } else { POTION_ACTION };
+                let (bar, now) = (ActionBarSettings::read(&self.cvars), bar_clock());
+                self.units.item_key(action, true, bar, now);
+                self.units.item_key(action, false, bar, now);
+                println!("pressed the {cmd}'s key");
             }
             "click" => match ui {
                 Some(ui) => click(ui, &args),

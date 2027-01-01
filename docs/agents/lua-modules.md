@@ -16,7 +16,7 @@ The crate does no I/O. `docs/LUA_API.md` has the reverse-engineered API and the 
 - `host`: event/timer dispatch; `LuaError` and the error limit; `RequestReloadUI`'s flag, `LuaRuntime::take_reload_request`, which the hosts act on by rebuilding the in-game UI.
 - `ingame`: the in-game globals; those not built raise an error naming their native, and are listed in `docs/LUA_NATIVES_TODO.md`.
 - `activation`: the client's 102-row activation table, which rows each unit has on (from `Creature2`, quests, taxis, loot, ...), `UnitActivationTypeChanged`, `Unit:GetActivationState`, the prompt texts (`spec/rules/interaction.md` §1), and the models that mark a unit: the overhead icon, the callout and the visuals its creature carries (`creature-presentation.md` §3.5).
-- `auto_walk`: the character's walk to a unit out of reach (`world + 0x70b0`), its console variables, what ends it and the units' hit radii (`spec/rules/interaction.md` §3.4).
+- `auto_walk`: the character's walk to a unit out of reach (`world + 0x70b0`), to interact with it or to cast at it, its console variables, what ends it and the units' hit radii (`spec/rules/interaction.md` §3.4).
 - `interaction`: the unit the Interact key acts on (`InteractiveUnitChanged`, `GameLib.GetInteractiveUnit`), acting on it (0x07EA, 0x0097, 0x0098, 0x00B3, 0x00E3, 0x00E4, 0x014E, 0x014F, 0x01B0, 0x0943, 0x0103), the player's interaction (world `+0x6640` / `+0x6644`) with its open and close events and 0x0237, and the 25 `Event_Cancel*` globals (`spec/rules/interaction.md`, `spec/rules/interaction-windows.md`).
 - `vendor`: the vendor window: 0x090B's stock and categories, the buyback list, `Unit:GetVendorItems` and its siblings, the items' prices, and the buy, buyback, sell, sell-junk and repair requests (0x00BE, 0x00BB, 0x0166, 0x0167, 0x014C).
 - `options`: the Options screen's environment, its 35 globals and the `OptionsScreen` enums over the in-game addon manager (`AddonManager`, `OptionsLink`, `OptionsRequest`; the console variables are one `ConsoleVariables` store the runtimes share).
@@ -127,6 +127,7 @@ the Apollo events they raise are queued by `Units::apply` and fired by `LuaRunti
 - `galactic_archive`: The Galactic Archive's articles from 0x0104 / 0x0102, `GalacticArchiveArticle.GetArticles` and the article and entry objects with their links, looks and progress (`ArchiveEntryUnlockRule.tbl`).
 - `game_command`: The game commands of `GameLib.GetGameCommand`.
 - `game_exit`: The exit manager's logout countdown from 0x0092 and its end, `GameLib.GetGameExitInfo`, and `Camp`, `CancelExit`, `ConfirmCamp`, `ExitGame` and `ExitNow` with 0x00BF / 0x00C0.
+- `item_use`: Using an item for its spell (0x0943), and the item and macro shortcuts of a bar, the gadget and the potion (`spec/protocol/_ITEM-USE-ACTION-BARS.md` §2).
 - `gc_bar`: The world's 36 built-in shortcuts (`GCBar`) an `ActionBarButton` can show.
 - `generic_error`: The `GenericError` event of 0x0106, 0x0110 and 0x056A and of the client's own refusals, with the two code-to-text tables (`Units::generic_error`, `Units::item_error`).
 - `generic_unlock`: The generic unlocks from 0x0981..0x0985, `GameLib.GetUnlocksForType` and `GameLib.ConfirmPartialUnlock` with its 0x0400 request.

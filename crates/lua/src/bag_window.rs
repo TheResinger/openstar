@@ -14,7 +14,7 @@
 //! **PROVISIONAL**, not built:
 //! - the quest-start and generic unlock items (`FUN_1403998e0`);
 //! - the click-stick for an activation spell that needs a unit when the target is not one (`DDUseItemWithTarget`);
-//!   the item is used on the current target instead, for the server to refuse;
+//!   the item is refused instead, unless its spell can go to the current target;
 //! - drops from the supply satchel (0x0184).
 
 use std::cell::Cell;
@@ -25,13 +25,13 @@ use openstar_ui::{BagAction, BagCell, BagItem, DragDrop, DragResult, MouseButton
 use openstar_wire::ItemLocation;
 
 use crate::activation::rows;
-use crate::ground_reticle::GroundItem;
 use crate::host::host;
 use crate::item::{
     active_slots, bag_slots, data, empty_slots, instance_of, use_error, ItemData, ItemDef, ItemInstance, LuaItem,
     EQUIPPED_LOCATION, INVENTORY_LOCATION, NOT_DELETABLE,
 };
 use crate::item_slot_window;
+use crate::item_use::ItemUse;
 use crate::item_tooltip::{auto_salvage, can_salvage};
 use crate::ui_event::EventArg;
 use crate::unit::{units, ClientRequest, Units};
@@ -389,7 +389,7 @@ fn right_click(lua: &Lua, window: WindowId, u: &Units, item: &ItemInstance, modi
         } else if spell.is_none() && d.salvage_exceptions.get(&def.id).is_some_and(|f| f & 4 != 0) {
             // It is opened with a key, which the addon asks about.
             u.fire("SalvageKeyRequiresConfirm", arg);
-        } else if use_item(lua, u, &item) {
+        } else if use_item(lua, u, &item) == Ok(true) {
             u.fire("RefreshInventoryBags", Vec::new());
         }
     }
@@ -562,7 +562,7 @@ pub(crate) fn drop_on(lua: &Lua, window: WindowId, d: &DragDrop) -> mlua::Result
         }
         USE_WITH_INVENTORY if on.is_some() => {
             if let Some(spell) = items.items.get(&item.item_id).and_then(|def| use_spell(&u, &items, def)) {
-                send_use(&u, &item, spell, to);
+                u.send_item_use((item.location, item.slot), spell, to, u.ground_place().at);
             }
         }
         _ => {}
@@ -888,81 +888,51 @@ fn salvage(lua: &Lua, u: &Units, item: &ItemInstance) -> bool {
     true
 }
 
-/// `FUN_1403998e0`: uses `item`, by what it is: a salvage container is salvaged, gear is equipped, an item with a spell casts it, decor goes to the
-/// crate. Returns whether something was asked for.
-fn use_item(lua: &Lua, u: &Units, item: &ItemInstance) -> bool {
+/// `FUN_1403998e0`: uses `item`, by what it is: a salvage container is salvaged, gear is equipped, an item with a spell
+/// casts it ([`Units::use_item_spell`]), decor goes to the crate. Returns whether something was asked for, or the
+/// `Spell4CastResult` it is refused with, which is told by then.
+pub(crate) fn use_item(lua: &Lua, u: &Units, item: &ItemInstance) -> Result<bool, u16> {
+    /// `SpellPreRequisites` and `ItemNoSpellId`.
+    const PREREQUISITE: u16 = 0x11;
+    const NO_SPELL: u16 = 0x17;
     let d = data(lua);
-    let Some(def) = d.items.get(&item.item_id) else { return false };
+    let Some(def) = d.items.get(&item.item_id) else { return Ok(false) };
     let from = (item.location, item.slot);
     if auto_salvage(u, &d, def) && salvage(lua, u, item) {
-        return true;
+        return Ok(true);
     }
     if def.is_equippable() && item.location != EQUIPPED_LOCATION {
-        return equip_slot(lua, u, item, def).is_some_and(|to| move_item(lua, u, from, to, false));
+        return Ok(equip_slot(lua, u, item, def).is_some_and(|to| move_item(lua, u, from, to, false)));
     }
     let player = u.player().unwrap_or(0);
+    let spell = use_spell(u, &d, def);
     if def.prerequisite != 0 && u.check_prerequisite(player, def.prerequisite) == Some(false) {
-        // Without a failure text the client says it with a `SpellCastFailed`, which is not built.
         let text = u.prerequisite_failure_text(def.prerequisite);
-        if !text.is_empty() {
+        if text.is_empty() {
+            u.cast_failed(spell.unwrap_or(0), PREREQUISITE);
+        } else {
             u.fire("PrereqFailureMessage", vec![EventArg::Str(text.to_string())]);
         }
-        return false;
+        return Err(PREREQUISITE);
     }
-    if let Some(spell) = use_spell(u, &d, def) {
-        if u.on_ground(spell) {
-            let of = GroundItem {
-                location: item.location,
-                slot: item.slot,
-                required_level: def.required_level,
-                charged: def.max_charges != 0,
-            };
-            return match u.use_on_ground(of, spell) {
-                Ok(()) => true,
-                Err(reason) => {
-                    u.cast_refused(spell, reason);
-                    false
-                }
-            };
-        }
-        // FUN_140398cc0: out of charges (0x19), or too low a level (0x1a).
-        let level = u.get(player).map_or(0, |s| s.level);
-        let refused = match () {
-            _ if def.max_charges != 0 && item.charges == 0 => Some(0x19),
-            _ if level < def.required_level => Some(0x1a),
-            _ => None,
+    if let Some(spell4_id) = spell {
+        let of = ItemUse {
+            location: item.location,
+            slot: item.slot,
+            guid: item.guid,
+            spell4_id,
+            required_level: def.required_level,
+            charged: def.max_charges != 0,
         };
-        if let Some(reason) = refused {
-            u.cast_refused(spell, reason);
-            return false;
-        }
-        send_use(u, item, spell, NOWHERE);
-        return true;
+        u.use_item_spell(of).inspect_err(|&reason| u.cast_refused(spell4_id, reason))?;
+        return Ok(true);
     }
     if def.quest_activation == 0 && def.housing_decor != 0 {
         u.push_request(ClientRequest::DepositDecorItem(openstar_wire::DepositDecorItem { item_location: item.guid }));
-        return true;
+        return Ok(true);
     }
-    false
-}
-
-/// `FUN_140398cc0`: 0x0943 with the next client cast id. **PROVISIONAL**: the target is the player's for the target
-/// types the client reads it for (1, 3, 5 and 8), else none; the local cast check is not made.
-fn send_use(u: &Units, item: &ItemInstance, spell: u32, on: Place) {
-    let target = match u.spells().get(spell).map(|s| s.target_type) {
-        Some(1 | 3 | 5 | 8) => u.current_target(),
-        _ => 0,
-    };
-    let client_cast_id = u.next_cast_id.get().wrapping_add(1);
-    u.next_cast_id.set(client_cast_id);
-    u.begin_own_cast(client_cast_id, spell, target);
-    u.push_request(ClientRequest::ItemUse(openstar_wire::ItemUseRequest {
-        client_cast_id,
-        item_location: wire((item.location, item.slot)),
-        target_unit_id: target,
-        target_item_location: wire(on),
-        ..Default::default()
-    }));
+    // The quest-start and unlock items are not built.
+    if def.quest_activation != 0 { Ok(false) } else { Err(NO_SPELL) }
 }
 
 /// An integer argument (`lua_tointeger`), 0 when it is none.

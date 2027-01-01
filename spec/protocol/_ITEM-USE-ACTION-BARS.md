@@ -108,7 +108,7 @@ Inside `FUN_140398cc0` (the `0x0943` sender), before the generic spell-cast vali
 4. **Deferral & approach handling:**
    - **Mounted:** if the spell cannot be cast while mounted (`(spell_flags & 0x200) == 0` while mounted), dismounts (`FUN_14039e400` -> `0x01AF`) and queues deferred action **`world + 0x6648 = 1`** (storing `item->guid` at `world + 0x6678`, `item_loc` at `world + 0x66a0`, `mode` at `world + 0x66a8`, `target_item_loc` at `world + 0x66b0`, `target_unit_id` at `world + 0x6668`). When `FUN_14039eaf0` resumes case `1`, it verifies the item at `item_loc` still has the exact `guid` (`FUN_1403ad650`) before re-invoking `FUN_1403998e0`.
    - **Sitting / emoting:** if `controlled + 0x1cc != 0`, sends stand-up (`FUN_1403a2550`) and queues the same case `1` deferral.
-   - **Out of range (`0x69`):** if `param_3 == 2` and auto-approach is enabled, calls `FUN_140559920` with approach mode **`3`** to path into cast range and re-invoke `FUN_140398cc0`.
+   - **Out of range (`0x69`):** if `param_3 == 2` and auto-approach is enabled, starts the walk with kind **`3`** (`FUN_1405593e0`; [interaction.md](../rules/interaction.md) §3.4), which re-invokes `FUN_1403998e0` once in range, and returns 2 (`MovingToCast`). The listing check `FUN_14056a070`, asked first, ignores the caster conditions 0x60 (steering and riding) but refuses 105 itself, so only a range it does not find starts the walk.
 
 ### 2.5 Dragging Items to Action Bars, Gadget Slot & Potion Shortcut [code]+[lua]
 
@@ -117,8 +117,9 @@ Inside `FUN_140398cc0` (the `0x0943` sender), before the generic spell-cast vali
    - Note that `object_id` is the **`Item2.tbl` static definition ID**, **not** an instance GUID or bag slot **[code]**.
    - Shortcut type `1` (`FUN_1405c7ad0` / `FUN_1405c8ec0` / `FUN_1405c9590`):
      - Displays the total stack count across equipped + inventory bags (`FUN_1403ae990(world + 0xa0, item2_id, 0x303)`).
-     - When clicked or pressed on key-up (`param_2 == 0`), searches containers in order **`+0xa0` (equipped `0`), `+0xb8` (inventory bags `2`), `+0x118` (bank `1`), `+0x130` (tradeskill bag)** for the first stack matching `item2_id` (`FUN_1405c8ec0`) and calls `FUN_1403998e0(world, &found_loc, 0, NULL)` -> **`C2S 0x0943`**.
+     - When clicked or pressed on key-up (`param_2 == 0`), searches containers in order **`+0xa0` (equipped `0`), `+0xb8` (inventory bags `2`), `+0x118` (location `8`), `+0x130` (location `9`)** for the first stack matching `item2_id` (`FUN_1405c8ec0`) and calls `FUN_1403998e0(world, &found_loc, 0, NULL)` -> **`C2S 0x0943`**.
      - **CSI forwarding (`FUN_1405c9590`):** if a Client Spell Interaction (`world + 0x7188`) is currently active for that item's activation spell (`*(i32 *)(csi + 0x08) == spell4_id`), pressing/releasing the item shortcut forwards input directly to the active CSI (`FUN_14056a070` / `FUN_14056a030`) instead of starting a new `0x0943` cast.
+     - An item without an activation spell makes no shortcut: the slot is empty. A refused use raises `SpellCastFailed` twice, in `FUN_1403998e0`'s caller and for the shortcut (Openstar once).
      - **Warplot Boss Token special case (`FUN_1405c9b90` lines 753–775):** if `shortcut + 0x144 != 0` (built on `ContentType="BTBar"` with `Item2.housingWarplotBossTokenId != 0`), clicking calls `FUN_140399d40` -> **`C2S 0x094F`** rather than `0x0943`.
 2. **Gadget Slot (`GCBar 0`, keybind `CastGadgetAbility` `0x39`):**
    - `FUN_14077e0c0` wraps equipped `ItemLocation(0, 11)` (`CodeEnumEquippedItems.Gadgets`) as a type-1 item shortcut; pressing `CastGadgetAbility` (`FUN_1404da3e0`) activates `GCBar 0` -> `FUN_1403998e0` -> **`C2S 0x0943`** with `item_location = (0, 11)`.
