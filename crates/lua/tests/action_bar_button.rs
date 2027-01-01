@@ -239,6 +239,18 @@ fn the_frame_update_loads_each_buttons_icon() {
     assert!(got.iter().filter(|(k, _)| *k != "Innate").all(|(_, v)| v.is_empty()));
 }
 
+/// `FUN_1406c7e60` gives the window its shortcut's text, which is empty: the text of the form stays only on a button
+/// without a shortcut.
+#[test]
+fn a_shortcut_takes_the_place_of_the_buttons_text() {
+    let (rt, tree, _units) = runtime();
+    rt.exec("Test", "t.lua", b"W:FindChild('Big'):SetText('T') W:FindChild('Empty'):SetText('T')").unwrap();
+    rt.update(0.0);
+    let mut text = HashMap::new();
+    tree.borrow_mut().for_each_window_mut(|_, w| drop(text.insert(w.name.clone(), w.text.clone())));
+    assert_eq!((text["Big"].as_str(), text["Empty"].as_str()), ("", "T"));
+}
+
 /// Each ActionBarButton's key and whether it is red, by name.
 fn hotkeys(tree: &RefCell<WindowTree>) -> HashMap<String, (String, bool)> {
     let mut out = HashMap::new();

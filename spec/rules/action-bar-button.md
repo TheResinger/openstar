@@ -152,6 +152,9 @@ only shown while the player carries a potion (`RedrawPotions`) `[lua]`.
 ### 3.2 The text (`FUN_1406c5f80`) `[code]`
 
 - Nothing is written without a shortcut, or for one of type 0 (vtable `+0x08`).
+- **The window's own text.** While the button has a shortcut, `FUN_1406c7e60` gives the window the shortcut's text (display
+  `+0x28`, by the window's vtable `+0x50`) each frame. `FUN_1405cacc0` empties it and no shortcut's refresh fills it, so
+  the text of a form never shows beside the key: the quest tracker's button has `TextId="CRB_T"` `[lua]`.
 - **Binding slot.** Slot 1 when it is bound, else slot 0. In automatic mouse mode (`FUN_14055a260(world + 0x7330)`,
   [camera.md](camera.md) §2.1) slot 2 when it is bound, else slot 0. The mode is asked on every paint (`0x1406c605a`), so
   no event tells the button of a change. The bindings' context conditions are not looked at.

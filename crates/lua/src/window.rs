@@ -302,8 +302,10 @@ fn shortcut_state(
 /// [`crate::keybinding::KeyBindings::button_key`]) is read here too, so a rebind and a change of the automatic mouse
 /// mode show on the next frame.
 ///
-/// **PROVISIONAL**: the shortcut's text as the window's text (vtable `+0x50`) is not modelled, nor the condition on
-/// `+0x718` that keeps the sprite of a button without a shortcut. A button whose icon changes drops its tooltip,
+/// The shortcut's own text (display `+0x28`) becomes the window's (vtable `+0x50`). No shortcut's refresh fills it, so a
+/// button with a shortcut loses the text of its form, as the quest tracker's `CRB_T`.
+///
+/// **PROVISIONAL**: the condition on `+0x718` that keeps the sprite of a button without a shortcut is not modelled. A button whose icon changes drops its tooltip,
 /// which the next mouse move makes again; where the client drops it is not traced.
 pub(crate) fn update_action_buttons(lua: &Lua) {
     let Ok(ui) = ui(lua) else { return };
@@ -356,6 +358,9 @@ pub(crate) fn update_action_buttons(lua: &Lua) {
             global: shown.global,
             text: crate::bag_window::cooldown_text(if shown.global { 0 } else { shown.remaining_ms }),
         };
+        if shortcut.is_some() && !w.text.is_empty() {
+            set_text(w, String::new());
+        }
         let icon = shortcut.map(|(_, s)| s.icon).unwrap_or_default();
         if w.shortcut_icon != icon {
             w.shortcut_icon = icon;
