@@ -33,7 +33,7 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use glam::{Vec2, Vec3};
+use glam::{Mat4, Vec2, Vec3};
 use openstar_lua::openstar_ui::draw::{DrawList, Quad, TexRef};
 use openstar_lua::openstar_ui::geom::Rect;
 use openstar_net::{NetEvent, NetHandle, Status};
@@ -91,6 +91,7 @@ pub mod cutscene;
 mod dash;
 mod fall;
 mod forced;
+mod platform;
 mod ride;
 mod swim;
 
@@ -528,6 +529,8 @@ pub struct WorldSession {
     dash: dash::PlayerDash,
     /// The moves spells make the player do.
     forced: forced::PlayerForced,
+    /// The unit that carries the figure along, which it stands on.
+    platform: Option<platform::Aboard>,
     /// The player in the water.
     swimming: swim::Swimming,
     /// The actions a script holds down ([`WorldSession::hold_action`]).
@@ -1008,6 +1011,7 @@ impl WorldSession {
             air_time: 0.0,
             dash: dash::PlayerDash::new(offline),
             forced: Default::default(),
+            platform: None,
             swimming: swim::Swimming::default(),
             held_actions: Default::default(),
             move_keys: false,
@@ -1285,8 +1289,7 @@ impl WorldSession {
     /// draw there (`FUN_14053a210`, `spec/rules/ground-reticle.md`); nothing is drawn while the mouse is on the sky.
     ///
     /// The ray and the sight (flags 0x4041) meet what a mover collides with: the ground, the props' collision meshes and the
-    /// units that collide, which are doors here (**PROVISIONAL**: the client's platforms and `SimpleCollidable` units do too);
-    /// a unit one walks through stops neither.
+    /// units that collide, which are doors, platforms and `SimpleCollidable` units; a unit one walks through stops neither.
     fn aim_reticle(&self, units: &Units, size: (f32, f32)) -> Option<crate::telegraph::Reticle> {
         /// How far along the ray to the ground the place is.
         const SHORT_OF: f32 = 0.99;
@@ -1582,6 +1585,7 @@ impl WorldSession {
     pub fn put(&mut self, position: Vec3) {
         self.position = position;
         self.body = Body { position, grounded: true, ..Default::default() };
+        self.platform = None;
         self.sent = None;
         self.snap_next = true;
     }
@@ -1762,6 +1766,7 @@ impl WorldSession {
         let cc = units.zip(self.unit).map(|(units, id)| units.cc_hold(id)).unwrap_or_default();
         // Nor does the figure move by itself while a cinematic has the keys (`FUN_1403a25c0`).
         let locked = self.is_locked() || !self.has_control();
+        self.ride_platform(units);
         if !self.loading {
             self.begin_forced();
         }
@@ -2433,6 +2438,9 @@ impl WorldSession {
                     } else if !m.path.starts_with(entities::MODEL_KEY_PREFIX) {
                         let _s = crate::frame_profile::span("stream: collision model");
                         self.collision.take_model(&m.path, m.model.as_mut(), m.drawn.clone());
+                    } else {
+                        // What a unit of it that collides collides by (`CollisionWorld::set_units`).
+                        self.collision.take_model(&m.path, m.model.as_mut(), None);
                     }
                     self.models.push_back(*m);
                 }
@@ -2880,6 +2888,7 @@ impl WorldSession {
             self.double_jumped = false;
         }
         self.air_time = if self.body.grounded { 0.0 } else { self.air_time + dt };
+        self.choose_platform(airtime);
         if ours {
             self.go_in_or_out(&drive, airtime, moving);
         }
@@ -2940,6 +2949,7 @@ impl WorldSession {
                 self.body = before;
             }
             self.position = self.body.position;
+            self.choose_platform(airtime);
             self.go_in_or_out(drive, airtime, moving);
         }
         let motion = self.lie_in_water(moving, drive, self.yaw - faced, dead, dt);
@@ -3033,12 +3043,18 @@ impl WorldSession {
         // On the ground the real client's velocity follows the slope (its 0x0637 of a ride: 13 to 17 down at 25 along).
         let up = if self.body.grounded { self.rise() } else { self.body.fall_speed };
         let velocity = Vec3::new(self.velocity.x, up, self.velocity.z);
+        // On a platform all of it is in the platform's space (`FUN_1403a25c0`).
+        let platform = self.told_in();
+        let inverse = platform.map_or(Mat4::IDENTITY, |(_, f)| f.to_world.inverse());
+        let unit = platform.map_or(0, |p| p.0);
         let movement = Movement {
             time: 0,
-            position: self.position.to_array(),
-            velocity: velocity.to_array(),
-            moving_to: self.move_target.to_array(),
-            yaw: self.yaw,
+            platform: unit,
+            stepped: self.sent.map_or(0, |s| s.platform) != unit,
+            position: inverse.transform_point3(self.position).to_array(),
+            velocity: inverse.transform_vector3(velocity).to_array(),
+            moving_to: inverse.transform_vector3(self.move_target).to_array(),
+            yaw: self.yaw - platform.map_or(0.0, |(_, f)| f.yaw),
             state: self.state,
             mode: self.swimming.mode(),
             blend: !self.snap_next,
@@ -3050,7 +3066,7 @@ impl WorldSession {
         let ahead = 2 * self.interval.as_millis() as u32;
         let commands = movement_batch(&Movement { time: now.wrapping_add(ahead), ..movement });
         net.send(&ClientUnitCommands { time: now, commands });
-        self.sent = Some(Movement { blend: true, ..movement });
+        self.sent = Some(Movement { blend: true, stepped: false, ..movement });
         self.snap_next = false;
         self.last_send = Instant::now();
     }

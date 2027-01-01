@@ -112,10 +112,14 @@ pub mod prop {
 pub mod kind {
     pub const NON_PLAYER: u32 = 0;
     pub const VEHICLE: u32 = 3;
+    /// Carries who stands on it along.
+    pub const PLATFORM: u32 = 11;
     /// A drop on the ground.
     pub const PINATA_LOOT: u32 = 18;
     pub const PLAYER: u32 = 20;
     pub const GHOST: u32 = 23;
+    /// Stops a mover by its model's collision mesh, as a platform does, and carries nobody.
+    pub const SIMPLE_COLLIDABLE: u32 = 32;
 }
 
 /// A unit as the combat formulas see it. Vitals are the client's integer getters (`vtable + 0x40..0x78`).

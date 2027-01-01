@@ -679,7 +679,7 @@ impl Session {
             NetEvent::Status(Status::InWorld) => self.entered_world(),
             NetEvent::Status(s) => log::debug!("status {s:?}"),
             NetEvent::Log(l) => log::debug!("[net] {l}"),
-            NetEvent::Characters(_) | NetEvent::Realm { .. } => {}
+            NetEvent::Arrived(_) | NetEvent::Characters(_) | NetEvent::Realm { .. } => {}
             // The login's own; its failures come as a status too.
             NetEvent::Progress(_) | NetEvent::Failed(_) | NetEvent::OneTimePassword | NetEvent::IpVerification => {}
             NetEvent::ServerTime(t) => {
@@ -2003,6 +2003,8 @@ impl Session {
         let still = if over { 0x1 } else { 0 };
         let movement = Movement {
             time: time + 2 * self.interval.as_millis() as u32,
+            platform: 0,
+            stepped: false,
             position: self.position,
             velocity,
             moving_to: velocity,

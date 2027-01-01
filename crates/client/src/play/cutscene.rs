@@ -58,7 +58,7 @@ const UNIT_MIDDLE: f32 = 1.0;
 
 /// What the cinematics read of the tables.
 struct Tables {
-    splines: Option<Splines>,
+    splines: Option<Arc<Splines>>,
     /// `VisualEffect` rows of [`TYPE_MUSIC`] and their kits.
     music: HashMap<u32, u32>,
     /// And those of [`TYPE_SKY`] and their skies.
@@ -73,8 +73,7 @@ struct Tables {
 impl Tables {
     fn load(fs: &FileSystem) -> Tables {
         let started = std::time::Instant::now();
-        let paths = table(fs, "ClientData://DB/Spline2.tbl").zip(table(fs, "ClientData://DB/Spline2Node.tbl"));
-        let splines = paths.and_then(|(s, n)| Splines::from_tbls(&s, &n).map_err(|e| log::warn!("splines: {e}")).ok());
+        let splines = crate::entities::read_splines(fs);
         let mut out = Tables {
             splines, music: HashMap::new(), skies: HashMap::new(), rigs: HashMap::new(), voices: HashMap::new(), relocation_ms: 0,
         };

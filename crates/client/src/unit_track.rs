@@ -18,14 +18,22 @@
 //!   has now, so a key that has just arrived moves the unit only by the part of its segment already due,
 //!   and what is left of a correction halves every 0.166 s. A new track's first key is shown at once.
 //!
+//! - **A path of the tables** (`SetPositionSpline`, types 5 and 6, `FUN_140781780` / `FUN_140781860`; `SetRotationSpline`,
+//!   types 16 and 17, `FUN_1407825e0` / `FUN_1407826c0`; `spec/rules/locomotion.md` §1.1): [`SplineTrack`] goes along a
+//!   `Spline2` by the clock alone, so everyone sees a ship at the same place. A new one is jumped to, or with its blend
+//!   flag the gap to where the unit was closes evenly over the time it would run it, half a second at least
+//!   (`FUN_140714120`, `FUN_1407142a0`).
+//!
 //! **PROVISIONAL**: a new track replaces the old one at once (the client keeps a list per channel); the unit's
 //! `+0xd54` flag (which evaluates the track with no easing) is taken as clear; rotation, velocity, move, state
-//! and the other position kinds (keys, splines, ballistic) are not tracked here: the facing is eased toward the
+//! and the other position kinds (keys, ballistic) are not tracked here: the facing is eased toward the
 //! last `SetRotation` at the same rate. A `SetPositionPath` is, but every one is walked straight and once ([`Path`]).
 
 use std::collections::VecDeque;
+use std::sync::Arc;
 
-use glam::Vec3;
+use glam::{EulerRot, Quat, Vec3};
+use openstar_lua::openstar_rules::spline::{Sample, Spline};
 
 /// Not the client's: a sample this far (ms) from where the fit puts it starts the fit afresh. The client trusts
 /// the server to keep 0x0262's spawn time and 0x0638's times on one clock; the test server sends its own clock in
@@ -37,7 +45,7 @@ const CLOCK_SPACING_MS: u32 = 125;
 /// The clock keeps this many pairs.
 const CLOCK_PAIRS: usize = 16;
 /// The easing rate, in halvings per second (`FUN_140783690`: `-0.6931472 * 6.0240965`).
-const EASE_RATE: f32 = 6.024_096_5;
+pub(crate) const EASE_RATE: f32 = 6.024_096_5;
 
 /// A unit's server-to-client clock (`FUN_14079ab90`).
 #[derive(Debug, Default, Clone)]
@@ -109,6 +117,78 @@ pub struct PositionTrack {
     shown: Vec3,
     /// A `SetPositionPath` in place of the keys.
     path: Option<Path>,
+    /// A `SetPositionSpline` in place of both, and one told of whose path is not read yet, with its blend flag.
+    spline: Option<SplineTrack>,
+    waiting: Option<(SplineTrack, bool)>,
+    /// What is left to close of the gap to the spline: all of it, from when and over how many seconds.
+    fade: Option<(Vec3, u32, f32)>,
+}
+
+/// A unit's way along a path of `Spline2.tbl`, or along several put together: a `SetPositionSpline` or a
+/// `SetRotationSpline`.
+#[derive(Debug, Default, Clone)]
+pub struct SplineTrack {
+    /// The `Spline2` rows, more than one for the chained commands.
+    pub ids: Vec<u32>,
+    /// Metres a second; -1 for the path's own times.
+    pub speed: f32,
+    /// How far along it starts, in paths' worth.
+    pub progress: f32,
+    /// How it repeats (`Spline::at`).
+    pub mode: u32,
+    /// The client time it is at its start, and how much of it was over by then (ms).
+    pub start: u32,
+    pub elapsed_ms: u32,
+    /// How far off the path it is: right, up and back.
+    pub offset: Vec3,
+    /// The path as it is gone along and how much of it in a second, once it is read.
+    pub(crate) path: Option<(Arc<Spline>, f32)>,
+}
+
+impl SplineTrack {
+    /// Take the path out of the tables with `find`; false for none, as the client refuses the command then.
+    pub fn resolve(&mut self, mut find: impl FnMut(u32) -> Option<Arc<Spline>>) -> bool {
+        let own = self.speed == -1.0;
+        let path = match self.ids[..] {
+            [] => None,
+            [id] => find(id).map(|spline| {
+                // At no speed it stands where it starts (`FUN_140781780`).
+                let paced = if own { Some(spline.clone()) } else { Some(self.speed).filter(|s| *s > 1e-5).and_then(|s| spline.at_speed(s)).map(Arc::new) };
+                let rate = paced.as_ref().map_or(0.0, |s| s.rate());
+                (paced.unwrap_or(spline), rate)
+            }),
+            _ => self.ids.iter().map(|&id| find(id).map(|s| (*s).clone())).collect::<Option<Vec<_>>>()
+                .and_then(|parts| Spline::chain(&parts, self.speed))
+                .map(|whole| { let rate = whole.rate(); (Arc::new(whole), rate) }),
+        };
+        self.path = path;
+        self.path.is_some()
+    }
+
+    /// Whether its path is there.
+    pub fn is_read(&self) -> bool {
+        self.path.is_some()
+    }
+
+    /// Where along it the unit is at client time `now`.
+    fn sample(&self, now: u32) -> Option<(&Spline, Sample)> {
+        let (spline, rate) = self.path.as_ref()?;
+        let gone = f64::from(since(now, self.start).max(0)) + f64::from(self.elapsed_ms);
+        let progress = gone * 0.001 * f64::from(*rate) + f64::from(self.progress);
+        Some((spline, spline.at(progress as f32, self.mode)))
+    }
+
+    /// The place on it at client time `now`.
+    fn position(&self, now: u32) -> Option<Vec3> {
+        let (spline, sample) = self.sample(now)?;
+        Some(Vec3::from_array(spline.beside(&sample, self.offset.to_array())))
+    }
+
+    /// The yaw, and the lean about its side and its front, that its nodes give at `now` (`FUN_1401b2fe0`).
+    pub fn facing(&self, now: u32) -> Option<(f32, f32, f32)> {
+        let (_, sample) = self.sample(now)?;
+        Some(Quat::from_array(sample.facing).to_euler(EulerRot::YXZ))
+    }
 }
 
 /// A `SetPositionPath` (`FUN_140781300`, evaluated by `FUN_1407813d0`; `spec/protocol/_STRUCTS.md`
@@ -157,17 +237,50 @@ impl PositionTrack {
             self.last = time;
         }
         self.keys.clear();
+        (self.spline, self.waiting, self.fade) = (None, None, None);
         self.path = Some(path);
+    }
+
+    /// A `SetPositionSpline`, taken up once its path is read ([`resolve`](Self::resolve)).
+    pub fn set_spline(&mut self, track: SplineTrack, blend: bool) {
+        self.waiting = Some((track, blend));
+    }
+
+    /// Whether a spline waits for its path.
+    pub fn waits(&self) -> bool {
+        self.waiting.is_some()
+    }
+
+    /// Take up the spline that waits, its path found with `find`, for a unit that runs at `run` metres a second.
+    pub fn resolve(&mut self, now: u32, run: f32, find: impl FnMut(u32) -> Option<Arc<Spline>>) {
+        let Some((mut track, blend)) = self.waiting.take() else { return };
+        if !track.resolve(find) {
+            return log::debug!(target: "entities::commands", "no path {:?}", track.ids);
+        }
+        let Some(at) = track.position(now) else { return };
+        self.fade = (blend && self.is_set()).then(|| {
+            let gap = self.shown - at;
+            (gap, now, (gap.length() / run.max(1.0)).max(0.5))
+        });
+        if self.fade.is_none() {
+            self.shown = at;
+        }
+        self.last = now;
+        self.keys.clear();
+        (self.path, self.spline) = (None, Some(track));
     }
 
     /// A `SetPosition` at client time `time`: a key on this track when `blend`, else a new track.
     pub fn set(&mut self, time: u32, position: Vec3, blend: bool) {
         // A key after a path starts from where the path has the unit (**PROVISIONAL**: the client's track kinds
         // replace each other; what a blended key keeps of a path was not read).
-        if let Some(path) = self.path.take() {
+        let path = self.path.take().map(|path| path.at(self.last));
+        let spline = self.spline.take().map(|_| self.shown);
+        (self.waiting, self.fade) = (None, None);
+        if let Some(at) = spline.or(path) {
             self.keys.clear();
             if blend {
-                self.keys.push_back((self.last, path.at(self.last)));
+                self.keys.push_back((self.last, at));
             }
         }
         if !blend {
@@ -186,7 +299,7 @@ impl PositionTrack {
 
     /// Whether the track has a position yet.
     pub fn is_set(&self) -> bool {
-        !self.keys.is_empty() || self.path.is_some()
+        !self.keys.is_empty() || self.path.is_some() || self.spline.is_some()
     }
 
     /// The track's own value at `time` (`FUN_140787150`), dropping the keys already passed.
@@ -216,6 +329,13 @@ impl PositionTrack {
     /// The position shown at client time `now`.
     pub fn eval(&mut self, now: u32) -> Vec3 {
         if !self.is_set() {
+            return self.shown;
+        }
+        if let Some(at) = self.spline.as_ref().and_then(|s| s.position(now)) {
+            let left = self.fade.map_or(Vec3::ZERO, |(gap, from, over)| {
+                gap * (1.0 - since(now, from).max(0) as f32 * 0.001 / over).max(0.0)
+            });
+            (self.shown, self.last) = (at + left, now);
             return self.shown;
         }
         let before = self.value(self.last);
@@ -341,6 +461,52 @@ mod tests {
         // A position after it replaces the path.
         track.set(1_100, Vec3::new(50.0, 0.0, 0.0), false);
         assert_eq!(track.eval(1_116), Vec3::new(50.0, 0.0, 0.0));
+    }
+
+    /// Ten metres along +x in five seconds.
+    fn line() -> Option<Arc<Spline>> {
+        use openstar_lua::openstar_rules::spline::Node;
+        let node = |x: f32, time| Node { position: [x, 0.0, 0.0], facing: [0.0, 0.0, 0.0, 1.0], time, ..Node::default() };
+        Spline::new(0, vec![node(-1.0, 0.0), node(0.0, 0.0), node(10.0, 5.0), node(11.0, 5.0)]).map(Arc::new)
+    }
+
+    #[test]
+    fn a_spline_is_gone_along_by_the_clock() {
+        let way = |speed, mode, progress| SplineTrack {
+            ids: vec![3], speed, mode, progress, start: 1_000, elapsed_ms: 500, ..Default::default()
+        };
+        let at = |track: SplineTrack, now| {
+            let mut t = PositionTrack::default();
+            t.set_spline(track, false);
+            assert!(t.waits() && !t.is_set());
+            t.resolve(1_000, 8.0, |id| line().filter(|_| id == 3));
+            t.eval(now).x
+        };
+        // Its own pace is 2 m/s, and half a second was over when it began.
+        assert!((at(way(-1.0, 0, 0.0), 2_000) - 3.0).abs() < 1e-3);
+        assert!((at(way(4.0, 0, 0.0), 2_000) - 6.0).abs() < 1e-3);
+        assert!((at(way(-1.0, 2, 0.5), 4_500) - 3.0).abs() < 1e-3, "round again");
+        assert!((at(way(-1.0, 0, 0.0), 60_000) - 10.0).abs() < 1e-3, "it stays at the end");
+        assert!((at(way(0.0, 2, 0.25), 9_000) - 2.5).abs() < 1e-3, "no speed, no way");
+        // A path that is not there leaves the unit as it was.
+        let mut t = PositionTrack::default();
+        t.set(0, Vec3::ONE, false);
+        t.set_spline(SplineTrack { ids: vec![9], ..way(-1.0, 0, 0.0) }, false);
+        t.resolve(1_000, 8.0, |id| line().filter(|_| id == 3));
+        assert_eq!(t.eval(2_000), Vec3::ONE);
+    }
+
+    #[test]
+    fn a_blended_spline_closes_the_gap_evenly() {
+        let mut t = PositionTrack::default();
+        t.set(0, Vec3::new(0.0, 8.0, 0.0), false);
+        t.set_spline(SplineTrack { ids: vec![3], speed: -1.0, start: 1_000, ..Default::default() }, true);
+        t.resolve(1_000, 8.0, |_| line());
+        // Eight metres at 8 m/s.
+        assert!((t.eval(1_500) - Vec3::new(1.0, 4.0, 0.0)).length() < 1e-3);
+        assert!((t.eval(2_000) - Vec3::new(2.0, 0.0, 0.0)).length() < 1e-3);
+        t.set(2_100, Vec3::ONE, false);
+        assert_eq!(t.eval(2_200), Vec3::ONE);
     }
 
     #[test]
