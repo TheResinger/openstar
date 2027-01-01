@@ -254,14 +254,18 @@ impl std::fmt::Debug for NetCommand {
 /// The I/O thread's commands from the UI. Commands that arrive while a
 /// connection waits for its hello are held and handed out first once it
 /// is up: the UI may send credentials before the hello arrives.
+///
+/// With them goes the STS connection, which is looked at as often: the server may end the session there.
 struct Commands {
     rx: Receiver<NetCommand>,
     held: std::cell::RefCell<std::collections::VecDeque<NetCommand>>,
+    /// The STS connection, from the sign-in until it is lost.
+    sts: std::cell::RefCell<Option<sts::SignIn>>,
 }
 
 impl Commands {
     fn new(rx: Receiver<NetCommand>) -> Commands {
-        Commands { rx, held: Default::default() }
+        Commands { rx, held: Default::default(), sts: Default::default() }
     }
 
     /// The next held command, else the next from the UI.
@@ -274,6 +278,21 @@ impl Commands {
 
     fn hold(&self, cmd: NetCommand) {
         self.held.borrow_mut().push_back(cmd);
+    }
+
+    /// Whether the STS server ended the session: the account was kicked, or another client signed in to it. Losing
+    /// that connection ends nothing once signed in: only the login screen acts on it (`FUN_140037220`).
+    fn check_sts(&self) -> Result<(), Failure> {
+        let mut sts = self.sts.borrow_mut();
+        match sts.as_mut().map(sts::SignIn::poll) {
+            None | Some(sts::Polled::Quiet) => Ok(()),
+            Some(sts::Polled::Kicked(failure)) => Err(failure),
+            Some(sts::Polled::Lost(why)) => {
+                log::info!("the STS connection ended: {why}");
+                *sts = None;
+                Ok(())
+            }
+        }
     }
 }
 
@@ -434,7 +453,7 @@ fn await_credentials(cmds: &Commands) -> Option<(String, String)> {
     }
 }
 
-/// The STS sign-in, with the codes the account asks for. `Ok(None)`: the UI cancelled it.
+/// The STS sign-in, with the codes the account asks for. Its connection stays with `cmds`. `Ok(None)`: the UI cancelled it.
 fn sign_in(
     cfg: &ServerConfig,
     account: &str,
@@ -447,7 +466,10 @@ fn sign_in(
     let (mut sts, mut step) = sts::SignIn::start(&cfg.host, cfg.sts_port, account, password, timeout, &logger)?;
     loop {
         match step {
-            sts::Step::Done(login) => return Ok(Some(login)),
+            sts::Step::Done(login) => {
+                *cmds.sts.borrow_mut() = Some(sts);
+                return Ok(Some(login));
+            }
             sts::Step::OneTimePassword => emit(tx, NetEvent::OneTimePassword),
             sts::Step::IpVerification => {
                 if let Err(e) = sts.send_ip_code("en-US") {
@@ -538,6 +560,7 @@ fn await_hello<S: Read + Write>(
     cmds: &Commands,
 ) -> anyhow::Result<Option<()>> {
     loop {
+        cmds.check_sts()?;
         if disconnect_requested(cmds, tx) {
             return Ok(None);
         }
@@ -689,6 +712,7 @@ fn run_login<S: Read + Write>(
     let mut redirect: Option<RealmRedirect> = None;
     loop {
         conn.ping_if_due()?;
+        cmds.check_sts()?;
         if disconnect_requested(cmds, tx) {
             return Ok(None);
         }
@@ -776,6 +800,7 @@ fn run_realm(
             latency = conn.latency_ms();
             emit(tx, NetEvent::Latency(latency));
         }
+        cmds.check_sts()?;
         // Everything asked for goes out before the next read: one message a turn left the rest waiting on the
         // socket, so a burst (a dash's movement every frame) held what followed it back for seconds.
         loop {

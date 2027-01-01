@@ -113,7 +113,9 @@ An empty code is refused as a wrong one `[code]`.
 `Password` if there is an account, `LoginForm` for the other two `[code]`. The stock `Login.lua` returns false, so the
 error screen always shows `[lua]`.
 
-The platform's events count in states 3 and 4 only, but for 0x18, being kicked, which always does (`FUN_140037220`):
+The platform's events count in states 3 and 4 only, but for 0x18, being kicked, which always does (`FUN_140037220`).
+The character screen (`FUN_140021380`) and the world (`FUN_1403ec5a0`) take 0x18 too, with the same texts, and leave for
+the error screen; it comes from the server's `/Presence/UserLogout` ([_STS](../protocol/_STS.md)) `[code]`.
 
 | Event | Raised by | Text |
 |---|---|---|

@@ -90,6 +90,28 @@ in the byte length.
   Before the RC4 switch it is plaintext; after the switch it consumes
   bytes in the same stream as other outgoing messages.
 
+### Requests from the server
+
+The connection stays open after the sign-in, pings included, and the server sends requests of its own on it, framed as
+the client's are and under the same RC4 stream as its replies. The library dispatches them at `0x180002c90` by protocol
+and command, case aside. One ends the session:
+
+| Request | Client reads |
+|---|---|
+| `/Presence/UserLogout` (`0x180008460`) | `UserId` and `Reason` (integer), both required, or the message is passed on as unmatched, which only logs it (`FUN_1400b1860`); `GameAccountId`, optional |
+
+The executable's handler `FUN_1400b3bb0` raises platform event 0x18 with `Reason`: 0 kicked, 1 banned, 2 another client
+signed in to the account, 3 the credentials changed. It does not compare `UserId` with its own, nor answer. The login
+screen (`FUN_140037220`), the character screen (`FUN_140021380`) and the world (`FUN_1403ec5a0`) each end the session and
+show the reason on the error screen; see [the login rules](../rules/login-and-realm-select.md), 2.5. The client never
+finds out by itself that the account is in use elsewhere: without this request, [0x036A](0x036A-EnterWorldHandoff.md) or
+a closed connection it stays in the world `[code]`.
+
+Checked on the unmodified client on 2027-01-01, with the request above sent to it with only an `l:` header and reason 2:
+in the world and on the character screen it shows "Another client has tried to log in with this account". In the
+world it also closes the game connection; on the character screen it leaves that open. The STS connection stays open in both.
+No retail capture of the request exists, and the local test server does not send it when a second client signs in.
+
 The framing behavior was cross-checked against a separate run of
 `StsConnLib64.MT.dll` under Wine with a local stub server. It is not a
 real-client capture against the server.

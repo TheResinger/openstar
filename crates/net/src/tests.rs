@@ -376,6 +376,20 @@ fn login_with(frames: &[Vec<u8>]) -> (anyhow::Result<Option<RealmRedirect>>, Vec
 }
 
 #[test]
+fn another_client_signing_in_ends_the_connection() {
+    let (sign_in, mut sts_server) = sts::tests::signed_in();
+    let (tx, _rx) = mpsc::channel();
+    let (_ui, cmds) = mpsc::channel();
+    let cmds = Commands::new(cmds);
+    *cmds.sts.borrow_mut() = Some(sign_in);
+    sts_server.write_all(&sts::tests::user_logout(2)).unwrap();
+    let login = sts::StsLogin { user_id: None, game_token: [0; 16] };
+    // The login server says nothing: only the STS connection can end this.
+    let out = run_login(Conn::new(Pipe::default(), ConnState::Login), "player@example.com", &login, &tx, &cmds);
+    assert_eq!(Failure::of(out.unwrap_err()).text_id, 0x62f75);
+}
+
+#[test]
 fn a_login_ends_in_a_redirect_or_the_clients_words() {
     use openstar_protocol::wire::{LoginFailure, QueueFinished, RealmMessageGroup, RealmMessages};
     let startup = FrameCipher::startup();
