@@ -22,6 +22,9 @@ Music needs one more file of the install: `WildStar64.exe`, in a `Client64` fold
 You need stable Rust. No Vulkan SDK or shader compiler is needed. On Linux, install the ALSA and udev headers first
 (`libasound2-dev` and `libudev-dev` on Debian and Ubuntu).
 
+A Mac with Apple silicon runs it too, but that is not finished and has no release package. Install MoltenVK first, which
+gives it Vulkan: `brew install vulkan-loader molten-vk`.
+
 ```sh
 git clone https://github.com/TheResinger/openstar.git
 cd openstar
