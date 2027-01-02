@@ -18,9 +18,12 @@ use crate::unit::{units, Units};
 /// The action of [`ControllerState::bindings`] that is not in `InputAction.tbl`.
 const CURSOR_MODE: &str = "CursorMode";
 
-/// The buttons an action can have, each alone or after `LT+`.
+/// The button that is held for the second action of each of the others.
+pub const LAYER: &str = "LB";
+
+/// The buttons an action can have, each alone or after `LB+`.
 pub const BUTTONS: [&str; 15] =
-    ["A", "B", "X", "Y", "LB", "RB", "RT", "L3", "R3", "View", "Menu", "Up", "Down", "Left", "Right"];
+    ["A", "B", "X", "Y", "RB", "LT", "RT", "L3", "R3", "View", "Menu", "Up", "Down", "Left", "Right"];
 
 /// Whose buttons there are pictures of: the sprites' names begin so, and the setting `glyphs` takes them too.
 pub const FAMILIES: [&str; 3] = ["xbox", "playstation", "steamdeck"];
@@ -66,7 +69,7 @@ pub struct ControllerState {
     /// The values of [`SETTINGS`], in its order, and those a reset gives.
     pub settings: Vec<Setting>,
     pub defaults: Vec<Setting>,
-    /// Action and buttons (`LT+Up`), by the action's name.
+    /// Action and buttons (`LB+Up`), by the action's name.
     pub bindings: Vec<(String, String)>,
     /// Whose buttons are shown, of [`FAMILIES`].
     pub family: &'static str,
@@ -116,15 +119,15 @@ impl Units {
     }
 }
 
-/// `text` as the settings file has it (`LT+Up`), if it names buttons an action can have.
+/// `text` as the settings file has it (`LB+Up`), if it names buttons an action can have.
 pub fn buttons(text: &str) -> Option<String> {
     let (layer, name) = match text.split_once('+') {
-        Some((lt, name)) if lt.trim().eq_ignore_ascii_case("LT") => ("LT+", name),
+        Some((with, name)) if with.trim().eq_ignore_ascii_case(LAYER) => (true, name),
         Some(_) => return None,
-        None => ("", text),
+        None => (false, text),
     };
     let name = BUTTONS.iter().find(|b| b.eq_ignore_ascii_case(name.trim()))?;
-    Some(format!("{layer}{name}"))
+    Some(if layer { format!("{LAYER}+{name}") } else { (*name).to_owned() })
 }
 
 /// The value `v` is for a setting of `kind`, a number brought within its bounds.
@@ -256,8 +259,8 @@ fn get_sprites(lua: &Lua, (text, family): (String, Option<String>)) -> mlua::Res
         Some(name) => FAMILIES.iter().find(|f| f.eq_ignore_ascii_case(name)).copied(),
         None => Some(state.family),
     };
-    // LT alone has a picture, though no action can have it.
-    let text = if text.trim().eq_ignore_ascii_case("LT") { Some("LT".into()) } else { buttons(&text) };
+    // The layer alone has a picture, though no action can have it.
+    let text = if text.trim().eq_ignore_ascii_case(LAYER) { Some(LAYER.into()) } else { buttons(&text) };
     family.zip(text).map(|(f, t)| sprites(lua, f, &t)).transpose()
 }
 

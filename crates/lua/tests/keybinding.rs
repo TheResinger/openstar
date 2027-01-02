@@ -103,6 +103,62 @@ fn modifiers_print_ctrl_alt_shift() {
     assert_eq!(b.key_text(Key { device: 0, code: 5, modifiers: MOD_CTRL }), "Unbound");
 }
 
+struct Files(&'static str);
+
+impl openstar_lua::openstar_ui::UiFiles for Files {
+    fn read(&self, path: &str) -> Option<Vec<u8>> {
+        path.eq_ignore_ascii_case("UI/Test/Test.xml").then(|| self.0.as_bytes().to_vec())
+    }
+    fn list(&self, _dir: &str) -> Vec<String> {
+        Vec::new()
+    }
+}
+
+/// As HUDInteract, which writes a changed key into the window around the one it first showed it in, and HUDAlerts, which
+/// shows it once.
+#[test]
+fn a_shown_key_follows_the_device() {
+    use openstar_lua::keybinding::{PadLabel, PadLabels};
+    use openstar_lua::openstar_ui::{UiResources, WindowTree};
+    use std::{cell::RefCell, sync::Arc};
+    let mut b = bindings();
+    b.list = vec![InputAction { id: 1, name: "Interact".into(), localized: String::new(), category: 2, display_index: 1, up_down: false }];
+    let units = Rc::new(Units::new(Formulas::from_rows([])).with_key_bindings(b));
+    let mut rt = LuaRuntime::new().unwrap();
+    let tree = Rc::new(RefCell::new(WindowTree::new(&["DefaultStratum"])));
+    let forms = r#"<Forms><Form Class="Window" Name="Main"><Control Class="Window" Name="Key"><Control Class="Window" Name="KeyText"/></Control>
+        <Control Class="Window" Name="Go"/><Control Class="Window" Name="Word"/></Form></Forms>"#;
+    rt.attach_ui(tree, Rc::new(RefCell::new(UiResources::empty())), Rc::new(Files(forms)));
+    rt.attach_units(Rc::clone(&units));
+    rt.register(GameLib::new(Rc::new(GameInfo::default()))).unwrap();
+    rt.exec("Test", "t.lua", br#"
+        require "GameLib"
+        W = Apollo.LoadForm(XmlDoc.CreateFromFile("UI/Test/Test.xml"), "Main", nil, {})
+        W:FindChild("KeyText"):SetText(GameLib.GetKeyBinding("Interact"))
+        W:FindChild("Go"):SetText(GameLib.GetKeyBinding("Interact") .. " >")
+        function OnKey() W:FindChild("Key"):SetText(GameLib.GetKeyBinding("Interact")) end
+        function Texts()
+            local t = {}
+            for i, n in ipairs({ "Key", "KeyText", "Go", "Word" }) do t[i] = W:FindChild(n):GetText() end
+            return table.concat(t, "|")
+        end"#).unwrap();
+    let texts = || rt.eval("t", "return Texts()").unwrap().into_iter().next().unwrap().to_string().unwrap();
+    rt.update(0.1);
+    // Long after: a word that only looks like the key.
+    rt.exec("Test", "t.lua", br#"W:FindChild("Word"):SetText("F")"#).unwrap();
+    assert_eq!(texts(), "|F|F >|F");
+
+    let label = PadLabel { text: "\u{f502}".into(), sprites: Arc::new(["x".to_owned()]) };
+    units.set_pad_labels(Some(Arc::new(PadLabels::from([("interact".to_owned(), label)]))));
+    rt.update(0.1);
+    rt.exec("Test", "t.lua", b"OnKey()").unwrap();
+    assert_eq!(texts(), "|\u{f502}|\u{f502} >|F", "once, in the inner window");
+    units.set_pad_labels(None);
+    rt.exec("Test", "t.lua", b"OnKey()").unwrap();
+    rt.update(0.1);
+    assert_eq!(texts(), "|F|F >|F", "and back");
+}
+
 #[test]
 fn get_key_binding_from_lua() {
     let units = Rc::new(Units::new(Formulas::from_rows([])).with_key_bindings(bindings()));

@@ -21,15 +21,16 @@ or the system's on-screen one), gyro, and more than one controller.
 
 ## Default layout
 
-Xbox names; on a PlayStation pad the same positions. LT is a layer: held, it changes what the other buttons do.
+Xbox names; on a PlayStation pad the same positions. LB is a layer: held, it changes what the other buttons do. That
+leaves both triggers for abilities.
 
-| Button | Alone | With LT |
+| Button | Alone | With LB |
 |---|---|---|
 | Left stick | Move | Move |
 | Right stick | Turn and look | Turn and look |
 | RT | Ability 1 | Ability 5 |
 | RB | Ability 2 | Ability 6 |
-| LB | Ability 3 | Ability 7 |
+| LT | Ability 3 | Ability 7 |
 | Y | Ability 4 | Ability 8 |
 | X | Interact | Innate ability |
 | A | Jump | Gadget |
@@ -102,7 +103,7 @@ it must not.
 ### Windows: cursor mode
 
 - The left stick moves the cursor, A is the left button, X the right one, the right stick is the wheel, and B is Escape.
-  Holding A drags. The other buttons, and everything with LT held, do what they do outside the mode.
+  Holding A drags. The other buttons, and everything with LB held, do what they do outside the mode.
 - View (`CursorMode` in the settings) turns it on and off. It also comes on when a window that wants the mouse opens, and
   goes with the last one (`WindowTree::interrupts`). Those are the forms with `InterruptControl`, such as the bags, the
   vendor, a dialog and the map. The client-side interactions worked with Interact (hold, tap, precision) are not among
@@ -123,13 +124,17 @@ it must not.
 
 ### The buttons on screen
 
-- While the controller is the active device, the action bar shows pictures of its buttons in place of the keys, LT and the
+- While the controller is the active device, the action bar shows pictures of its buttons in place of the keys, LB and the
   button side by side for an ability of its layer. They are red when the key would be. An action no button has keeps its key.
 - A prompt that names a key shows the button as well: `GameLib.GetKeyBinding`, `GetKeyBindingByEnum` and the
   `$(keybinding=)` token give a private character (from U+F500) for each button, which the fonts draw as its picture
   (`Fonts::set_symbol`). `GetKeyBindings`, which the Keybind window reads, still gives the keys.
-- A change of the active device fires `KeyBindingKeyChanged` for each action it concerns, so the addons ask again. One that
-  asked only once keeps what it got.
+- Where a window shows nothing but such a character, as the loot, call and interact prompts do, it is drawn as the picture
+  instead, 36 pixels wide and over the edges of its box: those boxes are 19 by 18 pixels, for one letter. Two are 32 wide
+  each, LB above the other button.
+- A change of the active device fires `KeyBindingKeyChanged` for each action it concerns, so the addons ask again. Most
+  prompts do not, so a window that `SetText` gave an action's key follows the device by itself (`KeyBindings::key_text_of`),
+  in both directions. A key inside a longer text stays as it was.
 - The buttons are an Xbox, a PlayStation or a Steam Deck controller's (`pad_glyphs.rs`). `glyphs` in the settings picks one;
   `auto` goes by the device's USB ids, and by Steam's `SteamDeck=1` on a Deck. **PROVISIONAL**: the ids were not tried
   with the devices. Steam Input shows the game an Xbox controller whatever is connected.
@@ -141,7 +146,7 @@ One file in the user folder, `Openstar.Controller.toml`, holds both. The first u
 which are in `crates/client/src/controller.toml` with a line on each. It is read again within a second of a change.
 An addon reads and changes it through `OpenstarControllerLib` (`docs/CONTROLLER_ADDON.md`).
 What the file leaves out keeps its default, and one that does not parse leaves the settings as they were, with a warning in
-the log.
+the log. A file from when LT was the layer is rewritten once, with LT and LB changing places.
 
 Controller bindings are never put into a keyset or sent in 0x056F. That set is shared with the real client, whose
 loader files each slot into per-key lists for the keyboard and mouse only; what it does with a third device was not

@@ -316,7 +316,15 @@ pub(crate) fn update_action_buttons(lua: &Lua) {
     // Taken by the first button: the Store and the Options screen run this on the same units, and have none.
     let mut taken = None;
     let now = ui.tree.borrow().time();
+    let keys = units.as_deref().map(crate::unit::Units::key_bindings);
+    if let Some(keys) = keys {
+        keys.forget_given();
+    }
     ui.tree.borrow_mut().for_each_window_mut(|id, w| {
+        if let Some(key) = w.key_text.as_ref().filter(|k| k.text == w.text).and_then(|k| keys?.key_text_now(k)) {
+            set_text(w, key.text.clone());
+            w.key_text = Some(key);
+        }
         // FUN_1406da8d0: an AbilityItemWindow whose ability is not in the Ability Book loses its icon and text.
         if w.class == "AbilityItemWindow" && !w.shortcut_icon.is_empty() {
             if units.as_deref().and_then(|u| ability_spell(u, w.ability_id)).is_none() {
@@ -2632,7 +2640,24 @@ fn add_base_methods<M: UserDataMethods<Wnd>>(m: &mut M) {
     // "" for a window whose text came from `SetAML` (checked against the real client on 2026-12-29).
     m.add_method("GetText", |lua, this, ()| read(lua, this.0, |w| if w.ml_document { String::new() } else { w.text.clone() }));
     m.add_method("SetText", |lua, this, text: Option<String>| {
-        write(lua, this.0, |w| set_text(w, text.unwrap_or_default()))
+        let mut text = text.unwrap_or_default();
+        let units = crate::unit::units(lua);
+        let key = units.as_ref().and_then(|u| u.key_bindings().key_text_of(&text));
+        if let Some(key) = key.as_ref().filter(|_| units.is_some_and(|u| u.key_bindings().pad_used())) {
+            // HUDInteract shows a key in one window and, when it changes, writes the new one into the window around that,
+            // which would then be there twice: the inner one follows by itself.
+            let ui = ui(lua)?;
+            let tree = ui.tree.borrow();
+            let inner = tree.get(this.0).map(|w| w.children()).unwrap_or_default();
+            let same = |w: &Window| w.key_text.as_ref().is_some_and(|k| k.text == w.text && k.action.eq_ignore_ascii_case(&key.action));
+            if inner.iter().filter_map(|&c| tree.get(c)).any(same) {
+                text.clear();
+            }
+        }
+        write(lua, this.0, |w| {
+            set_text(w, text);
+            w.key_text = key;
+        })
     });
     m.add_method("SetTextRaw", |lua, this, text: Option<String>| {
         write(lua, this.0, |w| set_text(w, text.unwrap_or_default()))

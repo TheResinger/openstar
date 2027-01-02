@@ -26,7 +26,7 @@ fn setup() -> (LuaRuntime, Rc<Units>) {
     units.set_controller_state(&Arc::new(ControllerState {
         settings: SETTINGS.iter().map(|_| Setting::Number(0.5)).collect(),
         defaults: SETTINGS.iter().map(|_| Setting::Number(0.25)).collect(),
-        bindings: vec![("Escape".into(), "Menu".into()), ("Mount".into(), "LT+Up".into())],
+        bindings: vec![("Escape".into(), "Menu".into()), ("Mount".into(), "LB+Up".into())],
         family: "steamdeck",
         active: true,
         connected: true,
@@ -47,29 +47,29 @@ fn reads_what_is_in_effect() {
     let info = "local i = L.GetSettingInfo() return s(#i, i[1].strName, i[1].strType, i[2].arChoices[4], i[3].nMax, i[3].default)";
     assert_eq!(eval(&rt, info), "17 enabled boolean steamdeck 0.9 0.25");
     let bound = "local b = L.GetBindings()[2] return s(b.strAction, b.strButtons, b.arSprites[1], b.arSprites[2])";
-    assert_eq!(eval(&rt, bound), "Mount LT+Up OpenstarPad:steamdeck_LT OpenstarPad:steamdeck_Up");
+    assert_eq!(eval(&rt, bound), "Mount LB+Up OpenstarPad:steamdeck_LB OpenstarPad:steamdeck_Up");
     // Not category 9; category 1 only for what is bound.
     let actions = "local n = {} for i, a in ipairs(L.GetActions()) do n[i] = a.strAction end return s(unpack(n))";
     assert_eq!(eval(&rt, actions), "Jump Mount Escape CursorMode");
-    assert_eq!(eval(&rt, "return s(L.GetSprites('a', 'xbox')[1], L.GetSprites('LT')[1], L.GetSprites('Q'), L.GetSprites('A', 'sega'))"),
-        "OpenstarPad:xbox_A OpenstarPad:steamdeck_LT nil nil");
+    assert_eq!(eval(&rt, "return s(L.GetSprites('a', 'xbox')[1], L.GetSprites('LB')[1], L.GetSprites('Q'), L.GetSprites('A', 'sega'))"),
+        "OpenstarPad:xbox_A OpenstarPad:steamdeck_LB nil nil");
 }
 
 #[test]
 fn queues_only_what_can_be() {
     let (rt, units) = setup();
     let refused = "return s(L.SetSetting('bogus', 1), L.SetSetting('enabled', 1), L.SetSetting('glyphs', 'sega'), \
-        L.SetSetting('aim_speed', 0/0), L.SetBinding('Bogus', 'A'), L.SetBinding('Jump', 'LT'), L.SetBinding('Jump', 'RB+A'))";
+        L.SetSetting('aim_speed', 0/0), L.SetBinding('Bogus', 'A'), L.SetBinding('Jump', 'LB'), L.SetBinding('Jump', 'RB+A'))";
     // Each call in the middle of a list gives its first value only.
     assert_eq!(eval(&rt, refused), "false false false false false false false nil");
     assert!(units.take_controller_requests().is_empty());
 
-    assert_eq!(eval(&rt, "return s(L.SetBinding('jump', 'lt+up'))"), "true Mount", "who had the buttons");
+    assert_eq!(eval(&rt, "return s(L.SetBinding('jump', 'lb+up'))"), "true Mount", "who had the buttons");
     eval(&rt, "L.SetBinding('CursorMode', '') L.SetSetting('aim_speed', 1e9) L.SetSetting('glyphs', 'Xbox') L.StartCapture() L.ResetToDefaults()");
     assert_eq!(
         units.take_controller_requests(),
         [
-            ControllerRequest::Bind("Jump".into(), Some("LT+Up".into())),
+            ControllerRequest::Bind("Jump".into(), Some("LB+Up".into())),
             ControllerRequest::Bind("CursorMode".into(), None),
             ControllerRequest::Set("aim_speed", Setting::Number(100.0)),
             ControllerRequest::Set("glyphs", Setting::Text("xbox".into())),

@@ -79,6 +79,11 @@ const BUTTONS: [(Button, &str, gilrs::Button); 16] = [
     (Button::Right, "Right", gilrs::Button::DPadRight),
 ];
 
+/// The button's name in the settings file.
+pub fn button_name(button: Button) -> &'static str {
+    BUTTONS.iter().find(|b| b.0 == button).map_or("", |b| b.1)
+}
+
 /// The buttons' names in the settings file.
 #[cfg(test)]
 pub fn button_names() -> impl Iterator<Item = &'static str> {
@@ -100,7 +105,10 @@ fn cursor_action(button: Button) -> Option<&'static str> {
     })
 }
 
-/// A button, alone or with LT held.
+/// The button that is the layer: held, it changes what the others do, and it cannot be bound itself.
+const LAYER: Button = Button::LB;
+
+/// A button, alone or with the layer held.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 struct Chord {
     layer: bool,
@@ -108,22 +116,22 @@ struct Chord {
 }
 
 impl Chord {
-    /// `RT` or `LT+RT`. LT itself is the layer and cannot be bound.
+    /// `RT` or `LB+RT`.
     fn parse(text: &str) -> Option<Chord> {
         let text = text.trim();
         let (layer, name) = match text.split_once('+') {
-            Some((lt, name)) if lt.trim().eq_ignore_ascii_case("LT") => (true, name.trim()),
+            Some((with, name)) if with.trim().eq_ignore_ascii_case(openstar_lua::controller::LAYER) => (true, name.trim()),
             Some(_) => return None,
             None => (false, text),
         };
         let button = BUTTONS.iter().find(|b| b.1.eq_ignore_ascii_case(name))?.0;
-        (button != Button::LT).then_some(Chord { layer, button })
+        (button != LAYER).then_some(Chord { layer, button })
     }
 
     /// As [`Self::parse`] reads it.
     fn text(self) -> String {
-        let name = BUTTONS.iter().find(|b| b.0 == self.button).map_or("", |b| b.1);
-        format!("{}{name}", if self.layer { "LT+" } else { "" })
+        let name = button_name(self.button);
+        if self.layer { format!("{}+{name}", openstar_lua::controller::LAYER) } else { name.to_owned() }
     }
 }
 
@@ -286,16 +294,15 @@ impl Settings {
 
     /// The bound actions' buttons, as the characters for a text and as sprites.
     fn labels(&self, family: Family) -> PadLabels {
-        let name = |button| BUTTONS.iter().find(|b| b.0 == button).map_or("", |b| b.1);
         let of = |(chord, action): (&Chord, &String)| {
-            let buttons = chord.layer.then_some(Button::LT).into_iter().chain([chord.button]);
-            let (text, sprites): (String, Vec<_>) = buttons.map(|b| (family.symbol(b), family.sprite(name(b)))).unzip();
+            let buttons = chord.layer.then_some(LAYER).into_iter().chain([chord.button]);
+            let (text, sprites): (String, Vec<_>) = buttons.map(|b| (family.symbol(b), family.sprite(button_name(b)))).unzip();
             (action.to_lowercase(), PadLabel { text, sprites: sprites.into() })
         };
         self.bindings.iter().map(of).collect()
     }
 
-    /// The action of `button`, with LT held or not. A button with nothing on LT does there what it does alone.
+    /// The action of `button`, with the layer held or not. A button with nothing on it does there what it does alone.
     fn action(&self, button: Button, layer: bool) -> Option<&str> {
         let find = |layer| self.bindings.get(&Chord { layer, button }).map(String::as_str);
         find(layer).or_else(|| find(false))
@@ -318,6 +325,8 @@ struct Held {
     triggers: [f32; 2],
     left: Vec2,
     right: Vec2,
+    /// A script's: the keyboard is used.
+    keyboard: bool,
 }
 
 fn bit(button: Button) -> u16 {
@@ -367,7 +376,7 @@ pub struct Frame {
 #[derive(Debug, Default)]
 struct Mapper {
     was: u16,
-    /// The action each button down has pressed, which its release ends whatever LT does meanwhile.
+    /// The action each button down has pressed, which its release ends whatever the layer does meanwhile.
     pressed: Vec<(Button, String)>,
     /// The Stun Breakout direction the left stick holds.
     flick: Option<&'static str>,
@@ -382,7 +391,7 @@ impl Mapper {
     /// wheel's.
     fn frame(&mut self, held: Held, s: &Settings, cursor: bool) -> Frame {
         let now = self.down(held, s);
-        let layer = now & bit(Button::LT) != 0;
+        let layer = now & bit(LAYER) != 0;
         let (went_down, went_up) = (now & !self.was, self.was & !now);
         self.was = now;
         let mut presses = Vec::new();
@@ -506,7 +515,7 @@ struct Script {
 }
 
 impl Script {
-    /// `<ms>:<held>;...`, after `login;` to begin on the login screen, `held` being buttons and sticks (`L0,1` the left one forward) with `+` between, or nothing.
+    /// `<ms>:<held>;...`, after `login;` to begin on the login screen, `held` being buttons and sticks (`L0,1` the left one forward) with `+` between, `keyboard`, or nothing.
     fn parse(text: &str) -> Option<Script> {
         let mut steps = Vec::new();
         let later = text.trim_start().strip_prefix("login;");
@@ -514,6 +523,10 @@ impl Script {
             let (at, what) = step.split_once(':')?;
             let mut held = Held::default();
             for word in what.split('+').map(str::trim).filter(|w| !w.is_empty()) {
+                if word.eq_ignore_ascii_case("keyboard") {
+                    held.keyboard = true;
+                    continue;
+                }
                 if let Some(b) = BUTTONS.iter().find(|b| b.1.eq_ignore_ascii_case(word)) {
                     match b.0 {
                         Button::LT => held.triggers[0] = 1.0,
@@ -625,7 +638,17 @@ impl Controller {
         }
         self.read = changed;
         (self.labels, self.state) = (None, None);
-        let text = std::fs::read_to_string(path).unwrap_or_else(|_| DEFAULT_FILE.into());
+        let mut text = std::fs::read_to_string(path).unwrap_or_else(|_| DEFAULT_FILE.into());
+        if let Some(new) = layer_moved(&text) {
+            log::info!("{}: LB is the layer now, and LT a button like the others", path.display());
+            text = new;
+            if !crate::user_data::saving_off() {
+                if let Err(e) = write_new(path, &text) {
+                    log::warn!("{}: {e}", path.display());
+                }
+                self.read = std::fs::metadata(path).and_then(|m| m.modified()).ok();
+            }
+        }
         let settings = Settings::parse(&text);
         self.broken = settings.is_err();
         self.settings = match settings {
@@ -755,6 +778,9 @@ impl Controller {
             Some(script) if hears && (world || script.from_login || script.began.is_some()) => script.held(),
             _ => held,
         };
+        if held.keyboard {
+            self.active = false;
+        }
         let used = hears && self.settings.enabled;
         let held = if used { held } else { Held::default() };
         let touched = used && self.mapper.touched(held, &self.settings);
@@ -806,6 +832,7 @@ impl Controller {
             triggers: [pull(gilrs::Button::LeftTrigger2), pull(gilrs::Button::RightTrigger2)],
             left: Vec2::new(pad.value(Axis::LeftStickX), pad.value(Axis::LeftStickY)),
             right: Vec2::new(pad.value(Axis::RightStickX), pad.value(Axis::RightStickY)),
+            keyboard: false,
         }
     }
 
@@ -832,8 +859,8 @@ enum Capture {
 impl Capture {
     /// What comes of the buttons `now` down: the next state, and what was pressed.
     fn step(self, now: u16) -> (Option<Capture>, Option<Chord>) {
-        let layer = now & bit(Button::LT) != 0;
-        let pressed = BUTTONS.iter().map(|b| b.0).find(|&b| b != Button::LT && now & bit(b) != 0);
+        let layer = now & bit(LAYER) != 0;
+        let pressed = BUTTONS.iter().map(|b| b.0).find(|&b| b != LAYER && now & bit(b) != 0);
         match (self, pressed) {
             (Capture::Release(over), None) if now == 0 => ((!over).then_some(Capture::Armed), None),
             (Capture::Armed, Some(button)) => (Some(Capture::Release(true)), Some(Chord { layer, button })),
@@ -883,6 +910,38 @@ fn edited(text: &str, now: &Settings, request: &ControllerRequest) -> Result<Str
         ControllerRequest::Capture(_) => {}
     }
     Ok(doc.to_string())
+}
+
+/// A settings file from when LT was the layer, with LT and LB changing places in its bindings; `None` for any other. Such a
+/// file has a binding with LT held, or one of LB alone, neither of which there is now.
+fn layer_moved(text: &str) -> Option<String> {
+    let old = |b: &str| b.split_once('+').map_or(b, |(with, _)| with).trim().to_ascii_uppercase();
+    let swapped = |b: &str| {
+        let swap = |name: &str| match name.trim().to_ascii_uppercase().as_str() {
+            "LT" => "LB".to_owned(),
+            "LB" => "LT".to_owned(),
+            _ => name.trim().to_owned(),
+        };
+        b.split('+').map(swap).collect::<Vec<_>>().join("+")
+    };
+    let mut doc: toml_edit::DocumentMut = text.parse().ok()?;
+    let bindings = doc.get_mut("bindings")?.as_table_mut()?;
+    let values = || bindings.iter().filter_map(|(_, v)| v.as_str());
+    let (held, alone) = (|name| values().any(|b| b.contains('+') && old(b) == name), |name| values().any(|b| !b.contains('+') && old(b) == name));
+    if held("LB") || alone("LT") || !(held("LT") || alone("LB")) {
+        return None;
+    }
+    for (_, item) in bindings.iter_mut() {
+        let Some(value) = item.as_value_mut() else { continue };
+        let Some(new) = value.as_str().map(swapped) else { continue };
+        let decor = value.decor().clone();
+        *value = new.into();
+        *value.decor_mut() = decor;
+    }
+    // What the file says of it, as it was written.
+    let said = "# Action = button. Buttons: A B X Y LB RB RT L3 R3 View Menu Up Down Left Right, each also with \"LT+\" before it.";
+    let says = "# Action = button. Buttons: A B X Y RB LT RT L3 R3 View Menu Up Down Left Right, each also with \"LB+\" before it.";
+    Some(doc.to_string().replace(said, says))
 }
 
 /// A setting as a player would write it: what an `f32` makes of it has more places.
@@ -968,8 +1027,8 @@ mod tests {
         // The click closes the window.
         assert_eq!(told("", false).0, [press(CURSOR_LEFT, false)]);
         assert_eq!(told("B", true).0, [press("Escape", true)]);
-        let (presses, f) = told("LT+X+L1,0+R0,1", true);
-        assert_eq!(presses, [press("Escape", false), press("CastInnateAbility", true)], "LT's layer stays, and no breakout");
+        let (presses, f) = told("LB+X+L1,0+R0,1", true);
+        assert_eq!(presses, [press("Escape", false), press("CastInnateAbility", true)], "the layer stays, and no breakout");
         assert_eq!((f.sticks.go, f.sticks.turn), (Vec2::ZERO, Vec2::ZERO));
         assert!((f.cursor - Vec2::new(s.cursor_speed, 0.0)).length() < 1e-4 && (f.wheel - s.scroll_speed).abs() < 1e-3);
         // Up on the stick is up on the screen.
@@ -1038,7 +1097,7 @@ mod tests {
                 assert!(text.contains("# how fast the right stick moves a ground circle"), "the comments stay");
             }
         }
-        let own: Vec<_> = BUTTONS.iter().map(|b| b.1).filter(|b| *b != "LT").collect();
+        let own: Vec<_> = BUTTONS.iter().map(|b| b.1).filter(|b| *b != "LB").collect();
         assert_eq!(own, THEIRS);
     }
 
@@ -1048,7 +1107,7 @@ mod tests {
             let request = ControllerRequest::Bind(action.into(), buttons.map(Into::into));
             edited(text, &Settings::parse(text).unwrap(), &request).unwrap()
         };
-        let text = bind(DEFAULT_FILE, "Jump", Some("LT+Up"));
+        let text = bind(DEFAULT_FILE, "Jump", Some("LB+Up"));
         let s = Settings::parse(&text).unwrap();
         assert_eq!(s.action(Button::Up, true), Some("Jump"));
         assert_eq!(s.action(Button::A, false), None);
@@ -1062,32 +1121,47 @@ mod tests {
     }
 
     #[test]
+    fn a_file_with_lt_as_the_layer_is_brought_over() {
+        let old = "# Mine.\ninvert_y = true\n[bindings]\nLimitedActionSet3 = \"LB\"\nLimitedActionSet7 = \"LT+LB\"   # big one\nMount = \"lt + Up\"\nJump = \"A\"\nEscape = \"\"\n";
+        let new = layer_moved(old).unwrap();
+        assert_eq!(new, "# Mine.\ninvert_y = true\n[bindings]\nLimitedActionSet3 = \"LT\"\nLimitedActionSet7 = \"LB+LT\"   # big one\nMount = \"LB+Up\"\nJump = \"A\"\nEscape = \"\"\n");
+        assert_eq!(layer_moved(&new), None, "once");
+        assert_eq!(layer_moved(DEFAULT_FILE), None);
+        // The file a first start wrote becomes what one writes now.
+        let swap = |t: &str| t.replace("LB", "@").replace("LT", "LB").replace('@', "LT");
+        let first = swap(DEFAULT_FILE).replace("X Y RB LB RT", "X Y LB RB RT");
+        assert_eq!(layer_moved(&first).unwrap(), DEFAULT_FILE.replace("\r\n", "\n"));
+        // A slip in a new file does not turn it round.
+        assert_eq!(layer_moved("[bindings]\nMount = \"LT+Up\"\nUsePotion = \"LB+B\""), None);
+    }
+
+    #[test]
     fn a_capture_takes_the_next_button_and_waits_for_its_release() {
-        let (a, lt, up) = (bit(Button::A), bit(Button::LT), bit(Button::Up));
+        let (a, lb, up) = (bit(Button::A), bit(Button::LB), bit(Button::Up));
         let began = Capture::Release(false);
         assert_eq!(began.step(a), (Some(began), None), "the click that began it");
         assert_eq!(began.step(0), (Some(Capture::Armed), None));
-        assert_eq!(Capture::Armed.step(lt), (Some(Capture::Armed), None), "LT alone is no binding");
-        let (over, chord) = Capture::Armed.step(lt | up);
-        assert_eq!((over, chord.unwrap().text().as_str()), (Some(Capture::Release(true)), "LT+Up"));
-        assert_eq!(Capture::Release(true).step(lt), (Some(Capture::Release(true)), None));
+        assert_eq!(Capture::Armed.step(lb), (Some(Capture::Armed), None), "LB alone is no binding");
+        let (over, chord) = Capture::Armed.step(lb | up);
+        assert_eq!((over, chord.unwrap().text().as_str()), (Some(Capture::Release(true)), "LB+Up"));
+        assert_eq!(Capture::Release(true).step(lb), (Some(Capture::Release(true)), None));
         assert_eq!(Capture::Release(true).step(0), (None, None));
     }
 
     #[test]
-    fn the_triggers_and_lt_give_the_eight_abilities() {
+    fn the_triggers_and_lb_give_the_eight_abilities() {
         let s = Settings::default();
-        for (i, chord) in ["RT", "RB", "LB", "Y", "LT+RT", "LT+RB", "LT+LB", "LT+Y"].iter().enumerate() {
+        for (i, chord) in ["RT", "RB", "LT", "Y", "LB+RT", "LB+RB", "LB+LT", "LB+Y"].iter().enumerate() {
             let c = Chord::parse(chord).unwrap();
             assert_eq!(s.action(c.button, c.layer), Some(format!("LimitedActionSet{}", i + 1).as_str()), "{chord}");
         }
     }
 
     #[test]
-    fn a_button_ends_what_it_began_whatever_lt_does() {
+    fn a_button_ends_what_it_began_whatever_lb_does() {
         let (s, mut m) = (Settings::default(), Mapper::default());
-        assert_eq!(told(&mut m, &s, "LT+RT"), ["+LimitedActionSet5"]);
-        // LT is let go first.
+        assert_eq!(told(&mut m, &s, "LB+RT"), ["+LimitedActionSet5"]);
+        // LB is let go first.
         assert!(told(&mut m, &s, "RT").is_empty());
         assert_eq!(told(&mut m, &s, ""), ["-LimitedActionSet5"]);
         assert_eq!(told(&mut m, &s, "RT"), ["+LimitedActionSet1"]);
@@ -1132,7 +1206,7 @@ mod tests {
         assert_eq!(s.action(Button::A, false), None, "Jump has moved");
         assert!((s.cone.half_angle.to_degrees() - 30.0).abs() < 1e-3);
         assert_eq!(s.turn_speed, Settings::default().turn_speed);
-        // LT+Up fell back to what Up does, as Mount has no such button.
+        // LB+Up fell back to what Up does, as Mount has no such button.
         assert_eq!(s.action(Button::Up, true), Some("TargetNextFriend"));
         assert!(Settings::parse("dead_zone = 1").is_err(), "a misspelled setting is told");
         assert_eq!(Settings::parse("turn_curve = nan").unwrap().turn_curve, Settings::default().turn_curve);
@@ -1143,8 +1217,8 @@ mod tests {
         let s = Settings::parse("glyphs = \"PlayStation\"").unwrap();
         let labels = s.labels(s.glyphs.unwrap());
         let five = &labels["limitedactionset5"];
-        assert_eq!(*five.sprites, ["OpenstarPad:playstation_LT", "OpenstarPad:playstation_RT"]);
-        assert_eq!(five.text, [Button::LT, Button::RT].map(|b| Family::PlayStation.symbol(b)).iter().collect::<String>());
+        assert_eq!(*five.sprites, ["OpenstarPad:playstation_LB", "OpenstarPad:playstation_RT"]);
+        assert_eq!(five.text, [Button::LB, Button::RT].map(|b| Family::PlayStation.symbol(b)).iter().collect::<String>());
         assert_eq!(labels["jump"].text.chars().count(), 1);
         assert!(Settings::parse("glyphs = \"auto\"").unwrap().glyphs.is_none());
     }
