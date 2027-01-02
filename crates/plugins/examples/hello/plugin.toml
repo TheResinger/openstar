@@ -1,0 +1,5 @@
+name = "Hello"
+version = "1.0.0"
+description = "Says hello in the log."
+api = 1
+library = "hello_plugin"

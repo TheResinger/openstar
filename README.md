@@ -244,6 +244,8 @@ Lua profiler.
 | `openstar-lua` | The addon scripting host and the Lua API it exposes, including the `Unit` class and the unit, spell and combat state behind it. |
 | `openstar-audio` | The sound engine: sound banks, media decoding, event playback and mixing, and the sound device. |
 | `openstar-client` | The `openstar` program: window, Vulkan renderer, scenes, world streaming, collision, and the headless client. |
+| `openstar-plugin-api` | The C interface between the client and its native plugins. |
+| `openstar-plugins` | Finds and loads the plugins the player has enabled ([how to install one](docs/client/plugins.md)). |
 
 ## Documentation
 

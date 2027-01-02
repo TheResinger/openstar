@@ -55,10 +55,12 @@ crate table and move the other side's detail to `docs/agents/`.
 | `openstar-ui` | `crates/ui` | The game's window system: form XML, layout, sprites, fonts, input, as a `DrawList`. No GPU or I/O. |
 | `openstar-lua` | `crates/lua` | The addon scripting host, the native Lua libraries and the game state behind them. No I/O. |
 | `openstar-audio` | `crates/audio` | The sound engine: Wwise banks and media, events, mixing, positioned sound, the device. |
+| `openstar-plugin-api` | `crates/plugin-api` | The C interface between the client and its native plugins. `std` only. |
+| `openstar-plugins` | `crates/plugins` | Finds and loads the native plugins the player has enabled. |
 | `openstar-client` | `crates/client` | The `openstar` binary: winit + Vulkan (ash), scenes, world streaming, units and spells, UI drawing, sound, the headless mode. |
 
 Dependency direction: `client → net → protocol`, `client → vfs`, `client → audio → vfs`,
-`client → lua → ui`, `client → nav`; `wire`, `tables` and `nav` depend on nothing (std only)
+`client → lua → ui`, `client → nav`, `client → plugins → plugin-api`; `wire`, `tables` and `nav` depend on nothing (std only)
 and may be used by any crate; `rules` depends only on `tables`. Keep `protocol`, `wire`, `tables`, `nav` and
 `vfs` free of networking/GPU dependencies. New message codecs belong in
 `openstar-wire` (generated from `spec/protocol`), not as hand-written bodies in
@@ -98,6 +100,7 @@ the root `Cargo.toml` `[workspace.dependencies]`; crates use `dep.workspace = tr
 - `docs/CONTROLS.md`: how a key reaches the game through the client's bindings, the input actions we do not act on
   yet, and saving rebinds.
 - `docs/CONTROLLER.md`: playing with a controller, which the real client cannot: the design and what is built.
+- `docs/internals/plugins.md`: native plugins: how they are loaded, the C interface, writing one.
 - `docs/OPTIONS_SETTINGS.md`: how the Options screen's console variables reach the game: the shared plumbing,
   saving and loading, what each setting drives, and which nothing acts on yet.
 - `tools/frida/`: Frida scripts for capturing the real client's traffic.

@@ -21,6 +21,7 @@ client/install
 client/configuration
 client/controller
 client/addons
+client/plugins
 client/troubleshooting
 ```
 
@@ -48,6 +49,7 @@ Controller design <CONTROLLER>
 Options settings <OPTIONS_SETTINGS>
 Archive format <ARCHIVE_FORMAT>
 Lua host <LUA_API>
+internals/plugins
 internals/roadmaps
 internals/documentation
 ```

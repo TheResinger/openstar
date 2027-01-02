@@ -1,0 +1,20 @@
+[package]
+name = "openstar-plugins"
+description = "Finds and loads Openstar's native plugins."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+openstar-plugin-api.workspace = true
+libloading.workspace = true
+log.workspace = true
+serde.workspace = true
+thiserror.workspace = true
+toml.workspace = true
+
+# The smallest plugin there is, which the tests load.
+[[example]]
+name = "hello_plugin"
+path = "examples/hello/hello.rs"
+crate-type = ["cdylib"]
