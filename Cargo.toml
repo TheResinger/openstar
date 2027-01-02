@@ -12,6 +12,8 @@ members = [
     "crates/nav",
     "crates/rules",
     "crates/audio",
+    "crates/plugin-api",
+    "crates/plugins",
 ]
 
 [workspace.package]
@@ -30,6 +32,8 @@ openstar-tables = { path = "crates/tables" }
 openstar-nav = { path = "crates/nav" }
 openstar-rules = { path = "crates/rules" }
 openstar-audio = { path = "crates/audio" }
+openstar-plugin-api = { path = "crates/plugin-api" }
+openstar-plugins = { path = "crates/plugins" }
 
 anyhow = "1"
 thiserror = "1"
@@ -38,6 +42,8 @@ env_logger = "0.11"
 serde = { version = "1", features = ["derive"] }
 toml = "0.8"
 toml_edit = "0.22"   # changes a settings file without losing the player's comments
+
+libloading = "0.8"   # opens the plugins' libraries (the version ash has)
 
 # --- archive/VFS decompression ---
 flate2 = "1"

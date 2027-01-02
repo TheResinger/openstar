@@ -17,6 +17,8 @@ as the start of an escape sequence.
 
 The environment variable `OPENSTAR_DATA_PATH` overrides `data_path`.
 
+`plugins` names the [plugins](plugins.md) to load. There are none to begin with.
+
 ## A server for one run
 
 ```sh

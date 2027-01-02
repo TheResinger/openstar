@@ -9,3 +9,7 @@ connect_timeout_ms = 5000
 # Game data. When unset, the client mounts the "Patch" folder next to the exe
 # (drop-folder install). Set an absolute path to point at an existing install.
 data_path = ""
+
+# The plugins to load, by the names of their folders in the "plugins" folder next to the exe.
+# A plugin can do anything the client can, so only name those you trust: plugins = ["hello"]
+plugins = []

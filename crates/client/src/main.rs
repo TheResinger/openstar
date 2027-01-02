@@ -262,6 +262,9 @@ const KEEP_ALIVE: std::time::Duration = std::time::Duration::from_secs(60);
 
 struct App {
     cfg: ServerConfig,
+    /// The native plugins that run, and when they last had a frame.
+    plugins: openstar_plugins::Plugins,
+    plugins_at: std::time::Instant,
     /// What went wrong, when that is why the event loop was told to end.
     failed: Option<anyhow::Error>,
     window: Option<Arc<Window>>,
@@ -394,6 +397,8 @@ impl App {
         let movie_loudness = vfs.as_deref().and_then(movie_loudness);
         let mut app = App {
             cfg,
+            plugins: Default::default(),
+            plugins_at: std::time::Instant::now(),
             failed: None,
             window: None,
             video: None,
@@ -1172,6 +1177,11 @@ impl App {
         // The whole of the frame's own work: what a slow frame took beyond it went by outside it, in the window's
         // messages or the system.
         let _all = frame_profile::span("frame's work");
+        {
+            let _t = frame_profile::span("plugins");
+            let now = std::time::Instant::now();
+            self.plugins.frame((now - std::mem::replace(&mut self.plugins_at, now)).as_secs_f32());
+        }
         self.controller_frame();
         if let (Some(session), Some(gfx)) = (self.world.as_mut(), self.gfx.as_mut()) {
             // `OPENSTAR_WORLD_HOLD`'s keys, pressed once the world is in, routed as a real key would be.
@@ -2405,6 +2415,9 @@ fn run() -> anyhow::Result<()> {
     event_loop.set_control_flow(ControlFlow::Poll);
 
     let mut app = App::new(cfg, fs);
+    if let Some(dir) = config::plugins_dir() {
+        app.plugins = openstar_plugins::Plugins::load(&dir, &data_cfg.plugins);
+    }
     event_loop.run_app(&mut app)?;
     app.failed.take().map_or(Ok(()), Err)
 }

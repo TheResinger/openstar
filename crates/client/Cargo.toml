@@ -16,6 +16,7 @@ openstar-lua.workspace = true
 openstar-nav.workspace = true
 openstar-tables.workspace = true
 openstar-audio.workspace = true
+openstar-plugins.workspace = true
 anyhow.workspace = true
 log.workspace = true
 env_logger.workspace = true

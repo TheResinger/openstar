@@ -2065,6 +2065,7 @@ dependencies = [
  "openstar-lua",
  "openstar-nav",
  "openstar-net",
+ "openstar-plugins",
  "openstar-protocol",
  "openstar-tables",
  "openstar-vfs",
@@ -2106,6 +2107,22 @@ dependencies = [
  "log",
  "openstar-protocol",
  "serde",
+ "toml",
+]
+
+[[package]]
+name = "openstar-plugin-api"
+version = "0.3.0"
+
+[[package]]
+name = "openstar-plugins"
+version = "0.3.0"
+dependencies = [
+ "libloading",
+ "log",
+ "openstar-plugin-api",
+ "serde",
+ "thiserror 1.0.69",
  "toml",
 ]
 

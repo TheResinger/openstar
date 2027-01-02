@@ -8,6 +8,9 @@ use serde::Deserialize;
 /// The default folder to mount game data from, relative to the executable.
 pub const DEFAULT_DATA_DIR: &str = "Patch";
 
+/// The folder plugins are installed in, relative to the executable.
+const PLUGINS_DIR: &str = "plugins";
+
 /// Non-network bits of `config/client.toml`. Unknown keys (the server fields)
 /// are ignored, so this parses the same file as `ServerConfig`.
 #[derive(Debug, Default, Deserialize)]
@@ -15,6 +18,9 @@ pub struct DataConfig {
     /// Override for the game-data folder. When unset, the client uses the
     /// `Patch` folder next to the executable (drop-folder install).
     pub data_path: Option<String>,
+    /// The plugins to load, by their folders' names. One that is only installed is not loaded.
+    #[serde(default)]
+    pub plugins: Vec<String>,
 }
 
 impl DataConfig {
@@ -60,6 +66,12 @@ impl DataConfig {
         };
         (dir, "default: 'Patch' next to the executable (data_path unset)")
     }
+}
+
+/// The folder to load plugins from: `<exe dir>/plugins`. Without the executable's place there is none, as the folder the
+/// client runs in may be anybody's.
+pub fn plugins_dir() -> Option<PathBuf> {
+    Some(std::env::current_exe().ok()?.parent()?.join(PLUGINS_DIR))
 }
 
 /// Whether these launch arguments open the game's window. The dev tools and the headless client do not: each is
@@ -186,6 +198,13 @@ mod tests {
         "#;
         let cfg: DataConfig = toml::from_str(toml).unwrap();
         assert_eq!(cfg.resolve_data_dir(), PathBuf::from("D:/WildStar/Patch"));
+    }
+
+    #[test]
+    fn plugins_are_off_unless_named() {
+        let named = |s: &str| toml::from_str::<DataConfig>(s).unwrap().plugins;
+        assert!(named("host = \"localhost\"").is_empty());
+        assert_eq!(named("plugins = [\"hello\", \"vr\"]"), ["hello", "vr"]);
     }
 
     #[test]
