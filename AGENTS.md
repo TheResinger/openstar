@@ -35,6 +35,7 @@ area, not up front, and search the long ones instead of reading them whole.
 | `docs/agents/lua-modules.md` | working on `openstar-lua`: one line per module with its natives and opcodes (long: search it) |
 | `docs/agents/debugging.md` | checking a change headless, taking captures, profiling, or adding an `OPENSTAR_*` switch |
 | `docs/agents/provenance.md` | reversing something, writing or editing a spec, or importing code |
+| `docs/internals/documentation.md` | adding, moving or renaming a document: `docs/` is also built as a site, where a dead link fails the build |
 
 Keep this file short: it is loaded into every session. Put new detail in the file that covers it, link files by
 path, and do not `@`-import them here, which would load them every time. When a merge conflicts here, keep the short
