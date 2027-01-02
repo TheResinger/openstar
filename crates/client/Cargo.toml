@@ -25,6 +25,7 @@ toml_edit.workspace = true
 roxmltree.workspace = true
 
 winit.workspace = true
+image.workspace = true
 gilrs.workspace = true
 ash.workspace = true
 ash-window.workspace = true

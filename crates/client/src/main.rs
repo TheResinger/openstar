@@ -43,6 +43,7 @@ mod headless;
 mod headless_emotes;
 mod highlight;
 mod horizon;
+mod icon;
 mod ingame_ui;
 mod loader;
 mod loot;
@@ -2008,6 +2009,7 @@ impl ApplicationHandler for App {
             .with_title("Openstar — WildStar (Vulkan)")
             .with_inner_size(size)
             .with_fullscreen(fullscreen);
+        let attrs = icon::on_window(attrs, monitor.as_ref().map_or(1.0, |m| m.scale_factor()));
         let window = Arc::new(event_loop.create_window(attrs).expect("create window"));
         video.restore_window(&window);
         self.lua.set_display_modes(video::display_modes(window.current_monitor().or(monitor).as_ref()));
