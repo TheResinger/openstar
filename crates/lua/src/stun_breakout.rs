@@ -121,6 +121,11 @@ impl Units {
         }
     }
 
+    /// Whether a stun is on the player that a key breaks.
+    pub fn stun_breakout_asked(&self) -> bool {
+        self.extras.breakout.borrow().steps != 0
+    }
+
     /// Input action `action` went down or up; nothing but for the Stun Breakout ones.
     pub fn stun_breakout_key(&self, action: u32, down: bool) {
         let Some(bit) = action.checked_sub(FIRST_ACTION).filter(|&i| i < 4).map(|i| 1u8 << i) else { return };
@@ -197,8 +202,10 @@ mod tests {
         u.insert(ME, UnitState { kind: 20, ..UnitState::default() });
         u.set_player(Some(ME));
         u.stun_breakout_direction(direction);
+        assert!(!u.stun_breakout_asked());
         u.drain_ui_events();
         u.start_breakout(2000);
+        assert_eq!(u.stun_breakout_asked(), direction != 0);
         u
     }
 

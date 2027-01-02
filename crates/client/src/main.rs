@@ -903,7 +903,8 @@ impl App {
         self.pad_cursor.follow(plays && self.lua.interrupts());
         // The screens outside the world, and those that cover it, have nothing but the cursor.
         let cursor = !movie && (self.world.is_none() || self.lua.covers_world() || self.pad_cursor.on);
-        let frame = self.controller.poll(focused && (plays || movie || self.world.is_none()), plays, cursor);
+        let breakout = self.game.as_ref().is_some_and(|g| g.units.stun_breakout_asked());
+        let frame = self.controller.poll(focused && (plays || movie || self.world.is_none()), plays, cursor, breakout);
         if frame.touched {
             self.input_at = std::time::Instant::now();
         }
