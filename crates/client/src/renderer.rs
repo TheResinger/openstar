@@ -188,10 +188,16 @@ impl GfxContext {
         let window_handle = window.window_handle()?.as_raw();
         let mut required_ext = ash_window::enumerate_required_extensions(display_handle)?.to_vec();
         // macOS has Vulkan on top of Metal (MoltenVK), which lacks some of it: the loader only tells of such a device when
-        // asked to. Elsewhere it is not asked, as one beside the card's own driver is not to be taken for it.
+        // asked to. An app's own MoltenVK has no loader before it, and neither the extension nor a need for it. Elsewhere it
+        // is not asked, as a device beside the card's own driver is not to be taken for it.
         let mut flags = vk::InstanceCreateFlags::empty();
-        if cfg!(target_os = "macos") {
-            required_ext.push(ash::khr::portability_enumeration::NAME.as_ptr());
+        let portability = ash::khr::portability_enumeration::NAME;
+        let has_loader = || {
+            let known = unsafe { entry.enumerate_instance_extension_properties(None) }.unwrap_or_default();
+            known.iter().any(|e| e.extension_name_as_c_str() == Ok(portability))
+        };
+        if cfg!(target_os = "macos") && has_loader() {
+            required_ext.push(portability.as_ptr());
             flags |= vk::InstanceCreateFlags::ENUMERATE_PORTABILITY_KHR;
         }
 
