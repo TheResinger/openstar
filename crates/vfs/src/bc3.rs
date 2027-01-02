@@ -6,11 +6,18 @@
 //! (`FUN_1402c77d0`), and each texel takes the nearest of the four colours by the sum of the channels' differences
 //! (`FUN_1402c74e0`). The blocks made here are the client's own, bit for bit: the test's vectors are what its functions
 //! made of the same texels. Like the client's it works on a block's 16 texels at once with SSE2, which every x86-64 has: a
-//! world has a hundred million blocks.
+//! world has a hundred million blocks. Any other processor has [`portable`].
 
+#[cfg(target_arch = "x86_64")]
 use std::arch::x86_64::*;
 
+#[cfg(any(not(target_arch = "x86_64"), test))]
+mod portable;
+#[cfg(not(target_arch = "x86_64"))]
+pub(crate) use portable::encode;
+
 /// The BC3 blocks of `rgba`, a picture of `width` × `height` texels, both multiples of 4.
+#[cfg(target_arch = "x86_64")]
 pub(crate) fn encode(rgba: &[u8], width: usize, height: usize) -> Vec<u8> {
     debug_assert!(width.is_multiple_of(4) && height.is_multiple_of(4) && rgba.len() == width * height * 4);
     let mut out = Vec::with_capacity(width * height);
@@ -29,8 +36,10 @@ pub(crate) fn encode(rgba: &[u8], width: usize, height: usize) -> Vec<u8> {
 }
 
 /// A block's rows, four RGBA texels each.
+#[cfg(target_arch = "x86_64")]
 type Rows = [__m128i; 4];
 
+#[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "sse2")]
 fn block(texels: &Rows) -> [u8; 16] {
     let (low, high) = ends(texels);
@@ -50,6 +59,7 @@ fn rgb565([r, g, b, _]: [u8; 4]) -> u16 {
 
 /// The block's two ends: the least and the greatest of each channel, a sixteenth of their distance nearer each other. Red
 /// and blue change ends where they fall as green rises.
+#[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "sse2")]
 fn ends(texels: &Rows) -> ([u8; 4], [u8; 4]) {
     let [a, b, c, d] = *texels;
@@ -94,6 +104,7 @@ fn high(a: u16, b: u16) -> u16 {
 }
 
 /// Three bits for each texel: which of the eight steps from `top` (0) to `low` (1) its alpha is nearest.
+#[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "sse2")]
 fn alpha_codes(texels: &Rows, low: u8, top: u8) -> u64 {
     if low == top {
@@ -126,6 +137,7 @@ fn alpha_codes(texels: &Rows, low: u8, top: u8) -> u64 {
 }
 
 /// Two bits for each texel: which of the block's four colours it is nearest.
+#[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "sse2")]
 fn colour_codes(texels: &Rows, low: [u8; 4], high_end: [u8; 4]) -> u32 {
     // The ends as the client takes them to come out of the block. It keeps six bits of the blue and five of the green
@@ -170,6 +182,7 @@ fn colour_codes(texels: &Rows, low: [u8; 4], high_end: [u8; 4]) -> u32 {
 }
 
 /// The lower and the upper eight bytes.
+#[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "sse2")]
 fn halves(v: __m128i) -> [u64; 2] {
     [_mm_cvtsi128_si64(v) as u64, _mm_cvtsi128_si64(_mm_unpackhi_epi64(v, v)) as u64]
@@ -217,5 +230,37 @@ mod tests {
         let blocks = encode(&rgba, 8, 8);
         let alphas: Vec<u8> = blocks.as_chunks::<16>().0.iter().map(|b| b[0]).collect();
         assert_eq!(alphas, [0, 64, 128, 192]);
+    }
+
+    /// The portable encoder makes the blocks the SSE2 one does, whose vectors above are the client's.
+    #[cfg(target_arch = "x86_64")]
+    #[test]
+    fn both_encoders_agree() {
+        // xorshift64
+        let mut state = 0x9E37_79B9_7F4A_7C15_u64;
+        let mut random = || {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            state
+        };
+        // Blocks from flat to the whole range of each channel, about any middle, and some of 0 and 255 alone.
+        let (width, height) = (256, 256);
+        for round in 0..16 {
+            let mut rgba = vec![0u8; width * height * 4];
+            for y in (0..height).step_by(4) {
+                for x in (0..width).step_by(4) {
+                    let (base, spread) = (random().to_le_bytes(), random().to_le_bytes());
+                    for at in (0..16).map(|i| ((y + i / 4) * width + x + i % 4) * 4) {
+                        let noise = random().to_le_bytes();
+                        for c in 0..4 {
+                            let near = base[c].saturating_add(noise[c] & (0xFF >> (spread[c] & 7)));
+                            rgba[at + c] = if round == 0 { 0u8.wrapping_sub(noise[c] & 1) } else { near };
+                        }
+                    }
+                }
+            }
+            assert!(encode(&rgba, width, height) == portable::encode(&rgba, width, height), "round {round}");
+        }
     }
 }
