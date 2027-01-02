@@ -18,3 +18,11 @@ Then open `target/docs/index.html`. `-W` makes a warning, such as a dead link, a
   `crates/client/src/controller.toml`. A change there reaches the site by itself.
 - `docs/_ext/repo_links.py` sends links out of `docs/` to GitHub, and makes a link of a path in backquotes.
 - A new page must be in a `toctree`, as in `docs/index.md`.
+
+## The front page
+
+`site/` holds the project's front page, plain HTML and CSS with no build step: open `site/index.html` to see it.
+`.github/workflows/site.yml` publishes it to GitHub Pages when a change to it reaches `main`. Its list of what works, its known
+gaps and its counts are taken from `README.md` by hand, so update them together. It holds no game assets or captures: its
+picture is drawn for it, and `site/preview.png`, the picture of a shared link, is a capture of the page itself at 1440x756,
+scaled to 1200x630.
