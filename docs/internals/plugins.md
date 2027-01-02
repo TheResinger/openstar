@@ -46,3 +46,5 @@ On Windows the libraries a plugin needs may lie in its folder. On Linux it needs
 `API_VERSION` goes up with every change to the interface, and a plugin for another version is not loaded. While the interface
 still grows with the first plugins that is the simplest thing that is safe. Once it has settled, versions that only add to it can
 be let in.
+
+The first plugin to need more is VR: [](vr-plugin.md) has what it will add.

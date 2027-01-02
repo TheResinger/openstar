@@ -50,6 +50,7 @@ Options settings <OPTIONS_SETTINGS>
 Archive format <ARCHIVE_FORMAT>
 Lua host <LUA_API>
 internals/plugins
+internals/vr-plugin
 internals/roadmaps
 internals/documentation
 ```
