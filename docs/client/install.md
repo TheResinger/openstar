@@ -17,8 +17,6 @@ You need:
 
 Music needs one more file of the install: `WildStar64.exe`, in a `Client64` folder next to `Patch`.
 
-Controller support is newer than release 0.2.1. Until the next release, build from source to use it.
-
 ## From source
 
 You need stable Rust. No Vulkan SDK or shader compiler is needed. On Linux, install the ALSA and udev headers first
