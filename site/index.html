@@ -1,0 +1,252 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Openstar, an open-source WildStar client</title>
+<meta name="description" content="A new WildStar game client, written from scratch in Rust with a Vulkan renderer. For Windows, Linux and Steam Deck.">
+<meta name="theme-color" content="#0e4049">
+<meta property="og:type" content="website">
+<meta property="og:title" content="Openstar, an open-source WildStar client">
+<meta property="og:description" content="Written from scratch in Rust with a Vulkan renderer. For Windows, Linux and Steam Deck.">
+<meta property="og:url" content="https://theresinger.github.io/openstar/">
+<meta property="og:image" content="https://theresinger.github.io/openstar/preview.png">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="icon" href="favicon.svg" type="image/svg+xml">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Figtree:wght@400;600&family=Lilita+One&display=swap">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+
+<header class="hero">
+  <!-- Drawn for this page. The repository holds no game assets or captures, so neither does the site. -->
+  <svg class="scene" viewBox="0 0 1440 800" preserveAspectRatio="xMaxYMax slice" aria-hidden="true">
+    <defs>
+      <linearGradient id="sky" x1="0" y1="0" x2="0" y2="1">
+        <stop offset="0" stop-color="#0c3841"/><stop offset=".5" stop-color="#1b6268"/>
+        <stop offset=".72" stop-color="#e58f62"/><stop offset=".8" stop-color="#f8c583"/>
+      </linearGradient>
+      <linearGradient id="planet" x1="0" y1="0" x2="1" y2="1">
+        <stop offset="0" stop-color="#1e6a70"/><stop offset="1" stop-color="#3d8a86"/>
+      </linearGradient>
+      <linearGradient id="ground" x1="0" y1="0" x2="0" y2="1">
+        <stop offset="0" stop-color="#17575a"/><stop offset="1" stop-color="#0b2f36"/>
+      </linearGradient>
+      <clipPath id="disc"><circle cx="1130" cy="190" r="190"/></clipPath>
+    </defs>
+    <rect width="1440" height="800" fill="url(#sky)"/>
+    <g fill="#d9efe6">
+      <circle cx="90" cy="120" r="2"/><circle cx="410" cy="60" r="1.5"/>
+      <circle cx="560" cy="70" r="2.5"/><circle cx="790" cy="160" r="1.5"/><circle cx="790" cy="60" r="2"/>
+      <circle cx="850" cy="270" r="2"/><circle cx="1390" cy="70" r="2.5"/><circle cx="1365" cy="330" r="1.5"/>
+      <circle cx="1420" cy="230" r="1.5"/>
+    </g>
+
+    <!-- The planet and its ring; hidden on narrow screens, where it would be behind the text -->
+    <g class="planet">
+    <path d="M868 262A275 54 -15 0 1 1392 118" fill="none" stroke="#2b7579" stroke-width="13"/>
+    <circle cx="1130" cy="190" r="190" fill="url(#planet)"/>
+    <g clip-path="url(#disc)">
+      <path d="M930 130q110 44 210 8t210 14v44q-110-38-206 0t-214-18z" fill="#4a9990" opacity=".5"/>
+      <path d="M930 262q120 34 220 0t200 10v28q-110-22-200 6t-220-10z" fill="#4a9990" opacity=".4"/>
+      <path d="M1040-20a215 215 0 0 0-40 400H900V-20z" fill="#0f4750" opacity=".5"/>
+    </g>
+    <path d="M868 262A275 54 -15 0 0 1392 118" fill="none" stroke="#7dbcab" stroke-width="13"/>
+    </g>
+
+    <!-- Far mesas -->
+    <path d="M0 610l60-70h110l24 40h80l30-76h130l34 66h120l40-38h90l44 46h110l30-88h120l26 62h90l40-34h110l30 50h300v130H0z" fill="#c8694f"/>
+    <path d="M304 504h130l34 66h-60l-24-44h-94zM902 490h120l26 62h-50l-22-40h-84z" fill="#e9946a"/>
+
+    <!-- Floating rocks -->
+    <g>
+      <path d="M716 420q70-22 150 0l-26 34-30 46-22-18-16 34-24-56z" fill="#8f4a47"/>
+      <path d="M716 420q70-22 150 0l-10 14q-68 16-128 2z" fill="#2f8378"/>
+      <path d="M800 434l40 20-30 46-22-18z" fill="#6f3a40"/>
+      <path d="M570 486q36-12 78 0l-18 20-14 22-16-14-12-4z" fill="#8f4a47"/>
+      <path d="M570 486q36-12 78 0l-6 8q-34 8-64 0z" fill="#2f8378"/>
+    </g>
+
+    <!-- Middle hills -->
+    <path d="M0 640q190-70 400-16t420-8 360-14 260 20v180H0z" fill="#226a69"/>
+    <path d="M0 640q190-70 400-16-180-26-400 50zM1180 602q140-10 260 20v16q-130-34-260-36z" fill="#3c8a7e"/>
+
+    <!-- Curled trees -->
+    <g fill="none" stroke-linecap="round" stroke="#124a4f">
+      <path d="M150 690c-6-70 2-130 40-150s60 16 40 36-36 0-24-12" stroke-width="13"/>
+      <path d="M240 690c4-40-2-76 22-88s38 12 24 24" stroke-width="9"/>
+      <path d="M1396 690c8-80-4-150-44-166s-60 20-38 38 36-4 24-14" stroke-width="13"/>
+    </g>
+
+    <!-- Ground -->
+    <path d="M0 690q360-44 760-22t680-8v140H0z" fill="url(#ground)"/>
+
+    <!-- The creature, and the telegraph of its attack: the area that is about to be hit -->
+    <g class="beast">
+      <path d="M1214 716L930 676Q838 716 916 764z" fill="#ff5a36" opacity=".55"/>
+      <path d="M1214 716L930 676Q838 716 916 764z" fill="none" stroke="#ffb08f" stroke-width="4" stroke-linejoin="round"/>
+      <path d="M1214 716L1046 692Q998 718 1038 745z" fill="#ff5a36" opacity=".7"/>
+      <ellipse cx="1274" cy="736" rx="120" ry="14" fill="#08252b"/>
+      <path d="M1180 690c-14-70 30-124 96-124 74 0 112 54 102 128l-6 42h-44l-6-30h-54l-8 30h-46l-4-26z" fill="#46303f"/>
+      <path d="M1276 566c74 0 112 54 102 128l-6 42h-44l-6-30c30-50 10-110-46-140z" fill="#33222f"/>
+      <path d="M1182 650q20-62 70-76-24 34-26 76z" fill="#6b4756"/>
+      <path d="M1196 612q-46-12-52-58 30 30 74 28zM1258 570q-18-34 6-66 6 36 34 60zM1322 580q10-32 44-40-16 28-12 62z" fill="#f4d7a8"/>
+      <path d="M1188 648l34 12-32 10z" fill="#ffcf5c"/>
+      <path d="M1180 690h52l-8 12-8-10-8 12-8-10-8 10z" fill="#f4d7a8"/>
+    </g>
+
+    <!-- The player, a Draken with a sword. Drawn around the point between the feet -->
+    <g class="draken">
+      <ellipse cx="4" cy="2" rx="50" ry="7" fill="#08252b"/>
+      <path d="M-10-58C-36-46-60-42-82-62-76-26-36-16-4-34z" fill="#c9742f"/>
+      <g fill="none" stroke-linecap="round" stroke-linejoin="round">
+        <path d="M-8-46L-18-26" stroke="#c9742f" stroke-width="19"/>
+        <path d="M-18-24L-38-15-32-2h12" stroke="#c9742f" stroke-width="9"/>
+        <path d="M2-46L26-34" stroke="#f0a04b" stroke-width="20"/>
+        <path d="M28-32L20-14 30-2h12" stroke="#f0a04b" stroke-width="9"/>
+      </g>
+      <path d="M-14 2l10 1-8-6zM47 2l10 1-8-6z" fill="#f8e6c4"/>
+      <path d="M-20-42C-30-70-12-100 20-102 40-100 42-82 32-70 20-58 12-50 10-38z" fill="#f0a04b"/>
+      <path d="M36-80C22-64 14-54 10-38L-2-40C4-58 14-70 28-84z" fill="#f8e6c4"/>
+      <path d="M-22-50L12-46 11-35 3-35-2-12-16-16-18-38-21-39z" fill="#33464d"/>
+      <path d="M-22-50L12-46 11-40-21-44z" fill="#ffcf5c"/>
+      <path d="M36-112C24-124 26-140 40-150 50-158 54-168 52-184 64-166 60-152 48-142 40-134 42-124 50-114z" fill="#75868a"/>
+      <path d="M16-104C18-124 38-130 54-120L60-113 76-106 78-94 70-86 44-82C28-80 14-88 16-104z" fill="#f0a04b"/>
+      <path d="M78-97L70-86 44-82 34-84 48-93z" fill="#f8e6c4"/>
+      <path d="M50-94L78-98 74-91 71-96 67-90 64-95 60-89 57-94z" fill="#5a1626"/>
+      <path d="M46-117L64-109 62-105 48-109z" fill="#c9742f"/><path d="M49-109l12 4-10 2z" fill="#ffe27a"/>
+      <path d="M-22-74L-26-88-14-88-14-102-2-100 2-114 14-110 22-124 44-120 34-106 36-96 20-98 16-86 4-90-4-76z" fill="#8c2438"/>
+      <path d="M22-112C8-124 8-142 24-152 34-159 38-170 34-188 50-168 46-154 34-144 24-136 26-126 38-114z" fill="#dfe8e4"/>
+      <path d="M14-122l11-6M12-134l13 0M17-146l12 7M29-155l9 8" stroke="#75868a" stroke-width="3"/>
+      <g transform="translate(52 -62) rotate(64)">
+        <path d="M-3.500-10h7v34h-7z" fill="#33464d"/><circle cy="26" r="5" fill="#ffcf5c"/>
+        <path d="M-11-16L-15-88 0-112 15-88 11-16z" fill="#eafffb"/>
+        <path d="M0-16V-112L15-88 11-16z" fill="#a9c9c9"/>
+        <path d="M-2-24h4v-58l-2-8-2 8z" fill="#2f8378"/>
+        <path d="M-20-20h40l-7 12h-26z" fill="#ffcf5c"/>
+      </g>
+      <g fill="none" stroke-linecap="round" stroke-linejoin="round">
+        <path d="M14-82L22-60" stroke="#c9742f" stroke-width="14"/><path d="M22-58L50-62" stroke="#c9742f" stroke-width="11"/>
+      </g>
+      <path d="M-4-84C-2-102 24-104 30-86L24-74 2-72z" fill="#8fa9ad"/><path d="M-4-84C-2-102 24-104 30-86z" fill="#d9e6e4"/>
+    </g>
+  </svg>
+
+  <nav class="wrap" aria-label="Main">
+    <a class="name" href="#top" id="top">Openstar</a>
+    <span>
+      <a href="https://openstar.readthedocs.io/en/latest/">Docs</a>
+      <a href="https://github.com/TheResinger/openstar">GitHub</a>
+    </span>
+  </nav>
+
+  <div class="wrap pitch">
+    <h1>An open-source client for WildStar</h1>
+    <p>Openstar is written from scratch in Rust with a Vulkan renderer, and aims to behave like the original client.
+      It runs on Windows, Linux and the Steam Deck.</p>
+    <p class="actions">
+      <a class="button" href="https://github.com/TheResinger/openstar/releases/latest">Download</a>
+      <a class="button quiet" href="#install">How to install</a>
+    </p>
+  </div>
+</header>
+
+<main>
+  <section class="works">
+    <div class="wrap">
+      <h2>What works today</h2>
+      <div class="grid">
+        <div><h3>The world</h3><p>Terrain, buildings, caves, water, skies and weather stream in as you move, with the game's
+          lighting, shadows and fog.</p></div>
+        <div><h3>Movement</h3><p>Sprint, double jump, dash, swim and ride mounts. Collision, slopes and the camera follow the
+          original.</p></div>
+        <div><h3>Combat</h3><p>Target and cast from the action bar. Spells have their animations, missiles, particles and
+          telegraphs.</p></div>
+        <div><h3>Interface and addons</h3><p>The game's own Lua addons run the interface, and you can install addons written
+          for the original client.</p></div>
+        <div><h3>Characters</h3><p>Create characters and see them in their gear, costumes and dyes, along with the players and
+          creatures around you.</p></div>
+        <div><h3>Sound and film</h3><p>Music, zone ambience, spells and battle cries play, and so do the movies and in-world
+          cinematics.</p></div>
+      </div>
+      <p class="aside"><strong>New: controller support.</strong> The original client never had it. It came after release 0.2.1,
+        so for now you need to <a href="https://openstar.readthedocs.io/en/latest/client/install.html#from-source">build from
+        source</a> to use it. <a href="https://openstar.readthedocs.io/en/latest/client/controller.html">See the buttons</a></p>
+    </div>
+  </section>
+
+  <section class="install" id="install">
+    <div class="wrap split">
+      <div>
+        <h2>Install it</h2>
+        <p>Openstar ships no game data and runs no server. You need to have:</p>
+        <ul>
+          <li>the <code>Patch</code> folder of a WildStar install</li>
+          <li>an account on a WildStar-compatible server</li>
+          <li>a graphics driver with Vulkan 1.3</li>
+        </ul>
+      </div>
+      <div>
+        <ol>
+          <li><a href="https://github.com/TheResinger/openstar/releases/latest">Download the package</a> for Windows or Linux
+            and unpack it.</li>
+          <li>Open <code>config/client.toml</code>. Set your server and where your <code>Patch</code> folder is:
+<pre><code>host = "game.example"
+data_path = "C:/Games/WildStar/Patch"</code></pre></li>
+          <li>Start <code>openstar</code> from the folder you unpacked, and log in.</li>
+        </ol>
+        <p><a href="https://openstar.readthedocs.io/en/latest/client/install.html">Full install guide</a>, with music setup and
+          building from source</p>
+      </div>
+    </div>
+  </section>
+
+  <section class="status">
+    <div class="wrap split">
+      <div>
+        <h2>It is not finished</h2>
+        <p>Expect gaps and bugs. These are some of the known ones:</p>
+        <ul>
+          <li>Housing decor cannot be placed with the mouse.</li>
+          <li>The minimap shows no building interiors.</li>
+          <li>Speech bubbles are not drawn.</li>
+          <li>Some keys, such as sitting down, do nothing yet.</li>
+        </ul>
+        <p>Found another? <a href="https://github.com/TheResinger/openstar/issues/new/choose">Report a bug</a></p>
+      </div>
+      <div>
+        <h3>How much of the original is built</h3>
+        <dl>
+          <dt>Messages the client can send <b>314 of 386</b></dt><dd><i style="width:81.3%"></i></dd>
+          <dt>Lua functions for addons <b>929 of 1006</b></dt><dd><i style="width:92.3%"></i></dd>
+          <dt>Events the game's addons wait for <b>969 of 1061</b></dt><dd><i style="width:91.3%"></i></dd>
+        </dl>
+        <p class="small">Counted in January 2027. Some of these are only partly built.
+          <a href="https://openstar.readthedocs.io/en/latest/internals/roadmaps.html">See the roadmaps</a></p>
+      </div>
+    </div>
+  </section>
+
+  <section class="join">
+    <div class="wrap grid two">
+      <div><h2>Write an addon</h2><p>The docs take you through a first addon and list every Lua function, with what is built and
+        what is not.</p><p><a href="https://openstar.readthedocs.io/en/latest/lua/first-addon.html">Your first addon</a></p></div>
+      <div><h2>Work on the client</h2><p>The protocol and the game's rules are written up in the repository, worked out from the
+        original client and its data.</p><p><a href="https://openstar.readthedocs.io/en/latest/internals/contributing.html">Contributing
+        guide</a></p></div>
+    </div>
+  </section>
+</main>
+
+<footer>
+  <div class="wrap">
+    <p>Openstar is an unofficial fan project, released under the
+      <a href="https://github.com/TheResinger/openstar/blob/main/LICENSE">MIT License</a>. WildStar and its data belong to their
+      owners.</p>
+  </div>
+</footer>
+
+</body>
+</html>
