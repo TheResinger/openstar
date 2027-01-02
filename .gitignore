@@ -14,3 +14,7 @@ __pycache__/
 *.swp
 .DS_Store
 Thumbs.db
+
+# Written at each build of the documentation site (docs/_ext/lua_reference.py)
+/docs/lua/reference/
+/docs/_build/

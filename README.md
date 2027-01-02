@@ -247,12 +247,17 @@ Lua profiler.
 
 ## Documentation
 
+The guides for players and addon authors start at [`docs/index.md`](docs/index.md), and are built into a site
+with the Lua reference ([`docs/internals/documentation.md`](docs/internals/documentation.md)).
+
 | File | Covers |
 |---|---|
 | [`spec/`](spec/README.md) | The protocol (one file per message) and the client's game rules: the source of truth. |
 | [`ARCHITECTURE.md`](ARCHITECTURE.md) | The binary's subsystems, where the protocol lives in the code, and the renderer's materials and lighting. |
 | [`docs/WORLD_LOADING.md`](docs/WORLD_LOADING.md) | Entering a world: World.tbl, map tiles, terrain, streaming, player animation, collision. |
 | [`docs/LUA_API.md`](docs/LUA_API.md) | The client's Lua sandbox, addon lifecycle, events and the window bindings. |
+| [`docs/CONTROLLER.md`](docs/CONTROLLER.md) | Playing with a controller: the design and what is built. |
+| [`docs/CONTROLLER_ADDON.md`](docs/CONTROLLER_ADDON.md) | `OpenstarControllerLib`, the controller's settings for an addon. |
 | [`docs/CONTROLS.md`](docs/CONTROLS.md) | How a key reaches the game through the client's bindings, and the actions still to build. |
 | [`docs/OPTIONS_SETTINGS.md`](docs/OPTIONS_SETTINGS.md) | What each Options screen setting drives, and which do nothing yet. |
 | [`docs/ARCHIVE_FORMAT.md`](docs/ARCHIVE_FORMAT.md) | The `.index`/`.archive` format. |
