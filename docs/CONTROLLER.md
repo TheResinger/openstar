@@ -187,30 +187,8 @@ settings file from before this, with `Escape` on Menu, is rewritten once.
 
 ### The library behind it
 
-`OpenstarControllerLib` is there for any addon, in the world. The original client has none, so an addon that is to load there
-as well gets it with `pcall(require, "OpenstarControllerLib")`.
-
-| Function | Gives |
-|---|---|
-| `GetSettings()` | Every setting by its name: `{ enabled = true, trigger_point = 0.35, ... }` |
-| `GetSettingInfo()` | A list, in the order to show them: `strName`, `strType` (`"boolean"`, `"number"`, `"choice"`), `default`, for a number `nMin` and `nMax`, for a choice `arChoices` |
-| `SetSetting(strName, value)` | Whether it was taken. A number outside its bounds is brought within them; an unknown name or a value of another type is refused |
-| `GetBindings()` | A list: `strAction`, `strButtons` (`"RT"`, `"LB+Up"`), `arSprites` (a picture for each button). An action without buttons is not in it |
-| `GetActions()` | What can be bound: `strAction`, `strActionLocalized` (the name to show), `idCategory` (of `GameLib.GetInputActionCategories()`; 0 for cursor mode), `nDisplayIndex` |
-| `SetBinding(strAction, strButtons)` | Whether it was taken, and the action that had these buttons and is now without, or nil. `""` leaves the action without buttons |
-| `ResetToDefaults()` | Everything as it was at first, the bindings too. The player's comments in the file go with it, so ask first |
-| `StartCapture()`, `StopCapture()` | The next button pressed, alone or with LB held, comes as `OpenstarControllerCaptured`: `strButtons`, or nil after 10 seconds without one. The game hears nothing of the controller meanwhile. `StopCapture` ends it with no event |
-| `GetSprites(strButtons[, strFamily])` | The pictures of `"A"` or `"LB+Up"`, or of `"LB"` alone; for the controller in use, or for `"xbox"`, `"playstation"` or `"steamdeck"`. nil for buttons there are none of |
-| `SetCrosshair(fX, fY)` | Nothing. Tells the client where the addon shows a crosshair, as shares of the screen's width and height, or with no arguments that it shows none |
-| `GetFamily()` | Whose buttons are shown: one of those three |
-| `IsActive()` | Whether the controller was used last, not the keyboard or mouse |
-| `IsConnected()` | Whether there is a controller |
-
-The buttons go by the Xbox names for every controller. The pictures are sprites of 32 by 32 pixels in the client.
-
-A change is in effect and in the player's file the next frame, and then `OpenstarControllerChanged` comes; until then the `Get`
-functions give what was. It comes as well when the file is edited, when a controller is plugged in or pulled out, and when the
-player goes from the controller to the mouse or back.
+`OpenstarControllerLib` is there for any addon, in the world: the settings, the bindings, the buttons' pictures and the crosshair.
+It is described in [`docs/CONTROLLER_ADDON.md`](CONTROLLER_ADDON.md).
 
 ## How it is built
 

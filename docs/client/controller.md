@@ -18,6 +18,8 @@ whatever is connected; set `glyphs` in the settings if the wrong buttons are sho
 
 - **Targets** are picked in a cone in front of the camera. R3 takes the best enemy in it, and the D-pad goes to the next one on
   either side. An attack pressed with no target takes the best enemy by itself; `auto_target` turns that off.
+- **The crosshair**, which you can show from the Controller window, picks a unit too. R3 and attacks take the one under it.
+  With `crosshair_target = "auto"` it is targeted as soon as the crosshair rests on it, and `"off"` turns this off.
 - **Abilities placed on the ground:** the first press shows the circle and the right stick moves it. The same button, or A,
   casts there. B gives it up.
 
@@ -29,18 +31,32 @@ vendor or the map, and it is always on in the login, character and Options scree
 | | |
 |---|---|
 | Left stick | Moves the cursor; slower over anything to click |
-| A | Left mouse button; hold it to drag |
+| D-pad | Jumps to the next button, item or row that way, and scrolls lists; hold it to go on |
+| A | Left mouse button; hold it to drag, with the stick or the D-pad |
 | X | Right mouse button |
 | Right stick | Scrolls |
 | B | Escape |
 
+On a slider, left and right on the D-pad change the value. While a window is open the D-pad stays off the rest of the screen,
+which the stick still reaches.
+
 Text still needs a keyboard, or the system's on-screen one.
+
+## The main menu
+
+**Menu** first cancels, one thing a press: the circle on the ground, open windows, your cast, your target. With nothing to cancel
+it opens the main menu, which has the game's windows under tabs. The options and logging out are under its System tab.
 
 ## Settings and bindings
 
-They are in `Openstar.Controller.toml` in [your user folder](configuration.md#where-your-settings-are). The client writes the
+`/controller`, or Controller in the interface menu, opens a window that shows and changes all of it. It and the main menu are an
+addon that comes with the client, `ControllerConfig`. If you have an older copy of it in your `Addons` folder, that one is used
+instead: delete it.
+
+
+The settings are in `Openstar.Controller.toml` in [your user folder](configuration.md#where-your-settings-are). The client writes the
 file the first time you use a controller, and reads it again within a second of a change, so you can tune it while you play.
-The stock Options and Keybind windows do not show these settings. An addon can, through
+The stock Options and Keybind windows do not show these settings. Another addon can, through
 [`OpenstarControllerLib`](../CONTROLLER_ADDON.md).
 
 This is the file as it is first written:

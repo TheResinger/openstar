@@ -1,7 +1,7 @@
 //! `OpenstarControllerLib`: the controller's settings and bindings, for an addon that shows and changes them.
 //!
 //! **DELIBERATE DEVIATION**: the client has no controllers, and no such library (`docs/CONTROLLER.md`). The library is
-//! described for addon authors there too; keep the two in step.
+//! described for addon authors in `docs/CONTROLLER_ADDON.md`; keep the two in step.
 //!
 //! The natives read the [`ControllerState`] the client gives each time it changes, and queue [`ControllerRequest`]s that it
 //! takes the next frame. It answers with `OpenstarControllerChanged`, and a capture with `OpenstarControllerCaptured`.
