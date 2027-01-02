@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<Addon Name="ControllerConfig" Version="1.0.0" APIVersion="16" Author="TheResinger" Description="Controller bindings and settings for Openstar, in a window that works from the controller. /controller opens it.">
+    <Script Name="ControllerConfig.lua"/>
+    <Form Name="ControllerConfig.xml"/>
+</Addon>

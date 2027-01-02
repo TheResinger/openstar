@@ -172,6 +172,9 @@ pub struct ConeUnit {
     pub distance: f32,
 }
 
+/// Any living creature or player.
+pub const ANYONE: TabFilter = TabFilter { hostile: true, neutral: true, friendly: true };
+
 /// The cone a controller targets in, from the player the way the camera looks.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Cone {
@@ -387,7 +390,8 @@ impl Units {
         if over_window {
             return 0;
         }
-        let candidates = [self.mouse_over(), self.interact_nearby.get(), self.player_target()];
+        // A controller's crosshair (`docs/CONTROLLER.md`), which there is none of while the mouse plays.
+        let candidates = [self.mouse_over(), self.crosshair_over(), self.interact_nearby.get(), self.player_target()];
         let Some(unit) = candidates.into_iter().find(|&id| id != 0 && self.get(id).is_some()) else { return 0 };
         let row = self.primary_activation(unit);
         let idle_chair = row.id == NONE && self.creature_activation(unit).flags & FLAG_CHAIR != 0;

@@ -1,12 +1,12 @@
 //! `OpenstarControllerLib`: the controller's settings and bindings, for an addon that shows and changes them.
 //!
 //! **DELIBERATE DEVIATION**: the client has no controllers, and no such library (`docs/CONTROLLER.md`). The library is
-//! described for addon authors in `docs/CONTROLLER_ADDON.md`; keep the two in step.
+//! described for addon authors there too; keep the two in step.
 //!
 //! The natives read the [`ControllerState`] the client gives each time it changes, and queue [`ControllerRequest`]s that it
 //! takes the next frame. It answers with `OpenstarControllerChanged`, and a capture with `OpenstarControllerCaptured`.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::sync::Arc;
 
 use mlua::{Lua, Table, Value as LuaValue};
@@ -35,8 +35,12 @@ pub enum Kind {
     Choice(&'static [&'static str]),
 }
 
+/// What the crosshair does for targeting, the setting `crosshair_target`: nothing, the unit under it is what a button for the
+/// nearest enemy and an attack take, or it is the target at once.
+pub const CROSSHAIR_TARGET: [&str; 3] = ["off", "button", "auto"];
+
 /// Every setting but the bindings, in the order an addon is to show them.
-pub const SETTINGS: [(&str, Kind); 17] = [
+pub const SETTINGS: [(&str, Kind); 18] = [
     ("enabled", Kind::Bool),
     ("glyphs", Kind::Choice(&["auto", "xbox", "playstation", "steamdeck"])),
     ("dead_zone_left", Kind::Number(0.0, 0.9)),
@@ -54,6 +58,7 @@ pub const SETTINGS: [(&str, Kind); 17] = [
     ("target_cone", Kind::Number(10.0, 360.0)),
     ("target_range", Kind::Number(1.0, crate::targeting::TAB_RANGE as f64)),
     ("auto_target", Kind::Bool),
+    ("crosshair_target", Kind::Choice(&CROSSHAIR_TARGET)),
 ];
 
 #[derive(Debug, Clone, PartialEq)]
@@ -92,6 +97,10 @@ pub enum ControllerRequest {
 pub struct ControllerLink {
     state: RefCell<Arc<ControllerState>>,
     asked: RefCell<Vec<ControllerRequest>>,
+    /// Where an addon has its crosshair, as shares of the screen's width and height; `None` while it shows none.
+    crosshair: Cell<Option<(f32, f32)>>,
+    /// The unit under it, 0 for none.
+    crosshair_over: Cell<u32>,
 }
 
 impl Units {
@@ -110,6 +119,21 @@ impl Units {
     /// A capture ended, with the buttons pressed or with none.
     pub fn controller_captured(&self, buttons: Option<String>) {
         self.fire("OpenstarControllerCaptured", vec![buttons.map_or(EventArg::Nil, EventArg::Str)]);
+    }
+
+    /// Where the crosshair is, as shares of the screen's width and height.
+    pub fn crosshair(&self) -> Option<(f32, f32)> {
+        self.controller.crosshair.get()
+    }
+
+    /// The unit under the crosshair, 0 for none.
+    pub fn crosshair_over(&self) -> u32 {
+        let unit = self.controller.crosshair_over.get();
+        if self.get(unit).is_some() { unit } else { 0 }
+    }
+
+    pub fn set_crosshair_over(&self, unit: u32) {
+        self.controller.crosshair_over.set(unit);
     }
 
     /// `action` as the table spells it, if a button can be bound to it.
@@ -217,13 +241,14 @@ fn get_bindings(lua: &Lua, _: mlua::MultiValue) -> mlua::Result<Table> {
     Ok(out)
 }
 
-/// The actions the Keybind window lists (not categories 1 and 9), the bound ones whatever their category, and cursor mode.
+/// The actions the Keybind window lists (not categories 1 and 9), the bound ones whatever their category, Escape, which has no
+/// button at first, and cursor mode.
 fn get_actions(lua: &Lua, _: mlua::MultiValue) -> mlua::Result<Table> {
     let out = lua.create_table()?;
     let Some(u) = units(lua) else { return Ok(out) };
     let state = state(lua);
     let bound = |name: &str| state.bindings.iter().any(|b| b.0.eq_ignore_ascii_case(name));
-    for a in u.key_bindings.list.iter().filter(|a| !matches!(a.category, 1 | 9) || bound(&a.name)) {
+    for a in u.key_bindings.list.iter().filter(|a| !matches!(a.category, 1 | 9) || a.name == "Escape" || bound(&a.name)) {
         let t = lua.create_table()?;
         t.set("strAction", a.name.as_str())?;
         t.set("strActionLocalized", a.localized.as_str())?;
@@ -264,6 +289,15 @@ fn get_sprites(lua: &Lua, (text, family): (String, Option<String>)) -> mlua::Res
     family.zip(text).map(|(f, t)| sprites(lua, f, &t)).transpose()
 }
 
+/// `SetCrosshair(fX, fY)`: where the addon's crosshair is, or with nothing that it shows none.
+fn set_crosshair(lua: &Lua, (x, y): (Option<f32>, Option<f32>)) -> mlua::Result<()> {
+    let at = x.zip(y).filter(|(x, y)| (0.0..=1.0).contains(x) && (0.0..=1.0).contains(y));
+    if let Some(u) = units(lua) {
+        u.controller.crosshair.set(at);
+    }
+    Ok(())
+}
+
 /// `OpenstarControllerLib`.
 #[derive(Default)]
 pub struct ControllerLib;
@@ -278,7 +312,10 @@ impl ApiModule for ControllerLib {
     }
 
     fn build(&self, lua: &Lua) -> mlua::Result<Table> {
+        // The crosshair went with the addons that were there before.
+        set_crosshair(lua, (None, None))?;
         let t = lua.create_table()?;
+        t.set("SetCrosshair", lua.create_function(set_crosshair)?)?;
         t.set("GetSettings", lua.create_function(get_settings)?)?;
         t.set("GetSettingInfo", lua.create_function(get_setting_info)?)?;
         t.set("SetSetting", lua.create_function(set_setting)?)?;

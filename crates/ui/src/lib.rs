@@ -18,6 +18,7 @@
 //!   [`zone_map`]: the ZoneMapWindow class; [`matrix`]: the MatrixWindow class;
 //!   [`costume`]: the CostumeWindow class; [`movie`]: the Movie class;
 //!   [`input`]: events; [`drag`]: drag and drop;
+//!   [`step`]: a controller's D-pad going from control to control;
 //!   [`tooltip`]: tooltips; [`render`]: drawing.
 
 pub mod alpha;
@@ -53,6 +54,7 @@ pub mod scroll;
 pub mod slider;
 pub mod spinner;
 pub mod sprite;
+pub mod step;
 pub mod tab;
 pub mod template;
 pub mod tooltip;

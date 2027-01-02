@@ -14,6 +14,7 @@ use glam::Vec2;
 use openstar_lua::controller::{ControllerRequest, ControllerState, Setting};
 use openstar_lua::keybinding::{PadLabel, PadLabels};
 use openstar_lua::targeting::Cone;
+use openstar_lua::openstar_ui::step::Way;
 use serde::Deserialize;
 
 use crate::pad_glyphs::Family;
@@ -95,13 +96,33 @@ pub const CURSOR_LEFT: &str = "CursorLeft";
 pub const CURSOR_RIGHT: &str = "CursorRight";
 pub const CURSOR_MODE: &str = "CursorMode";
 
+/// And the D-pad's, which takes the cursor to the next control that way.
+const CURSOR_STEPS: [(Button, &str, Way); 4] = [
+    (Button::Up, "CursorStepUp", Way::Up),
+    (Button::Down, "CursorStepDown", Way::Down),
+    (Button::Left, "CursorStepLeft", Way::Left),
+    (Button::Right, "CursorStepRight", Way::Right),
+];
+
+/// The way of one of those.
+pub fn cursor_step(action: &str) -> Option<Way> {
+    CURSOR_STEPS.iter().find(|s| s.1 == action).map(|s| s.2)
+}
+
+/// How long a direction is held before it goes on by itself, and the time between its steps then, in seconds.
+const STEP_AGAIN: (f32, f32) = (0.35, 0.11);
+
+/// The game's input action 2, which nothing of the game answers: here it is Escape, but for the main menu in place of the
+/// Options screen (`ControllerConfig`, [`crate::builtin_addon`]).
+pub const MAIN_MENU: &str = "Options";
+
 /// What a button does in cursor mode instead of what it is bound to.
 fn cursor_action(button: Button) -> Option<&'static str> {
     Some(match button {
         Button::A => CURSOR_LEFT,
         Button::X => CURSOR_RIGHT,
         Button::B => "Escape",
-        _ => return None,
+        _ => return CURSOR_STEPS.iter().find(|s| s.0 == button).map(|s| s.1),
     })
 }
 
@@ -155,8 +176,66 @@ struct File {
     target_cone: Option<f32>,
     target_range: Option<f32>,
     auto_target: Option<bool>,
+    crosshair_target: Option<String>,
     #[serde(default)]
     bindings: BTreeMap<String, String>,
+}
+
+/// What the unit under the crosshair is for ([`openstar_lua::controller::CROSSHAIR_TARGET`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CrosshairTarget {
+    Off,
+    /// The nearest enemy's button and an attack with no target take it.
+    Button,
+    /// That, and it becomes the target by itself.
+    Auto,
+}
+
+impl CrosshairTarget {
+    const ALL: [CrosshairTarget; 3] = [CrosshairTarget::Off, CrosshairTarget::Button, CrosshairTarget::Auto];
+
+    fn name(self) -> &'static str {
+        openstar_lua::controller::CROSSHAIR_TARGET[self as usize]
+    }
+}
+
+/// How long the crosshair is on a unit before it is the target by itself: what it only sweeps over is not meant.
+const CROSSHAIR_RESTS: Duration = Duration::from_millis(150);
+
+/// How long a unit stays the one under the crosshair once that is on none: it slips between a figure's arms and off its edge.
+const CROSSHAIR_LEAVES: Duration = Duration::from_millis(200);
+
+/// The unit the crosshair is on.
+#[derive(Debug, Default)]
+pub struct Crosshair {
+    over: u32,
+    /// When it came onto that unit, until it was told of in [`Self::rests_on`].
+    since: Option<Instant>,
+    /// When it was last seen on it.
+    seen: Option<Instant>,
+}
+
+impl Crosshair {
+    /// The unit that counts as under the crosshair, `over` being the one that is now, 0 for none.
+    pub fn stays_on(&mut self, over: u32, now: Instant) -> u32 {
+        if over != 0 {
+            self.seen = Some(now);
+        } else if self.seen.is_some_and(|s| now.saturating_duration_since(s) < CROSSHAIR_LEAVES) {
+            return self.over;
+        }
+        over
+    }
+
+    /// The unit to target now, `over` being the one under the crosshair. Once each time it comes onto one, so that a target
+    /// cancelled or changed with a button stays so.
+    pub fn rests_on(&mut self, over: u32, now: Instant) -> Option<u32> {
+        if over != self.over {
+            (self.over, self.since) = (over, (over != 0).then_some(now));
+        }
+        self.since.filter(|&s| now.saturating_duration_since(s) >= CROSSHAIR_RESTS)?;
+        self.since = None;
+        Some(over)
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -181,6 +260,7 @@ pub struct Settings {
     pub cone: Cone,
     /// Whether an attack pressed with no target takes the enemy in the cone.
     pub auto_target: bool,
+    pub crosshair_target: CrosshairTarget,
     bindings: HashMap<Chord, String>,
 }
 
@@ -202,6 +282,7 @@ impl Default for Settings {
             scroll_speed: 1.0,
             cone: Cone { half_angle: 1.0, range: 0.0 },
             auto_target: true,
+            crosshair_target: CrosshairTarget::Button,
             bindings: HashMap::new(),
         };
         s.lay(&file);
@@ -251,6 +332,12 @@ impl Settings {
                 log::warn!("{FILE}: glyphs: {name:?} is none of auto, xbox, playstation and steamdeck");
             }
         }
+        if let Some(name) = &f.crosshair_target {
+            match CrosshairTarget::ALL.iter().find(|c| c.name().eq_ignore_ascii_case(name.trim())) {
+                Some(c) => self.crosshair_target = *c,
+                None => log::warn!("{FILE}: crosshair_target: {name:?} is none of off, button and auto"),
+            }
+        }
         // An action the file names is where the file has it, and no default keeps a button the file gives away.
         self.bindings.retain(|_, action| !f.bindings.keys().any(|a| a.eq_ignore_ascii_case(action)));
         let mut given: HashMap<Chord, &str> = HashMap::new();
@@ -289,6 +376,7 @@ impl Settings {
             num(self.cone.half_angle.to_degrees() * 2.0),
             num(self.cone.range),
             on(self.auto_target),
+            Setting::Text(self.crosshair_target.name().into()),
         ]
     }
 
@@ -639,15 +727,21 @@ impl Controller {
         self.read = changed;
         (self.labels, self.state) = (None, None);
         let mut text = std::fs::read_to_string(path).unwrap_or_else(|_| DEFAULT_FILE.into());
-        if let Some(new) = layer_moved(&text) {
-            log::info!("{}: LB is the layer now, and LT a button like the others", path.display());
-            text = new;
-            if !crate::user_data::saving_off() {
-                if let Err(e) = write_new(path, &text) {
-                    log::warn!("{}: {e}", path.display());
-                }
-                self.read = std::fs::metadata(path).and_then(|m| m.modified()).ok();
+        let mut old = false;
+        for (brought_over, what) in [
+            (layer_moved as fn(&str) -> Option<String>, "LB is the layer now, and LT a button like the others"),
+            (menu_moved, "the Menu button opens the main menu now"),
+        ] {
+            if let Some(new) = brought_over(&text) {
+                log::info!("{}: {what}", path.display());
+                (text, old) = (new, true);
             }
+        }
+        if old && !crate::user_data::saving_off() {
+            if let Err(e) = write_new(path, &text) {
+                log::warn!("{}: {e}", path.display());
+            }
+            self.read = std::fs::metadata(path).and_then(|m| m.modified()).ok();
         }
         let settings = Settings::parse(&text);
         self.broken = settings.is_err();
@@ -869,16 +963,18 @@ impl Capture {
     }
 }
 
+/// Sets `key` in `table`, as it is spelled there and with the comments beside it.
+fn put(table: &mut toml_edit::Table, key: &str, mut value: toml_edit::Value) {
+    let key = table.iter().map(|(k, _)| k).find(|k| k.eq_ignore_ascii_case(key)).unwrap_or(key).to_owned();
+    if let Some(old) = table.get(&key).and_then(|i| i.as_value()) {
+        *value.decor_mut() = old.decor().clone();
+    }
+    table.insert(&key, toml_edit::Item::Value(value));
+}
+
 /// The text of a settings file with `request` done to it. `now` are the settings it gives. What else the file holds stays,
 /// comments included.
 fn edited(text: &str, now: &Settings, request: &ControllerRequest) -> Result<String, toml_edit::TomlError> {
-    fn put(table: &mut toml_edit::Table, key: &str, mut value: toml_edit::Value) {
-        let key = table.iter().map(|(k, _)| k).find(|k| k.eq_ignore_ascii_case(key)).unwrap_or(key).to_owned();
-        if let Some(old) = table.get(&key).and_then(|i| i.as_value()) {
-            *value.decor_mut() = old.decor().clone();
-        }
-        table.insert(&key, toml_edit::Item::Value(value));
-    }
     let mut doc: toml_edit::DocumentMut = text.parse()?;
     match request {
         ControllerRequest::Set(name, value) => {
@@ -912,8 +1008,15 @@ fn edited(text: &str, now: &Settings, request: &ControllerRequest) -> Result<Str
     Ok(doc.to_string())
 }
 
+/// The buttons of the eight abilities in the file that was written when LT was the layer, with LB in its place.
+const FIRST_ABILITIES: [&str; 8] = ["RT", "RB", "LT", "Y", "LB+RT", "LB+RB", "LB+LT", "LB+Y"];
+
+/// The same in the file written now.
+const ABILITIES: [&str; 8] = ["LT", "RT", "RB", "Y", "LB+LT", "LB+RT", "LB+RB", "LB+Y"];
+
 /// A settings file from when LT was the layer, with LT and LB changing places in its bindings; `None` for any other. Such a
-/// file has a binding with LT held, or one of LB alone, neither of which there is now.
+/// file has a binding with LT held, or one of LB alone, neither of which there is now. Where the eight abilities had the
+/// buttons they came with, they get the ones they come with now.
 fn layer_moved(text: &str) -> Option<String> {
     let old = |b: &str| b.split_once('+').map_or(b, |(with, _)| with).trim().to_ascii_uppercase();
     let swapped = |b: &str| {
@@ -938,10 +1041,31 @@ fn layer_moved(text: &str) -> Option<String> {
         *value = new.into();
         *value.decor_mut() = decor;
     }
+    let ability = |i: usize| format!("LimitedActionSet{}", i + 1);
+    if (0..8).all(|i| bindings.get(&ability(i)).and_then(|v| v.as_str()) == Some(FIRST_ABILITIES[i])) {
+        for (i, buttons) in ABILITIES.iter().enumerate() {
+            put(bindings, &ability(i), (*buttons).into());
+        }
+    }
     // What the file says of it, as it was written.
     let said = "# Action = button. Buttons: A B X Y LB RB RT L3 R3 View Menu Up Down Left Right, each also with \"LT+\" before it.";
     let says = "# Action = button. Buttons: A B X Y RB LT RT L3 R3 View Menu Up Down Left Right, each also with \"LB+\" before it.";
     Some(doc.to_string().replace(said, says))
+}
+
+/// A settings file from before there was a main menu, with the Menu button on that instead of Escape, which it had; `None` for
+/// any other. A file since then names [`MAIN_MENU`], also when no button has it.
+fn menu_moved(text: &str) -> Option<String> {
+    let mut doc: toml_edit::DocumentMut = text.parse().ok()?;
+    let bindings = doc.get_mut("bindings")?.as_table_mut()?;
+    let menu = |v: &toml_edit::Item| v.as_str().and_then(Chord::parse) == Some(Chord { layer: false, button: Button::Menu });
+    let escape = bindings.iter().any(|(action, v)| action.eq_ignore_ascii_case("Escape") && menu(v));
+    if !escape || bindings.iter().any(|(action, _)| action.eq_ignore_ascii_case(MAIN_MENU)) {
+        return None;
+    }
+    put(bindings, "Escape", "".into());
+    put(bindings, MAIN_MENU, "Menu".into());
+    Some(doc.to_string())
 }
 
 /// A setting as a player would write it: what an `f32` makes of it has more places.
@@ -959,6 +1083,8 @@ pub struct Cursor {
     at: Option<(f64, f64)>,
     /// The part of a wheel's notch not turned yet.
     wheel: f32,
+    /// The direction held on the D-pad, and the seconds to its next step.
+    step: Option<(Way, f32)>,
 }
 
 impl Cursor {
@@ -980,6 +1106,33 @@ impl Cursor {
         let to = (within(from.0 + step.x as f64, size.0), within(from.1 + step.y as f64, size.1));
         self.at = Some(to);
         (now != Some(to) && (step != Vec2::ZERO || now.is_none())).then_some(to)
+    }
+
+    /// Put where a step took it.
+    pub fn put(&mut self, to: (f64, f64)) {
+        self.at = Some(to);
+    }
+
+    /// A direction of the D-pad went down or up. The last one down counts.
+    pub fn hold(&mut self, way: Way, down: bool) {
+        if down {
+            self.step = Some((way, 0.0));
+        } else if self.step.is_some_and(|(held, _)| held == way) {
+            self.step = None;
+        }
+    }
+
+    /// The step due after `dt` more seconds: at once, and again and again while the direction is held.
+    pub fn step(&mut self, dt: f32) -> Option<Way> {
+        let (way, left) = self.step.as_mut()?;
+        let first = *left == 0.0;
+        *left -= dt;
+        if !first && *left > 0.0 {
+            return None;
+        }
+        // What a frame was late by counts for the next one.
+        *left = if first { STEP_AGAIN.0 } else { (*left + STEP_AGAIN.1).max(0.001) };
+        Some(*way)
     }
 
     /// The whole notches the wheel has turned, `by` more of them.
@@ -1036,6 +1189,32 @@ mod tests {
     }
 
     #[test]
+    fn the_d_pad_steps_in_cursor_mode() {
+        let (s, mut m) = (Settings::default(), Mapper::default());
+        let mut told = |text: &str, cursor| -> Vec<String> {
+            m.frame(held(text), &s, cursor).presses.into_iter().filter(|p| p.down).map(|p| p.action).collect()
+        };
+        assert_eq!(told("Right", true), ["StunBreakoutRight", "CursorStepRight"]);
+        assert_eq!(told("", true), [""; 0]);
+        let layered = told("LB+Right", true);
+        assert!(layered.iter().all(|a| cursor_step(a).is_none()), "the layer's own: {layered:?}");
+        told("", false);
+        assert!(told("Right", false).iter().all(|a| cursor_step(a).is_none()));
+        assert_eq!(cursor_step("CursorStepUp"), Some(Way::Up));
+
+        let mut c = Cursor::default();
+        assert_eq!(c.step(0.02), None);
+        c.hold(Way::Down, true);
+        let steps = (0..60).filter(|_| c.step(0.02).is_some()).count();
+        assert_eq!(steps, 9, "one, and after 0.35 s about nine a second");
+        c.hold(Way::Left, true);
+        c.hold(Way::Down, false);
+        assert_eq!(c.step(0.02), Some(Way::Left));
+        c.hold(Way::Left, false);
+        assert_eq!(c.step(1.0), None);
+    }
+
+    #[test]
     fn a_window_brings_cursor_mode_and_takes_it() {
         let mut c = Cursor::default();
         c.follow(true);
@@ -1062,6 +1241,21 @@ mod tests {
         assert_eq!(c.at, Some((402.5, 300.0)));
         assert_eq!(c.go(Some((10.0, 10.0)), Vec2::ZERO, size), None);
         assert_eq!(c.go(Some((10.0, 10.0)), Vec2::new(-50.0, 900.0), size), Some((0.0, 599.0)), "from where the mouse put it");
+    }
+
+    #[test]
+    fn the_crosshair_targets_once_it_rests() {
+        let (mut c, t) = (Crosshair::default(), Instant::now());
+        let at = |ms| t + Duration::from_millis(ms);
+        assert_eq!([(7, 0), (7, 100), (8, 140), (8, 200)].map(|(u, ms)| c.rests_on(u, at(ms))), [None; 4], "swept over");
+        assert_eq!([(8, 300), (8, 900)].map(|(u, ms)| c.rests_on(u, at(ms))), [Some(8), None], "once");
+        assert_eq!([(0, 1000), (0, 2000), (8, 2100), (8, 2300)].map(|(u, ms)| c.rests_on(u, at(ms))), [None, None, None, Some(8)]);
+        // Off it for a moment it stays on it, but another takes its place at once.
+        assert_eq!([(8, 2400), (0, 2500), (9, 2550)].map(|(u, ms)| c.stays_on(u, at(ms))), [8, 8, 9]);
+        c.rests_on(9, at(2550));
+        assert_eq!([(0, 2700), (0, 2760)].map(|(u, ms)| c.stays_on(u, at(ms))), [9, 0]);
+        let s = |text: &str| Settings::parse(text).unwrap().crosshair_target;
+        assert_eq!([s(""), s("crosshair_target = \"Auto\""), s("crosshair_target = \"x\"")], [CrosshairTarget::Button, CrosshairTarget::Auto, CrosshairTarget::Button]);
     }
 
     #[test]
@@ -1129,10 +1323,33 @@ mod tests {
         assert_eq!(layer_moved(DEFAULT_FILE), None);
         // The file a first start wrote becomes what one writes now.
         let swap = |t: &str| t.replace("LB", "@").replace("LT", "LB").replace('@', "LT");
-        let first = swap(DEFAULT_FILE).replace("X Y RB LB RT", "X Y LB RB RT");
+        let mut first = DEFAULT_FILE.replace("\r\n", "\n");
+        for (i, (now, then)) in ABILITIES.iter().zip(FIRST_ABILITIES).enumerate() {
+            let line = |b: &str| format!("LimitedActionSet{} = \"{b}\"\n", i + 1);
+            assert!(first.contains(&line(now)), "{now}");
+            first = first.replace(&line(now), &line(then));
+        }
+        let first = swap(&first).replace("X Y RB LB RT", "X Y LB RB RT");
         assert_eq!(layer_moved(&first).unwrap(), DEFAULT_FILE.replace("\r\n", "\n"));
+        assert_eq!(menu_moved(DEFAULT_FILE), None);
         // A slip in a new file does not turn it round.
         assert_eq!(layer_moved("[bindings]\nMount = \"LT+Up\"\nUsePotion = \"LB+B\""), None);
+    }
+
+    #[test]
+    fn the_menu_button_goes_from_escape_to_the_main_menu_once() {
+        let on_menu = |text: &str| Settings::parse(text).unwrap().action(Button::Menu, false).map(str::to_owned);
+        assert_eq!(on_menu(DEFAULT_FILE).as_deref(), Some(MAIN_MENU));
+        let new = menu_moved("[bindings]\nescape = \"menu\"   # mine\nJump = \"A\"\n").unwrap();
+        assert_eq!(new, "[bindings]\nescape = \"\"   # mine\nJump = \"A\"\nOptions = \"Menu\"\n");
+        assert_eq!((menu_moved(&new), on_menu(&new).as_deref()), (None, Some(MAIN_MENU)));
+        // Who puts Escape back on it keeps it, and so does who had something else there.
+        let request = ControllerRequest::Bind("Escape".into(), Some("Menu".into()));
+        let back = edited(&new, &Settings::parse(&new).unwrap(), &request).unwrap();
+        assert_eq!((menu_moved(&back), on_menu(&back).as_deref()), (None, Some("escape")), "as the file spells it");
+        for own in ["[bindings]\nInventory = \"Menu\"\nEscape = \"LB+Menu\"", "invert_y = true", "[bindings]\nEscape = \"\""] {
+            assert_eq!(menu_moved(own), None, "{own}");
+        }
     }
 
     #[test]
@@ -1151,7 +1368,7 @@ mod tests {
     #[test]
     fn the_triggers_and_lb_give_the_eight_abilities() {
         let s = Settings::default();
-        for (i, chord) in ["RT", "RB", "LT", "Y", "LB+RT", "LB+RB", "LB+LT", "LB+Y"].iter().enumerate() {
+        for (i, chord) in ABILITIES.iter().enumerate() {
             let c = Chord::parse(chord).unwrap();
             assert_eq!(s.action(c.button, c.layer), Some(format!("LimitedActionSet{}", i + 1).as_str()), "{chord}");
         }
@@ -1160,11 +1377,11 @@ mod tests {
     #[test]
     fn a_button_ends_what_it_began_whatever_lb_does() {
         let (s, mut m) = (Settings::default(), Mapper::default());
-        assert_eq!(told(&mut m, &s, "LB+RT"), ["+LimitedActionSet5"]);
+        assert_eq!(told(&mut m, &s, "LB+RT"), ["+LimitedActionSet6"]);
         // LB is let go first.
         assert!(told(&mut m, &s, "RT").is_empty());
-        assert_eq!(told(&mut m, &s, ""), ["-LimitedActionSet5"]);
-        assert_eq!(told(&mut m, &s, "RT"), ["+LimitedActionSet1"]);
+        assert_eq!(told(&mut m, &s, ""), ["-LimitedActionSet6"]);
+        assert_eq!(told(&mut m, &s, "RT"), ["+LimitedActionSet2"]);
     }
 
     #[test]
@@ -1216,9 +1433,9 @@ mod tests {
     fn a_bound_action_has_its_buttons_names_and_pictures() {
         let s = Settings::parse("glyphs = \"PlayStation\"").unwrap();
         let labels = s.labels(s.glyphs.unwrap());
-        let five = &labels["limitedactionset5"];
-        assert_eq!(*five.sprites, ["OpenstarPad:playstation_LB", "OpenstarPad:playstation_RT"]);
-        assert_eq!(five.text, [Button::LB, Button::RT].map(|b| Family::PlayStation.symbol(b)).iter().collect::<String>());
+        let six = &labels["limitedactionset6"];
+        assert_eq!(*six.sprites, ["OpenstarPad:playstation_LB", "OpenstarPad:playstation_RT"]);
+        assert_eq!(six.text, [Button::LB, Button::RT].map(|b| Family::PlayStation.symbol(b)).iter().collect::<String>());
         assert_eq!(labels["jump"].text.chars().count(), 1);
         assert!(Settings::parse("glyphs = \"auto\"").unwrap().glyphs.is_none());
     }

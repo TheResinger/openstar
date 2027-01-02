@@ -835,6 +835,48 @@ fn screen_ray(camera: &CameraPose, at: (f32, f32), size: (f32, f32)) -> (Vec3, V
     (inv.project_point3(Vec3::new(x, y, 0.0)), inv.project_point3(Vec3::new(x, y, 1.0)))
 }
 
+/// The first of `units` that the ray meets and `pickable` lets through, 0 for none, with its model key.
+fn unit_on_ray(
+    units: &[(u32, glam::Mat4, Arc<str>)],
+    (near, far): (Vec3, Vec3),
+    shape: &dyn Fn(&str) -> Option<Arc<crate::scene::PickShape>>,
+    pickable: &dyn Fn(u32) -> bool,
+) -> (u32, String) {
+    let _hits = crate::frame_profile::span("    cursor: hits");
+    // Those whose box the ray goes through, by where it enters it: a unit is crossed no nearer than that, so
+    // once one is hit, those entered further off need no look. Trying every one's triangles took 2 ms a frame
+    // in a town.
+    let mut entered = Vec::new();
+    for (unit, world, key) in units.iter().filter(|p| pickable(p.0)) {
+        let to_model = world.inverse();
+        let (o, e) = (to_model.transform_point3(near), to_model.transform_point3(far));
+        let shape = shape(key);
+        // The same t along the ray in model and world space.
+        let entry = match &shape {
+            Some(s) => s.entry(o, e - o),
+            None => figure_hit(o, e - o),
+        };
+        if let Some(entry) = entry {
+            entered.push((entry, o, e - o, shape, *unit, key));
+        }
+    }
+    entered.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let mut best: Option<(f32, u32, &Arc<str>)> = None;
+    for (entry, o, d, shape, unit, key) in entered {
+        if best.as_ref().is_some_and(|(bt, _, _)| entry >= *bt) {
+            break;
+        }
+        let t = match shape {
+            Some(s) => s.hit(o, d),
+            None => Some(entry),
+        };
+        if let Some(t) = t.filter(|&t| best.as_ref().is_none_or(|(bt, _, _)| t < *bt)) {
+            best = Some((t, unit, key));
+        }
+    }
+    best.map_or((0, String::new()), |(_, id, key)| (id, key.to_string()))
+}
+
 /// Where a ray, from the camera's near plane toward its far one, first meets the world within [`CLICK_REACH`].
 fn ray_meets(world: &impl crate::collision::TriangleSource, (near, far): (Vec3, Vec3)) -> Option<[f32; 3]> {
     let to = near + (far - near).normalize_or_zero() * CLICK_REACH;
@@ -1240,48 +1282,16 @@ impl WorldSession {
         let (Some((cx, cy)), true) = (self.cursor, size.0 > 0 && size.1 > 0) else { return (0, String::new()) };
         let (near, far) = screen_ray(&self.camera(), (cx as f32, cy as f32), (size.0 as f32, size.1 as f32));
         self.cursor_ray.set(Some((near, far)));
-        // Where the tick put them; made anew when it drew none (`OPENSTAR_HIDE_UNITS`).
-        let made;
-        let placements = match &self.placed {
-            Some(placed) => placed,
-            None => {
-                made = self.entities.placements().into_iter().map(|p| (p.unit, p.world, p.key)).collect();
-                &made
-            }
-        };
-        let _hits = crate::frame_profile::span("    cursor: hits");
-        // Those whose box the ray goes through, by where it enters it: a unit is crossed no nearer than that, so
-        // once one is hit, those entered further off need no look. Trying every one's triangles took 2 ms a frame
-        // in a town.
-        let mut entered = Vec::new();
-        for (unit, world, key) in placements.iter().filter(|p| pickable(p.0)) {
-            let to_model = world.inverse();
-            let (o, e) = (to_model.transform_point3(near), to_model.transform_point3(far));
-            let shape = shape(key);
-            // The same t along the ray in model and world space.
-            let entry = match &shape {
-                Some(s) => s.entry(o, e - o),
-                None => figure_hit(o, e - o),
-            };
-            if let Some(entry) = entry {
-                entered.push((entry, o, e - o, shape, *unit, key));
-            }
+        unit_on_ray(&self.units_drawn(), (near, far), shape, pickable)
+    }
+
+    /// Where the tick put the units it draws, each with its model's key; made anew when it drew none
+    /// (`OPENSTAR_HIDE_UNITS`).
+    fn units_drawn(&self) -> std::borrow::Cow<'_, [(u32, glam::Mat4, Arc<str>)]> {
+        match &self.placed {
+            Some(placed) => placed.into(),
+            None => self.entities.placements().into_iter().map(|p| (p.unit, p.world, p.key)).collect::<Vec<_>>().into(),
         }
-        entered.sort_by(|a, b| a.0.total_cmp(&b.0));
-        let mut best: Option<(f32, u32, &Arc<str>)> = None;
-        for (entry, o, d, shape, unit, key) in entered {
-            if best.as_ref().is_some_and(|(bt, _, _)| entry >= *bt) {
-                break;
-            }
-            let t = match shape {
-                Some(s) => s.hit(o, d),
-                None => Some(entry),
-            };
-            if let Some(t) = t.filter(|&t| best.as_ref().is_none_or(|(bt, _, _)| t < *bt)) {
-                best = Some((t, unit, key));
-            }
-        }
-        best.map_or((0, String::new()), |(_, id, key)| (id, key.to_string()))
     }
 
     /// Where a click under the mouse meets the world (`FUN_1404d8db0` casts into `world + 0x7248`), `None` for the sky.

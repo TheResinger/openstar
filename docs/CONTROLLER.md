@@ -1,7 +1,7 @@
 # Controller support
 
-**Status: playing, cone targeting, ground circles, the cursor for windows, the buttons on screen and the library for a
-settings addon are built (steps 1 to 5 below), and were tried on a Steam Deck in Gaming Mode. The cross bar and what follows
+**Status: playing, cone targeting, ground circles, the cursor for windows, the buttons on screen and the window for the
+settings are built (steps 1 to 5 below). All but that window were tried on a Steam Deck in Gaming Mode. The cross bar and what follows
 it are design.** The code is `crates/client/src/controller.rs`, `play/pad.rs` and `pad_action` in `main.rs`.
 
 The real client has no controller support. `WildStar64.exe` names no XInput or DirectInput, its input manager knows
@@ -16,7 +16,7 @@ deviation**, designed by us, and none of it belongs in `spec/`.
 - Change nothing for keyboard and mouse. With no controller connected, the client behaves as it does today.
 - Send the server nothing a keyboard player could not.
 
-Not in the first version: rumble, moving focus between windows with the D-pad, typing (the keyboard
+Not in the first version: rumble, typing (the keyboard
 or the system's on-screen one), gyro, and more than one controller.
 
 ## Default layout
@@ -28,9 +28,9 @@ leaves both triggers for abilities.
 |---|---|---|
 | Left stick | Move | Move |
 | Right stick | Turn and look | Turn and look |
-| RT | Ability 1 | Ability 5 |
-| RB | Ability 2 | Ability 6 |
-| LT | Ability 3 | Ability 7 |
+| LT | Ability 1 | Ability 5 |
+| RT | Ability 2 | Ability 6 |
+| RB | Ability 3 | Ability 7 |
 | Y | Ability 4 | Ability 8 |
 | X | Interact | Innate ability |
 | A | Jump | Gadget |
@@ -40,7 +40,7 @@ leaves both triggers for abilities.
 | D-pad down | Vacuum loot | Call communicator |
 | L3 | Sprint (stays on until the stick is let go) | Zoom in |
 | R3 | Best enemy in the cone | Zoom out |
-| Menu | Escape | Inventory |
+| Menu | Cancel, or the main menu | Inventory |
 | View | Cursor mode on / off | World map |
 
 Each entry is an existing `InputAction.tbl` action, except the layer, the sprint latch and cursor mode. Stun Breakout
@@ -84,6 +84,11 @@ client's tab order (`spec/rules/key-bindings.md` §6.10.5) stays the keyboard's.
 - **An attack pressed with no target** takes the best hostile unit in the cone first, within the ability's own range. Neutral
   ones are left out, so that a press does not start a fight with them. Abilities that help, and ground abilities, take none.
   `auto_target` or the game's `spell.disableAutoTargeting` turns it off.
+- **The crosshair**, which the addon in the program shows, picks a unit too: the one it covers, or is within 2° of, that the
+  player sees within `target_range`. It has the outline a unit under the mouse has. `crosshair_target` says what it is for.
+  `button`, the default: R3 takes it, friend or enemy, before the cone, and so does an attack with no target if it is hostile.
+  `auto`: it is also the target by itself once the crosshair rests on it for 0.15 s, once each time, so that cancelling it
+  holds; in combat only enemies. `off`: nothing. With no crosshair shown there is none of this.
 - Interact already picks the unit by where the player stands, not by the cursor.
 - While the controller is active and cursor mode is off, no unit counts as under the mouse.
 - Nothing bends the facing toward a target.
@@ -103,7 +108,17 @@ it must not.
 ### Windows: cursor mode
 
 - The left stick moves the cursor, A is the left button, X the right one, the right stick is the wheel, and B is Escape.
-  Holding A drags. The other buttons, and everything with LB held, do what they do outside the mode.
+  Holding A drags. The other buttons, and everything with LB held, do what they do outside the mode, and the D-pad still
+  answers a Stun Breakout prompt.
+- The D-pad jumps the cursor to the next control that way: buttons, text boxes, sliders, the rows of a list, the items in a bag,
+  gear slots, tabs and the Primal Matrix's nodes. Held, it goes on after 0.35 s. A then clicks and X right-clicks what it is on,
+  and its tooltip shows, as with the mouse, so every window and addon works without knowing of it (`openstar_ui::step`).
+  - Left and right on a slider or a number box change its value; up and down leave it.
+  - A list is scrolled along, to its end, before the step goes on to what is below it.
+  - While a window is up the D-pad stays within the windows and leaves the HUD to the stick. It goes from one window to the
+    next where the first one ends. After a window opens the first press goes to it, unless the stick was used since.
+  - With A held it carries an item, also to the empty places of the bag, which it else passes over.
+  - Zone map and minimap are the stick's, as are links in a text.
 - View (`CursorMode` in the settings) turns it on and off. It also comes on when a window that wants the mouse opens, and
   goes with the last one (`WindowTree::interrupts`). Those are the forms with `InterruptControl`, such as the bags, the
   vendor, a dialog and the map. The client-side interactions worked with Interact (hold, tap, precision) are not among
@@ -144,15 +159,58 @@ it must not.
 
 One file in the user folder, `Openstar.Controller.toml`, holds both. The first use of a controller writes it with the defaults,
 which are in `crates/client/src/controller.toml` with a line on each. It is read again within a second of a change.
-An addon reads and changes it through `OpenstarControllerLib` (`docs/CONTROLLER_ADDON.md`).
 What the file leaves out keeps its default, and one that does not parse leaves the settings as they were, with a warning in
-the log. A file from when LT was the layer is rewritten once, with LT and LB changing places.
+the log. A file from when LT was the layer is rewritten once, with LT and LB changing places, and with
+today's buttons for the eight abilities if it had the default ones.
 
 Controller bindings are never put into a keyset or sent in 0x056F. That set is shared with the real client, whose
 loader files each slot into per-key lists for the keyboard and mouse only; what it does with a third device was not
 read. The stock Keybind and Options windows therefore do not show them.
 
 The numbers above are starting points, to be tuned by hand.
+
+### The window for them
+
+`/controller`, or Controller in the interface menu, opens a window in the style of the Keybind window that shows and changes all
+of it, from the controller or the mouse. It is an addon, `ControllerConfig`, whose files are in `crates/client/addons` and built
+into the program (`builtin_addon.rs`). To the game it is one of the player's own addons: it can be turned off in the addon list,
+and a `ControllerConfig` in the player's `Addons` folder is used in its place.
+
+### The main menu
+
+The same addon has the main menu: tabs across the top of the screen with the game's windows, worked with the D-pad. The Menu
+button is on the input action `Options` (2), which the game fires as `InvokeOptionsDialog` and nothing stock answers. From a
+controller it takes Escape's steps first, one a press: the ground circle, open windows, the cast, the target. Only with nothing
+to cancel does the menu open (`LuaHost::main_menu`); the system menu, with the options and logging out, is under its System tab.
+If the main menu does not come up, as with the addon turned off or failing, the button opens the system menu itself. `Escape` has no button by default and can be given one. A
+settings file from before this, with `Escape` on Menu, is rewritten once.
+
+### The library behind it
+
+`OpenstarControllerLib` is there for any addon, in the world. The original client has none, so an addon that is to load there
+as well gets it with `pcall(require, "OpenstarControllerLib")`.
+
+| Function | Gives |
+|---|---|
+| `GetSettings()` | Every setting by its name: `{ enabled = true, trigger_point = 0.35, ... }` |
+| `GetSettingInfo()` | A list, in the order to show them: `strName`, `strType` (`"boolean"`, `"number"`, `"choice"`), `default`, for a number `nMin` and `nMax`, for a choice `arChoices` |
+| `SetSetting(strName, value)` | Whether it was taken. A number outside its bounds is brought within them; an unknown name or a value of another type is refused |
+| `GetBindings()` | A list: `strAction`, `strButtons` (`"RT"`, `"LB+Up"`), `arSprites` (a picture for each button). An action without buttons is not in it |
+| `GetActions()` | What can be bound: `strAction`, `strActionLocalized` (the name to show), `idCategory` (of `GameLib.GetInputActionCategories()`; 0 for cursor mode), `nDisplayIndex` |
+| `SetBinding(strAction, strButtons)` | Whether it was taken, and the action that had these buttons and is now without, or nil. `""` leaves the action without buttons |
+| `ResetToDefaults()` | Everything as it was at first, the bindings too. The player's comments in the file go with it, so ask first |
+| `StartCapture()`, `StopCapture()` | The next button pressed, alone or with LB held, comes as `OpenstarControllerCaptured`: `strButtons`, or nil after 10 seconds without one. The game hears nothing of the controller meanwhile. `StopCapture` ends it with no event |
+| `GetSprites(strButtons[, strFamily])` | The pictures of `"A"` or `"LB+Up"`, or of `"LB"` alone; for the controller in use, or for `"xbox"`, `"playstation"` or `"steamdeck"`. nil for buttons there are none of |
+| `SetCrosshair(fX, fY)` | Nothing. Tells the client where the addon shows a crosshair, as shares of the screen's width and height, or with no arguments that it shows none |
+| `GetFamily()` | Whose buttons are shown: one of those three |
+| `IsActive()` | Whether the controller was used last, not the keyboard or mouse |
+| `IsConnected()` | Whether there is a controller |
+
+The buttons go by the Xbox names for every controller. The pictures are sprites of 32 by 32 pixels in the client.
+
+A change is in effect and in the player's file the next frame, and then `OpenstarControllerChanged` comes; until then the `Get`
+functions give what was. It comes as well when the file is edited, when a controller is plugged in or pulled out, and when the
+player goes from the controller to the mouse or back.
 
 ## How it is built
 
@@ -176,12 +234,12 @@ The numbers above are starting points, to be tuned by hand.
 
 1. **Play** (built): device, bindings, moving, turning, abilities, cone targeting, interact, the settings file, `OPENSTAR_PAD`.
 2. **Ground circle** from the stick (built).
-3. **Windows** (built): cursor mode, and Escape on the PreGame screens and movies.
+3. **Windows** (built): cursor mode with the stick and the D-pad, and Escape on the PreGame screens and movies.
 4. **Buttons on screen** (built): on the action bar and in the prompts.
-5. **The library for a settings addon** (built): `OpenstarControllerLib`. The addon itself is not part of the client.
+5. **The settings in a window** (built): `OpenstarControllerLib`, and the addon `ControllerConfig` in the program.
 6. **Cross bar:** a second layout to switch to, where either trigger is held and a face button or the D-pad picks the
    ability, with more slots and the thumb off the aim.
-7. **Later, each on its own:** rumble, D-pad focus in windows.
+7. **Later, each on its own:** rumble.
 
 ## Open questions
 

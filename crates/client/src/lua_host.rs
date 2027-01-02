@@ -1085,13 +1085,40 @@ impl LuaHost {
     /// The world's Escape action going down or up (`FUN_1404d8a90`, [`openstar_lua::escape`]): closes the in-game
     /// windows, cancels the player's cast or clears the target, else opens the Options screen.
     pub fn escape(&mut self, down: bool) {
-        let Some(units) = self.ingame_units.clone().filter(|_| self.screen == Screen::InGame) else { return };
+        if self.escape_opens(down) {
+            self.open_options();
+        }
+    }
+
+    /// Escape for a controller's Menu button: with nothing to cancel it opens the main menu, or the Options screen when
+    /// that does not come up: no addon has one, or its addon failed, whose half-made window then goes.
+    ///
+    /// **DELIBERATE DEVIATION**: the client has neither controllers nor that menu (`docs/CONTROLLER.md`).
+    pub fn main_menu(&mut self) {
+        if !self.escape_opens(true) {
+            return;
+        }
+        // A handler that raised an error gives no result, and one of a suspended addon is not called.
+        let results = self.runtime.as_ref().and_then(|rt| rt.fire_event("InvokeOptionsDialog", ()).ok());
+        let ran = results.is_some_and(|r| !r.is_empty());
+        if !ran || !self.tree.borrow().shows_escapable() {
+            log::warn!(target: "ui", "no main menu came up, so the system menu opens");
+            self.tree.borrow_mut().close_escapable();
+            self.open_options();
+        }
+    }
+
+    /// Takes Escape's first step that applies. Whether that is to open the Options screen, which is left to the caller.
+    fn escape_opens(&mut self, down: bool) -> bool {
+        let Some(units) = self.ingame_units.clone().filter(|_| self.screen == Screen::InGame) else { return false };
         let step = openstar_lua::escape::escape(&units, &mut self.tree.borrow_mut(), down);
         log::debug!(target: "ui", "Escape: {step:?}");
-        if step == openstar_lua::escape::Escape::OpenOptions {
-            if let Some(options) = &self.options {
-                options.open();
-            }
+        step == openstar_lua::escape::Escape::OpenOptions
+    }
+
+    fn open_options(&self) {
+        if let Some(options) = &self.options {
+            options.open();
         }
     }
 
@@ -1140,6 +1167,20 @@ impl LuaHost {
     /// Whether the mouse is over something to click or type in ([`WindowTree::over_control`]).
     pub fn over_control(&self) -> bool {
         self.mouse_tree().borrow().over_control()
+    }
+
+    /// Where a step of the D-pad from `at` takes the mouse, in the window's pixels ([`WindowTree::step`]).
+    pub fn step(&self, way: openstar_lua::openstar_ui::step::Way, at: (f32, f32)) -> Option<(f32, f32)> {
+        if self.error.is_some() {
+            return None;
+        }
+        let (x, y) = self.mouse_tree().borrow_mut().step(way, self.display.to_ui(at))?;
+        Some((x * self.display.scale, y * self.display.scale))
+    }
+
+    /// Look which windows are up for the D-pad; `moved` when the cursor went by the stick ([`WindowTree::follow_panes`]).
+    pub fn follow_panes(&self, moved: bool) {
+        self.mouse_tree().borrow_mut().follow_panes(moved);
     }
 
     /// The name of the window under the mouse, for the log.

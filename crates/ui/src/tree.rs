@@ -780,6 +780,8 @@ pub struct WindowTree {
     sounds: Vec<String>,
     /// The windows that want the mouse (`mgr + 0xd00`).
     interrupting: std::collections::HashSet<WindowId>,
+    /// What the D-pad knows of the windows that are up ([`crate::step`]).
+    pub(crate) panes: crate::step::Panes,
     pub(crate) hover: Option<WindowId>,
     /// The windows the mouse is inside of that let it through and were told so ([`WindowTree::update_hover`]).
     pub(crate) hover_through: Vec<WindowId>,
@@ -883,6 +885,7 @@ impl WindowTree {
             events: Vec::new(),
             sounds: Vec::new(),
             interrupting: Default::default(),
+            panes: Default::default(),
             hover: None,
             hover_through: Vec::new(),
             pressed: None,
@@ -1474,6 +1477,11 @@ impl WindowTree {
     /// Whether a window wants the mouse, which automatic mouse mode leaves it (`FUN_14055a3f0`).
     pub fn interrupts(&self) -> bool {
         !self.interrupting.is_empty()
+    }
+
+    /// Whether window `id` is one of them.
+    pub(crate) fn wants_mouse(&self, id: WindowId) -> bool {
+        self.interrupting.contains(&id)
     }
 
     /// Destroy a window, its descendants and their tooltip forms. Returns every destroyed id

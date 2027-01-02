@@ -22,17 +22,20 @@ target_cone = 70          # the cone targets are picked in, degrees across
 target_range = 40         # how far it reaches, metres
 auto_target = true        # an attack with no target takes the enemy in the cone
 
+crosshair_target = "button"  # the unit under the crosshair: off, button (R3 and attacks take it), or auto (it is targeted at once)
+
 # Action = button. Buttons: A B X Y RB LT RT L3 R3 View Menu Up Down Left Right, each also with "LB+" before it.
-# CursorMode turns the cursor for windows on and off. While it is on, A and X are the mouse's buttons and B is Escape.
+# CursorMode turns the cursor for windows on and off. While it is on, A and X are the mouse's buttons, B is Escape and the
+# D-pad goes from button to button.
 # "" leaves an action without one. Any action of the game's Keybind window can be added by its internal name.
 [bindings]
-LimitedActionSet1 = "RT"
-LimitedActionSet2 = "RB"
-LimitedActionSet3 = "LT"
+LimitedActionSet1 = "LT"
+LimitedActionSet2 = "RT"
+LimitedActionSet3 = "RB"
 LimitedActionSet4 = "Y"
-LimitedActionSet5 = "LB+RT"
-LimitedActionSet6 = "LB+RB"
-LimitedActionSet7 = "LB+LT"
+LimitedActionSet5 = "LB+LT"
+LimitedActionSet6 = "LB+RT"
+LimitedActionSet7 = "LB+RB"
 LimitedActionSet8 = "LB+Y"
 CastInnateAbility = "LB+X"
 CastGadgetAbility = "LB+A"
@@ -52,7 +55,8 @@ Mount = "LB+Up"
 Communicator = "LB+Down"
 CameraIn = "LB+L3"
 CameraOut = "LB+R3"
-Escape = "Menu"
+Options = "Menu"           # cancels as Escape does, and with nothing to cancel opens the main menu
+Escape = ""                # the same, but opens the system menu
 CursorMode = "View"
 Inventory = "LB+Menu"
 WorldMap = "LB+View"

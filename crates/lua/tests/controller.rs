@@ -18,7 +18,7 @@ fn setup() -> (LuaRuntime, Rc<Units>) {
         display_index: id,
         up_down: false,
     };
-    b.list = vec![action(1, "Jump", 2), action(2, "Mount", 3), action(3, "Escape", 1), action(4, "Hidden", 9)];
+    b.list = vec![action(1, "Jump", 2), action(2, "Mount", 3), action(3, "Escape", 1), action(4, "Hidden", 9), action(5, "Options", 1)];
     let units = Rc::new(Units::new(Formulas::default()).with_key_bindings(b));
     let mut rt = LuaRuntime::new().unwrap();
     rt.attach_units(Rc::clone(&units));
@@ -26,7 +26,7 @@ fn setup() -> (LuaRuntime, Rc<Units>) {
     units.set_controller_state(&Arc::new(ControllerState {
         settings: SETTINGS.iter().map(|_| Setting::Number(0.5)).collect(),
         defaults: SETTINGS.iter().map(|_| Setting::Number(0.25)).collect(),
-        bindings: vec![("Escape".into(), "Menu".into()), ("Mount".into(), "LB+Up".into())],
+        bindings: vec![("Options".into(), "Menu".into()), ("Mount".into(), "LB+Up".into())],
         family: "steamdeck",
         active: true,
         connected: true,
@@ -45,14 +45,28 @@ fn reads_what_is_in_effect() {
     let (rt, _) = setup();
     assert_eq!(eval(&rt, "return s(L.GetSettings().trigger_point, L.GetFamily(), L.IsActive(), L.IsConnected())"), "0.5 steamdeck true true");
     let info = "local i = L.GetSettingInfo() return s(#i, i[1].strName, i[1].strType, i[2].arChoices[4], i[3].nMax, i[3].default)";
-    assert_eq!(eval(&rt, info), "17 enabled boolean steamdeck 0.9 0.25");
+    assert_eq!(eval(&rt, info), "18 enabled boolean steamdeck 0.9 0.25");
     let bound = "local b = L.GetBindings()[2] return s(b.strAction, b.strButtons, b.arSprites[1], b.arSprites[2])";
     assert_eq!(eval(&rt, bound), "Mount LB+Up OpenstarPad:steamdeck_LB OpenstarPad:steamdeck_Up");
-    // Not category 9; category 1 only for what is bound.
+    // Not categories 1 and 9, but for Escape and what is bound.
     let actions = "local n = {} for i, a in ipairs(L.GetActions()) do n[i] = a.strAction end return s(unpack(n))";
-    assert_eq!(eval(&rt, actions), "Jump Mount Escape CursorMode");
+    assert_eq!(eval(&rt, actions), "Jump Mount Escape Options CursorMode");
     assert_eq!(eval(&rt, "return s(L.GetSprites('a', 'xbox')[1], L.GetSprites('LB')[1], L.GetSprites('Q'), L.GetSprites('A', 'sega'))"),
         "OpenstarPad:xbox_A OpenstarPad:steamdeck_LB nil nil");
+}
+
+#[test]
+fn the_crosshair_is_where_an_addon_says() {
+    let (rt, units) = setup();
+    assert_eq!(units.crosshair(), None);
+    eval(&rt, "L.SetCrosshair(0.5, 0.4)");
+    assert_eq!(units.crosshair(), Some((0.5, 0.4)));
+    eval(&rt, "L.SetCrosshair()");
+    assert_eq!(units.crosshair(), None);
+    eval(&rt, "L.SetCrosshair(0.5, 0/0)");
+    assert_eq!(units.crosshair(), None);
+    units.set_crosshair_over(99);
+    assert_eq!(units.crosshair_over(), 0, "a unit that is gone");
 }
 
 #[test]
