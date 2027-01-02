@@ -2058,6 +2058,7 @@ dependencies = [
  "gilrs",
  "glam",
  "gpu-allocator",
+ "image",
  "log",
  "naga",
  "openstar-audio",
