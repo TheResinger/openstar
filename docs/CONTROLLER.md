@@ -44,7 +44,8 @@ leaves both triggers for abilities.
 | View | Cursor mode on / off | World map |
 
 Each entry is an existing `InputAction.tbl` action, except the layer, the sprint latch and cursor mode. Stun Breakout
-(200–203) is heard from the D-pad and from flicks of the left stick while its prompt is up.
+(200–203) is heard from the D-pad and from the left stick, one direction at a time and the D-pad's first, as a second one
+held makes a miss (`spec/rules/stun-breakout.md`). The prompt shows the D-pad, which does nothing else while it is up.
 
 Keyboard and mouse stay live. Whichever was used last is the **active device**, which decides the key names shown and
 whether the cursor is.
@@ -223,4 +224,3 @@ It is described in [`docs/CONTROLLER_ADDON.md`](CONTROLLER_ADDON.md).
 
 - The numbers in the settings file are first guesses, to be tuned by hand with a pad.
 - Whether the server accepts a walking pace while its out-of-combat sprint is on the player.
-- While a Stun Breakout prompt is up the D-pad still changes the target as well.

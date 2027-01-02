@@ -380,14 +380,17 @@ impl Settings {
         ]
     }
 
-    /// The bound actions' buttons, as the characters for a text and as sprites.
+    /// The bound actions' buttons, as the characters for a text and as sprites, and the D-pad's for Stun Breakout, which it
+    /// does whatever else is on it.
     fn labels(&self, family: Family) -> PadLabels {
         let of = |(chord, action): (&Chord, &String)| {
             let buttons = chord.layer.then_some(LAYER).into_iter().chain([chord.button]);
             let (text, sprites): (String, Vec<_>) = buttons.map(|b| (family.symbol(b), family.sprite(button_name(b)))).unzip();
             (action.to_lowercase(), PadLabel { text, sprites: sprites.into() })
         };
-        self.bindings.iter().map(of).collect()
+        let breakout = WAYS.map(|button| (Chord { layer: false, button }, breakout_of(button).unwrap_or_default().to_owned()));
+        // The player's own binding of one comes later and is the one shown.
+        breakout.iter().map(|(c, a)| (c, a)).chain(&self.bindings).map(of).collect()
     }
 
     /// The action of `button`, with the layer held or not. A button with nothing on it does there what it does alone.
@@ -466,8 +469,10 @@ struct Mapper {
     was: u16,
     /// The action each button down has pressed, which its release ends whatever the layer does meanwhile.
     pressed: Vec<(Button, String)>,
-    /// The Stun Breakout direction the left stick holds.
-    flick: Option<&'static str>,
+    /// The Stun Breakout direction held, on the D-pad or the left stick.
+    breakout: Option<Button>,
+    /// Its prompt is up: the D-pad does nothing else.
+    breakout_asked: bool,
     /// The button that began the sprint, which goes on until the stick is let go.
     sprint: Option<Button>,
 }
@@ -483,6 +488,7 @@ impl Mapper {
         let (went_down, went_up) = (now & !self.was, self.was & !now);
         self.was = now;
         let mut presses = Vec::new();
+        self.break_out(now, if cursor { Vec2::ZERO } else { held.left }, &mut presses);
         for (button, ..) in BUTTONS {
             if went_up & bit(button) != 0 {
                 while let Some(i) = self.pressed.iter().position(|p| p.0 == button) {
@@ -493,12 +499,10 @@ impl Mapper {
                     }
                 }
             }
-            if went_down & bit(button) != 0 {
-                // The Stun Breakout keys share the D-pad with its other actions, as they share the move keys.
-                let breakout = breakout_of(button).map(str::to_owned);
+            if went_down & bit(button) != 0 && !(self.breakout_asked && WAYS.contains(&button)) {
                 let own = cursor_action(button).filter(|_| cursor && !layer);
                 let action = own.or_else(|| s.action(button, layer)).map(str::to_owned);
-                for action in breakout.into_iter().chain(action) {
+                if let Some(action) = action {
                     let sprint = action.eq_ignore_ascii_case(SPRINT);
                     if !(sprint && self.sprint.is_some()) {
                         presses.push(Press { button, action: action.clone(), down: true });
@@ -516,7 +520,6 @@ impl Mapper {
             self.sprint = None;
             presses.push(Press { button, action: SPRINT.into(), down: false });
         }
-        self.flick(if cursor { Vec2::ZERO } else { held.left }, &mut presses);
         let curved = |v: Vec2| v.normalize_or_zero() * v.length().powf(s.turn_curve);
         let rate = curved(aim) * s.turn_speed;
         let sticks = Sticks {
@@ -550,8 +553,10 @@ impl Mapper {
         now
     }
 
-    /// The left stick as the Stun Breakout keys.
-    fn flick(&mut self, stick: Vec2, presses: &mut Vec<Press>) {
+    /// The Stun Breakout key held: the D-pad's, or else the left stick's. Only one at a time, as another beside the one
+    /// asked for makes a miss of it (`spec/rules/stun-breakout.md`), and the thumb may still be on the stick from running.
+    fn break_out(&mut self, now: u16, stick: Vec2, presses: &mut Vec<Press>) {
+        let down = |b: &Button| now & bit(*b) != 0;
         let way = if stick.x.abs() > stick.y.abs() {
             if stick.x > 0.0 { Button::Right } else { Button::Left }
         } else if stick.y > 0.0 {
@@ -559,17 +564,15 @@ impl Mapper {
         } else {
             Button::Down
         };
-        let tilt = stick.abs().max_element();
-        let now = match self.flick {
-            Some(was) if tilt > FLICK.1 && breakout_of(way) == Some(was) => Some(was),
-            _ if tilt > FLICK.0 => breakout_of(way),
-            _ => None,
-        };
-        if now != self.flick {
-            let press = |action: &str, down| Press { button: way, action: action.into(), down };
-            presses.extend(self.flick.map(|a| press(a, false)));
-            presses.extend(now.map(|a| press(a, true)));
-            self.flick = now;
+        let point = if self.breakout == Some(way) { FLICK.1 } else { FLICK.0 };
+        let flick = (stick.abs().max_element() > point).then_some(way);
+        let next = self.breakout.filter(down).or_else(|| WAYS.into_iter().find(down)).or(flick);
+        if next != self.breakout {
+            // Each with its own button, by which the release finds its press.
+            let press = |b: Button, down| breakout_of(b).map(|a| Press { button: b, action: a.into(), down });
+            presses.extend(self.breakout.and_then(|b| press(b, false)));
+            presses.extend(next.and_then(|b| press(b, true)));
+            self.breakout = next;
         }
     }
 
@@ -580,6 +583,9 @@ impl Mapper {
         held.buttons != 0 || pulled || left != Vec2::ZERO || right != Vec2::ZERO
     }
 }
+
+/// The D-pad.
+const WAYS: [Button; 4] = [Button::Up, Button::Down, Button::Left, Button::Right];
 
 /// The Stun Breakout action (200 to 203) of a direction.
 fn breakout_of(button: Button) -> Option<&'static str> {
@@ -861,8 +867,8 @@ impl Controller {
     }
 
     /// This frame's sticks and presses. `hears` is false where the game is not to hear it: everything is let go. `world`: a
-    /// world is in. `cursor`: cursor mode is on.
-    pub fn poll(&mut self, hears: bool, world: bool, cursor: bool) -> Frame {
+    /// world is in. `cursor`: cursor mode is on. `breakout`: a Stun Breakout prompt is up.
+    pub fn poll(&mut self, hears: bool, world: bool, cursor: bool, breakout: bool) -> Frame {
         if self.looked.elapsed() >= LOOK_AGAIN {
             self.read_settings();
             self.open();
@@ -887,6 +893,7 @@ impl Controller {
             self.write_settings();
         }
         let held = self.capture(held);
+        self.mapper.breakout_asked = breakout;
         let mut frame = self.mapper.frame(held, &self.settings, cursor);
         frame.sticks.active = self.active;
         frame.touched = touched;
@@ -1402,6 +1409,41 @@ mod tests {
         assert!(told(&mut m, &s, "L0,0.5").is_empty());
         assert_eq!(told(&mut m, &s, "L0.9,0"), ["-StunBreakoutUp", "+StunBreakoutRight"]);
         assert_eq!(told(&mut m, &s, ""), ["-StunBreakoutRight"]);
+    }
+
+    #[test]
+    fn a_breakout_direction_is_let_go_by_the_button_that_pressed_it() {
+        let (s, mut m) = (Settings::default(), Mapper::default());
+        let mut down = Vec::new();
+        for step in ["L0,1", "L1,0", "L1,0+Up", "Up", "", "L-1,0", "L0,-1", ""] {
+            for p in m.frame(held(step), &s, false).presses.into_iter().filter(|p| p.action.starts_with("StunBreakout")) {
+                match down.iter().position(|d| *d == (p.button, p.action.clone())) {
+                    Some(i) if !p.down => drop(down.remove(i)),
+                    None if p.down => down.push((p.button, p.action)),
+                    at => panic!("{step}: {p:?} {at:?}"),
+                }
+            }
+            assert_eq!(down.len(), usize::from(!step.is_empty()), "{step}: {down:?}");
+        }
+    }
+
+    #[test]
+    fn the_d_pad_answers_a_breakout_over_the_stick_and_does_nothing_else() {
+        let (s, mut m) = (Settings::default(), Mapper { breakout_asked: true, ..Default::default() });
+        assert_eq!(told(&mut m, &s, "L0,1"), ["+StunBreakoutUp"]);
+        assert_eq!(told(&mut m, &s, "L0,1+Left"), ["-StunBreakoutUp", "+StunBreakoutLeft"]);
+        assert!(told(&mut m, &s, "L0,1+Left+Down").is_empty(), "one at a time");
+        assert_eq!(told(&mut m, &s, "L0,1"), ["-StunBreakoutLeft", "+StunBreakoutUp"]);
+        m.breakout_asked = false;
+        assert_eq!(told(&mut m, &s, "Left"), ["-StunBreakoutUp", "+StunBreakoutLeft", "+TargetPreviousEnemy"]);
+    }
+
+    #[test]
+    fn the_breakout_prompt_shows_the_d_pad() {
+        let of = |s: &Settings| s.labels(Family::Xbox)["stunbreakoutleft"].text.clone();
+        assert_eq!(of(&Settings::default()), Family::Xbox.symbol(Button::Left).to_string());
+        let own = Settings::parse("[bindings]\nStunBreakoutLeft = \"Y\"").unwrap();
+        assert_eq!(of(&own), Family::Xbox.symbol(Button::Y).to_string());
     }
 
     #[test]

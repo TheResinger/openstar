@@ -22,6 +22,8 @@ whatever is connected; set `glyphs` in the settings if the wrong buttons are sho
   With `crosshair_target = "auto"` it is targeted as soon as the crosshair rests on it, and `"off"` turns this off.
 - **Abilities placed on the ground:** the first press shows the circle and the right stick moves it. The same button, or A,
   casts there. B gives it up.
+- **Stunned:** hold the direction the prompt shows, on the D-pad or the left stick, to break out sooner. The D-pad counts before
+  the stick, and does nothing else until the stun is over.
 
 ## Windows
 

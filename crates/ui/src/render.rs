@@ -283,10 +283,17 @@ impl WindowTree {
             }
             match res.fonts.symbol_sprites(text) {
                 Some(sprites) => {
+                    // A button whose art is for one letter has it there by its margin: the picture's middle goes where
+                    // the letter's would.
+                    if let Some(b) = button.filter(|_| !w.flags.center && !w.flags.right) {
+                        text_rect.left -= b.text_margin.0.clamp(0.0, 13.0);
+                    }
                     let rects = pad_text_rects(text_rect, w.flags, sprites.len());
                     let clip = self.pad_clip(id);
                     let pictures = sprites.into_iter().zip(rects).collect();
-                    out.pad_keys.push(PadKey { pictures, color: Color::WHITE, opacity, clip });
+                    // A text that does not show, as a disabled button's may, has no picture either.
+                    let color = Color { a: text_color.a, ..Color::WHITE };
+                    out.pad_keys.push(PadKey { pictures, color, opacity, clip });
                 }
                 None => {
                     draw_text(res, &[(text, &style)], text_rect, w.flags, opacity, &client_clip, out);
@@ -1566,6 +1573,32 @@ mod tests {
         let row = Rect::new(0.0, 0.0, 200.0, 40.0);
         assert_eq!(pad_text_rects(row, TextFlags::default(), 1), [Rect::new(0.0, 0.0, 36.0, 36.0)]);
         assert_eq!(pad_text_rects(row, TextFlags::default(), 2)[1], Rect::new(27.0, 0.0, 59.0, 32.0));
+    }
+
+    /// The Stun Breakout prompt's buttons: a letter beside the text margin, which a disabled one hides.
+    #[test]
+    fn a_controllers_button_is_hidden_and_placed_as_the_text_is() {
+        let mut res = UiResources::empty();
+        let sheet = r#"<Sprites><Sprite Name="Up"><Frame Texture="up.tga" x0="0" x1="0" x2="36" x3="36" x4="36" x5="36" y0="0" y1="0" y2="36" y3="36" y4="36" y5="36" Stretchy="1"/></Sprite></Sprites>"#;
+        res.sprites.load_sheet("Pad", sheet, &res.colors.clone()).unwrap();
+        res.fonts.set_symbol('\u{e000}', "pad.ttf", 'u', "Pad:Up".into());
+        let doc = FormDoc::parse(
+            r#"<Forms><Form Name="P" RAnchorOffset="200" BAnchorOffset="100">
+                <Control Class="Button" Name="B" Text="&#xE000;" DT_VCENTER="1" ButtonTextXMargin="17" NormalTextColor="white" DisabledTextColor="00ffffff" LAnchorOffset="50" RAnchorOffset="200" BAnchorOffset="36"/>
+            </Form></Forms>"#,
+        )
+        .unwrap();
+        let mut tree = WindowTree::default();
+        let p = tree.create_form(&doc.forms[0], Parent::Default, None, &res);
+        let b = tree.find_child(p, "B").unwrap();
+        let mut shown = |enabled| {
+            tree.get_mut(b).unwrap().enabled = enabled;
+            let mut list = DrawList::default();
+            tree.draw(&mut res, &mut list);
+            list.quads.iter().filter(|q| q.color[3] > 0.0).map(|q| q.dst).collect::<Vec<_>>()
+        };
+        assert_eq!(shown(true), [Rect::new(54.0, 0.0, 90.0, 36.0)]);
+        assert!(shown(false).is_empty());
     }
 
     #[test]
