@@ -42,6 +42,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use mlua::{Lua, Table};
+use openstar_ui::tree::KeyText;
 
 use crate::unit::{units, ClientRequest, Units};
 
@@ -206,6 +207,10 @@ pub struct KeyBindings {
     pub(crate) paused: Cell<bool>,
     /// What a controller's buttons are called, while one is the active device.
     pad: RefCell<Option<Arc<PadLabels>>>,
+    /// Whether one has been.
+    pad_used: Cell<bool>,
+    /// The key texts the addons were given this frame, and the action each is of ([`Self::key_text_of`]).
+    given: RefCell<HashMap<String, String>>,
     /// Each slot's event type and context condition, by action name (lower case) like `actions`.
     pub(crate) slot_info: HashMap<String, Vec<SlotInfo>>,
     /// The actions (lower case) a keyset or a save has laid its slots over: their first three slots answer by
@@ -485,6 +490,40 @@ impl KeyBindings {
         self.pad.borrow().as_ref()?.get(&name.to_lowercase()).cloned()
     }
 
+    /// `text`, which the addons were given for the key of action `name`.
+    fn give(&self, name: &str, text: String) -> String {
+        self.given.borrow_mut().insert(text.clone(), name.to_owned());
+        text
+    }
+
+    /// The action whose key `text` is, if an addon asked for that key this frame: most ask just before they show it. Some
+    /// write ` >` after it.
+    ///
+    /// **DELIBERATE DEVIATION**: the client does not know one text from another. Hardly any addon asks again on
+    /// `KeyBindingKeyChanged`, so the client keeps such texts right itself when a controller comes into use or goes out of it.
+    pub(crate) fn key_text_of(&self, text: &str) -> Option<KeyText> {
+        let given = self.given.borrow();
+        let (key, after) = text.strip_suffix(" >").map_or((text, ""), |key| (key, " >"));
+        let action = given.get(key).filter(|_| !key.is_empty())?.clone();
+        Some(KeyText { action, after, text: text.to_owned() })
+    }
+
+    /// What a window with the text `was` is to show now, if that is another.
+    pub(crate) fn key_text_now(&self, was: &KeyText) -> Option<KeyText> {
+        let text = self.pad_used.get().then(|| self.short_text(&was.action) + was.after)?;
+        (text != was.text).then(|| KeyText { text, ..was.clone() })
+    }
+
+    /// Whether a controller has been the active device.
+    pub(crate) fn pad_used(&self) -> bool {
+        self.pad_used.get()
+    }
+
+    /// A frame is over: a text given in it is no longer taken for a key.
+    pub(crate) fn forget_given(&self) {
+        self.given.borrow_mut().clear();
+    }
+
     /// `GetKeyBinding(name)`: slot 0 named short, or "Error !" for an unknown action. While a controller is the active
     /// device, its button for the action.
     pub fn short_text(&self, name: &str) -> String {
@@ -613,6 +652,7 @@ impl Units {
         if same {
             return;
         }
+        self.key_bindings.pad_used.set(true);
         let was = self.key_bindings.pad.replace(labels.clone());
         let named = |labels: &Option<Arc<PadLabels>>, name: &str| {
             labels.as_ref().and_then(|l| l.get(&name.to_lowercase())).map(|l| l.text.clone())
@@ -932,14 +972,21 @@ pub(crate) fn add_keybinding_natives(lua: &Lua, t: &Table) -> mlua::Result<()> {
     t.set("GetKeyBindings", lua.create_function(get_key_bindings)?)?;
     t.set(
         "GetKeyBinding",
-        lua.create_function(|lua, name: String| Ok(units(lua).map(|u| u.key_bindings.short_text(&name))))?,
+        lua.create_function(|lua, name: String| Ok(units(lua).map(|u| u.key_bindings.give(&name, u.key_bindings.short_text(&name)))))?,
     )?;
     t.set("GetInputKeyNameText", lua.create_function(get_input_key_name_text)?)?;
     // `FUN_1406f5050`: by the action's id, cut to 63 characters.
     t.set(
         "GetKeyBindingByEnum",
         lua.create_function(|lua, id: f64| {
-            Ok(units(lua).map(|u| clip63(u.key_bindings.short_text_by_id(id as i64 as u32))))
+            let id = id as i64 as u32;
+            Ok(units(lua).map(|u| {
+                let (keys, text) = (&u.key_bindings, clip63(u.key_bindings.short_text_by_id(id)));
+                match keys.action_by_id(id) {
+                    Some(a) => keys.give(&a.name, text),
+                    None => text,
+                }
+            }))
         })?,
     )?;
     // `FUN_1406f53a0`: the action record's `+0x04` (its localized name), not cut.

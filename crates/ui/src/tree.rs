@@ -266,6 +266,18 @@ impl Default for ShortcutState {
     }
 }
 
+/// A window's text that is the key of an action.
+///
+/// **DELIBERATE DEVIATION**: for going from a controller to the keyboard and back, which the client does not know.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct KeyText {
+    pub action: String,
+    /// What follows the key.
+    pub after: &'static str,
+    /// The whole text. A window with another one has been given that since.
+    pub text: String,
+}
+
 #[derive(Debug, Clone)]
 pub struct Window {
     /// Lua class (`Window`, `Button`, `EditBox`, `MLWindow`, `GridWindow`, ...).
@@ -379,6 +391,8 @@ pub struct Window {
     pub shortcut_mouse_key: Option<[&'static str; 2]>,
     /// The sprites of a controller's buttons for it, while one is the active device (`docs/CONTROLLER.md`).
     pub shortcut_pad: Option<std::sync::Arc<[String]>>,
+    /// The action whose key the window's text is, as `SetText` was given it (`docs/CONTROLLER.md`).
+    pub key_text: Option<KeyText>,
     /// The state of an ActionBarButton's shortcut.
     pub shortcut_state: ShortcutState,
     /// The cooldown of an ActionBarButton's shortcut, drawn over its icon (`FUN_1406c5a40`).
@@ -529,6 +543,7 @@ impl Window {
             shortcut_hotkey: String::new(),
             shortcut_mouse_key: None,
             shortcut_pad: None,
+            key_text: None,
             shortcut_state: ShortcutState::default(),
             shortcut_cooldown: ShortcutCooldown::default(),
             ability_id: 0,
@@ -765,6 +780,8 @@ pub struct WindowTree {
     sounds: Vec<String>,
     /// The windows that want the mouse (`mgr + 0xd00`).
     interrupting: std::collections::HashSet<WindowId>,
+    /// What the D-pad knows of the windows that are up ([`crate::step`]).
+    pub(crate) panes: crate::step::Panes,
     pub(crate) hover: Option<WindowId>,
     /// The windows the mouse is inside of that let it through and were told so ([`WindowTree::update_hover`]).
     pub(crate) hover_through: Vec<WindowId>,
@@ -868,6 +885,7 @@ impl WindowTree {
             events: Vec::new(),
             sounds: Vec::new(),
             interrupting: Default::default(),
+            panes: Default::default(),
             hover: None,
             hover_through: Vec::new(),
             pressed: None,
@@ -1459,6 +1477,11 @@ impl WindowTree {
     /// Whether a window wants the mouse, which automatic mouse mode leaves it (`FUN_14055a3f0`).
     pub fn interrupts(&self) -> bool {
         !self.interrupting.is_empty()
+    }
+
+    /// Whether window `id` is one of them.
+    pub(crate) fn wants_mouse(&self, id: WindowId) -> bool {
+        self.interrupting.contains(&id)
     }
 
     /// Destroy a window, its descendants and their tooltip forms. Returns every destroyed id

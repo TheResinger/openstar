@@ -8,7 +8,8 @@
 //!
 //! What lives there and what Openstar does with it:
 //! - `Addons/<folder>`: downloaded addons. They load in game with the stock ones, through the data path
-//!   [`USER_ADDONS`]`/<folder>` that [`read_user_addon_file`] maps onto the folder.
+//!   [`USER_ADDONS`]`/<folder>` that [`read_user_addon_file`] maps onto the folder. One is in the program
+//!   ([`crate::builtin_addon`]) and seems to be there too.
 //! - `Addons.xml`: which addons load (`LoadOnStart` and the load conditions, FUN_1401380c0 reads it). Written back
 //!   as the in-game UI closes or reloads (`FUN_140539640`, [`save_addons_xml`]), with what the Options screen set.
 //! - `Addons.disabled.<date>`: the Options screen's `ResetToDefaultAddons` renames `Addons` to this
@@ -33,6 +34,8 @@ use std::sync::OnceLock;
 use openstar_lua::cvars::Layer;
 use openstar_lua::saved_data::{self, SaveIdentity, SaveLevel};
 use openstar_lua::{GameInfo, LuaRuntime};
+
+use crate::builtin_addon;
 
 /// The data path user addons are read under, as `<USER_ADDONS>/<folder>/...`: it names no archive folder.
 pub(crate) use openstar_lua::openstar_ui::resources::USER_ADDONS;
@@ -144,13 +147,37 @@ pub(crate) fn user_addon_path(path: &str) -> Option<&str> {
 /// Reads a user addon file by its path under `Addons` (`ForgeUI/toc.xml`). Addons name their files in whatever case
 /// they like, as Windows does not care; elsewhere each part is matched without case when it is not there as named.
 pub(crate) fn read_user_addon_file(rel: &str) -> Option<Vec<u8>> {
-    let path = resolve_ignoring_case(&user_dir()?.join("Addons"), rel)?;
-    std::fs::read(path).ok()
+    read_addon_file_in(addons_dir().as_deref(), rel)
+}
+
+fn addons_dir() -> Option<PathBuf> {
+    user_dir().map(|d| d.join("Addons"))
+}
+
+/// Whether `rel` is of the addon in the program, and `dir` has no addon of that name to take its place.
+fn is_built_in(dir: Option<&Path>, rel: &str) -> bool {
+    let theirs = || resolve_ignoring_case(dir?, builtin_addon::FOLDER);
+    builtin_addon::has(rel) && !theirs().is_some_and(|folder| has_toc(&folder))
+}
+
+fn has_toc(folder: &Path) -> bool {
+    resolve_ignoring_case(folder, "toc.xml").is_some_and(|p| p.is_file())
+}
+
+fn read_addon_file_in(dir: Option<&Path>, rel: &str) -> Option<Vec<u8>> {
+    if is_built_in(dir, rel) {
+        return builtin_addon::file(rel).map(<[u8]>::to_vec);
+    }
+    std::fs::read(resolve_ignoring_case(dir?, rel)?).ok()
 }
 
 /// The names of the files in the folder `rel` of the user's `Addons` folder, sorted.
 pub(crate) fn list_user_addon_folder(rel: &str) -> Vec<String> {
-    let Some(dir) = user_dir().and_then(|d| resolve_ignoring_case(&d.join("Addons"), rel)) else { return Vec::new() };
+    let dir = addons_dir();
+    if is_built_in(dir.as_deref(), rel) {
+        return builtin_addon::list(rel);
+    }
+    let Some(dir) = dir.and_then(|d| resolve_ignoring_case(&d, rel)) else { return Vec::new() };
     let Ok(entries) = std::fs::read_dir(dir) else { return Vec::new() };
     let mut names: Vec<String> = entries
         .filter_map(Result::ok)
@@ -179,16 +206,24 @@ fn resolve_ignoring_case(base: &Path, rel: &str) -> Option<PathBuf> {
 }
 
 /// The user's addon folders that hold a `toc.xml`, as data paths (`User/Addons/ForgeUI`), sorted by name. The
-/// client lists the user's `Addons` folder one level deep (FUN_1401396e0).
+/// client lists the user's `Addons` folder one level deep (FUN_1401396e0). The addon in the program is among them.
 pub(crate) fn user_addon_folders() -> Vec<String> {
-    let Some(dir) = user_dir().map(|d| d.join("Addons")) else { return Vec::new() };
-    let Ok(entries) = std::fs::read_dir(&dir) else { return Vec::new() };
-    let mut out: Vec<String> = entries
+    addon_folders_in(addons_dir().as_deref())
+}
+
+fn addon_folders_in(dir: Option<&Path>) -> Vec<String> {
+    let mut out: Vec<String> = dir
+        .and_then(|d| std::fs::read_dir(d).ok())
+        .into_iter()
+        .flatten()
         .filter_map(Result::ok)
-        .filter(|e| e.path().is_dir())
-        .filter(|e| resolve_ignoring_case(&e.path(), "toc.xml").is_some_and(|p| p.is_file()))
+        .filter(|e| e.path().is_dir() && has_toc(&e.path()))
         .map(|e| format!("{USER_ADDONS}/{}", e.file_name().to_string_lossy()))
         .collect();
+    let built_in = format!("{USER_ADDONS}/{}", builtin_addon::FOLDER);
+    if !out.iter().any(|f| f.eq_ignore_ascii_case(&built_in)) {
+        out.push(built_in);
+    }
     out.sort_by_key(|f| f.to_lowercase());
     out
 }
@@ -605,6 +640,36 @@ mod tests {
     fn user_addon_paths() {
         assert_eq!(user_addon_path("User/Addons/ForgeUI/toc.xml"), Some("ForgeUI/toc.xml"));
         assert_eq!(user_addon_path("UI/Util/toc.xml"), None);
+    }
+
+    #[test]
+    fn the_addon_in_the_program_gives_way_to_the_users() {
+        let (folder, toc) = ("User/Addons/ControllerConfig", "ControllerConfig/toc.xml");
+        assert_eq!(addon_folders_in(None), [folder]);
+        let text = String::from_utf8(read_addon_file_in(None, toc).unwrap()).unwrap();
+        // Every file the addon names is in the program.
+        let doc = text.split('"').filter(|t| t.ends_with(".lua") || (t.ends_with(".xml") && *t != "toc.xml"));
+        let files: Vec<_> = doc.collect();
+        assert_eq!(files, ["ControllerConfig.lua", "ControllerConfig.xml"]);
+        for file in files {
+            assert!(read_addon_file_in(None, &format!("controllerconfig/{file}")).is_some(), "{file}");
+        }
+        assert!(text.contains(&format!("APIVersion=\"{}\"", openstar_lua::addon::INGAME_API_VERSION)));
+
+        let dir = std::env::temp_dir().join(format!("openstar-builtin-addon-{}", std::process::id()));
+        // Spelled as they like, also where the system tells the cases apart.
+        std::fs::create_dir_all(dir.join("controllerconfig")).unwrap();
+        std::fs::create_dir_all(dir.join("Another")).unwrap();
+        std::fs::write(dir.join("Another/toc.xml"), "another").unwrap();
+        // A folder of that name with no addon in it does not count.
+        assert_eq!(addon_folders_in(Some(&dir)), ["User/Addons/Another", folder]);
+        assert_eq!(read_addon_file_in(Some(&dir), toc).unwrap(), text.as_bytes());
+        assert_eq!(read_addon_file_in(Some(&dir), "Another/toc.xml").unwrap(), b"another");
+        std::fs::write(dir.join("controllerconfig/toc.xml"), "theirs").unwrap();
+        assert_eq!(addon_folders_in(Some(&dir)), ["User/Addons/Another", "User/Addons/controllerconfig"], "once");
+        assert_eq!(read_addon_file_in(Some(&dir), toc).unwrap(), b"theirs");
+        assert!(read_addon_file_in(Some(&dir), "ControllerConfig/ControllerConfig.lua").is_none(), "never of both");
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

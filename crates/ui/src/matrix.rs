@@ -593,6 +593,12 @@ impl MatrixData {
         (x - client.left, y - client.top)
     }
 
+    /// The nodes' boxes on the screen.
+    pub(crate) fn node_boxes(&self, client: Rect) -> impl Iterator<Item = Rect> + '_ {
+        let transform = self.transform(client);
+        self.nodes.iter().map(move |n| around(transform.apply(hex_centre(n.hex)), (SIDE * self.zoom, HALF_HEIGHT * self.zoom)))
+    }
+
     /// The node whose button the mouse is on at a point of the client area (`FUN_1400c3f20`): in the button's box, on a
     /// part of its picture with more than a quarter of the alpha. We take the hex for the picture.
     fn button_at(&self, client: Rect, at: (f32, f32)) -> Option<usize> {

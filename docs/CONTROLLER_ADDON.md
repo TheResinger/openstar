@@ -18,6 +18,8 @@ then the event `OpenstarControllerChanged` comes. Until then the `Get` functions
 change: draw the window again on the event. It comes as well when the player edits the file, when a controller is plugged in
 or pulled out, and when the player goes from the controller to the mouse or back.
 
+The addon `ControllerConfig`, in `crates/client/addons/ControllerConfig` and built into the client, uses all of the library.
+
 ## Functions
 
 | Function | Gives |
@@ -25,18 +27,19 @@ or pulled out, and when the player goes from the controller to the mouse or back
 | `GetSettings()` | Every setting by its name: `{ enabled = true, trigger_point = 0.35, ... }` |
 | `GetSettingInfo()` | A list, in the order to show them: `strName`, `strType` (`"boolean"`, `"number"`, `"choice"`), `default`, for a number `nMin` and `nMax`, for a choice `arChoices` |
 | `SetSetting(strName, value)` | Whether it was taken. A number outside its bounds is brought within them; an unknown name or a value of another type is refused |
-| `GetBindings()` | A list: `strAction`, `strButtons` (`"RT"`, `"LT+Up"`), `arSprites` (a picture for each button). An action without buttons is not in it |
+| `GetBindings()` | A list: `strAction`, `strButtons` (`"RT"`, `"LB+Up"`), `arSprites` (a picture for each button). An action without buttons is not in it |
 | `GetActions()` | What can be bound: `strAction`, `strActionLocalized` (the name to show), `idCategory` (of `GameLib.GetInputActionCategories()`; 0 for cursor mode), `nDisplayIndex` |
 | `SetBinding(strAction, strButtons)` | Whether it was taken, and the action that had these buttons and is now without, or nil. `""` leaves the action without buttons |
 | `ResetToDefaults()` | Everything as it was at first, the bindings too. The player's comments in the file go with it, so ask first |
 | `StartCapture()`, `StopCapture()` | See below |
-| `GetSprites(strButtons[, strFamily])` | The pictures of `"A"` or `"LT+Up"`, or of `"LT"` alone; for the controller in use, or for `"xbox"`, `"playstation"` or `"steamdeck"`. nil for buttons there are none of |
+| `GetSprites(strButtons[, strFamily])` | The pictures of `"A"` or `"LB+Up"`, or of `"LB"` alone; for the controller in use, or for `"xbox"`, `"playstation"` or `"steamdeck"`. nil for buttons there are none of |
+| `SetCrosshair(fX, fY)` | Nothing. Tells the client where the addon shows a crosshair; see below |
 | `GetFamily()` | Whose buttons are shown: one of those three |
 | `IsActive()` | Whether the controller was used last, not the keyboard or mouse |
 | `IsConnected()` | Whether there is a controller |
 
-The buttons are `A B X Y LB RB RT L3 R3 View Menu Up Down Left Right`, each also with `LT+` before it. They go by the Xbox names
-for every controller, so PlayStation's Cross is `A`. LT by itself cannot be bound.
+The buttons are `A B X Y RB LT RT L3 R3 View Menu Up Down Left Right`, each also with `LB+` before it. They go by the Xbox names
+for every controller, so PlayStation's Cross is `A`. LB by itself cannot be bound.
 
 ## Pictures
 
@@ -61,9 +64,15 @@ function Addon:OnCaptured(strButtons)               -- OpenstarControllerCapture
 end
 ```
 
-`StartCapture` waits for the button that clicked to be let go, then for the next one, alone or with LT held. While it waits the
+`StartCapture` waits for the button that clicked to be let go, then for the next one, alone or with LB held. While it waits the
 game hears nothing of the controller, so B can be bound and does not close the window. It gives up after 10 seconds, and then
 `strButtons` is nil. `StopCapture` ends it without an event: call it when the window closes or the player cancels with the mouse.
+
+## A crosshair
+
+The client draws no crosshair, but it can target the unit under one that an addon draws. `SetCrosshair(0.5, 0.45)` says where it
+is, as shares of the screen's width and height. Call it again when it moves, and with no arguments when it is hidden. What the
+client does with it is the player's setting `crosshair_target`. There is one crosshair: the last call counts.
 
 ## Events
 
@@ -91,3 +100,4 @@ Apollo.RegisterEventHandler("OpenstarControllerCaptured", "OnCaptured", self)   
 | `target_cone` | The cone targets are picked in, degrees across |
 | `target_range` | How far it reaches, metres |
 | `auto_target` | An attack with no target takes the enemy in the cone |
+| `crosshair_target` | The unit under the crosshair: `off`, `button` (the best-enemy button and attacks take it) or `auto` (it is targeted once the crosshair rests on it) |

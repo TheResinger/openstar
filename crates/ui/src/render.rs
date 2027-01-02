@@ -63,6 +63,7 @@ impl WindowTree {
         let depth = out.depth();
         out.new_layer();
         self.draw_tooltip(res, out);
+        draw_pad_keys(res, out);
         out.new_layer();
         self.draw_drag(res, out);
         out.set_depth(depth);
@@ -280,7 +281,17 @@ impl WindowTree {
                 let (x, y) = w.text_margin;
                 text_rect = text_rect.inset(x, y, x, y);
             }
-            draw_text(res, &[(text, &style)], text_rect, w.flags, opacity, &client_clip, out);
+            match res.fonts.symbol_sprites(text) {
+                Some(sprites) => {
+                    let rects = pad_text_rects(text_rect, w.flags, sprites.len());
+                    let clip = self.pad_clip(id);
+                    let pictures = sprites.into_iter().zip(rects).collect();
+                    out.pad_keys.push(PadKey { pictures, color: Color::WHITE, opacity, clip });
+                }
+                None => {
+                    draw_text(res, &[(text, &style)], text_rect, w.flags, opacity, &client_clip, out);
+                }
+            }
         }
 
         // 6. Children.
@@ -289,6 +300,20 @@ impl WindowTree {
             self.draw_window(c, res, out, if relative { client_clip } else { own_clip }, opacity);
         }
         out.set_depth(outer_depth);
+    }
+
+    /// What the button pictures in place of window `id`'s text are clipped to: the lists around it that scroll, as the box of
+    /// the key is too small for them.
+    fn pad_clip(&self, id: WindowId) -> Rect {
+        let mut clip = self.screen;
+        let mut at = Some(id);
+        while let Some(w) = at.and_then(|id| self.get(id)) {
+            if w.vbar.range > 0 || w.hbar.range > 0 {
+                clip = clip.intersect(&w.rect);
+            }
+            at = w.parent();
+        }
+        clip
     }
 
     /// A costume window's model (`FUN_1404f6590`): its texture, as big as the client rect, white at the window's
@@ -853,7 +878,8 @@ fn draw_shortcut_hotkey(w: &Window, res: &mut UiResources, opacity: f32, t: f32,
     let Some((line, style)) = shortcut_label(w, res) else { return };
     if let Some(sprites) = &w.shortcut_pad {
         // The form lays a shadow over the button's lower part, in a layer of its own, so this waits for the form's end.
-        out.pad_keys.push(PadKey { sprites: sprites.clone(), line, color: style.color, opacity, clip: *clip });
+        let pictures = sprites.iter().cloned().zip(pad_rects(line, sprites.len())).collect();
+        out.pad_keys.push(PadKey { pictures, color: style.color, opacity, clip: *clip });
         return;
     }
     let runs = [(w.shortcut_hotkey.as_str(), &style)];
@@ -877,11 +903,35 @@ fn draw_pad_keys(res: &UiResources, out: &mut DrawList) {
     let depth = out.depth();
     out.new_layer();
     for key in std::mem::take(&mut out.pad_keys) {
-        for (name, at) in key.sprites.iter().zip(pad_rects(key.line, key.sprites.len())) {
-            draw_sprite(res, name, at, key.color, key.opacity, 0.0, None, &key.clip, out);
+        for (name, at) in &key.pictures {
+            draw_sprite(res, name, *at, key.color, key.opacity, 0.0, None, &key.clip, out);
         }
     }
     out.set_depth(depth);
+}
+
+/// Where the pictures of `n` controller buttons go in place of a text in `rect`, which is often a box for one letter: as
+/// large as can be read, over the box's edges where it is smaller.
+///
+/// **DELIBERATE DEVIATION**: the client has no controllers (`docs/CONTROLLER.md`).
+fn pad_text_rects(rect: Rect, flags: TextFlags, n: usize) -> Vec<Rect> {
+    // Two are smaller, and one above the other in a box too narrow for them, as what has a key often stands beside another.
+    let side: f32 = if n > 1 { 32.0 } else { 36.0 };
+    // The pictures have a margin of their own.
+    let step = (side * 0.85).round();
+    let more = step * n.saturating_sub(1) as f32;
+    if more > 0.0 && rect.width() < side + more {
+        let left = ((rect.left + rect.right - side) * 0.5).round();
+        // The first where one alone would be, so that it clears what is above the box.
+        let top = ((rect.top + rect.bottom - side) * 0.5).round();
+        return (0..n).map(|i| top + step * i as f32).map(|y| Rect::new(left, y, left + side, y + side)).collect();
+    }
+    let (spare_x, spare_y) = (rect.width() - side - more, rect.height() - side);
+    // What does not fit goes over both edges alike.
+    let left = if flags.center || spare_x < 0.0 { spare_x * 0.5 } else if flags.right { spare_x } else { 0.0 };
+    let top = if flags.vcenter || spare_y < 0.0 { spare_y * 0.5 } else if flags.bottom { spare_y } else { 0.0 };
+    let (left, top) = ((rect.left + left).round(), (rect.top + top).round());
+    (0..n).map(|i| left + step * i as f32).map(|x| Rect::new(x, top, x + side, top + side)).collect()
 }
 
 /// Where the pictures of `n` controller buttons go: side by side in the middle of the key's `line`, higher than it and up
@@ -1502,6 +1552,20 @@ mod tests {
         assert_eq!(shake(None, 5.0), 0.0);
         assert_eq!([5.0, 5.02, 5.04].map(|now| shake(Some(5.0), now)), [-2.0, 2.0, -2.0]);
         assert_eq!([4.9, 5.25, 9.0].map(|now| shake(Some(5.0), now)), [0.0; 3]);
+    }
+
+    #[test]
+    fn a_controllers_buttons_go_over_the_box_of_a_key() {
+        let flags = TextFlags { center: true, vcenter: true, ..Default::default() };
+        // The loot prompt's box.
+        let key = Rect::new(100.0, 50.0, 119.0, 68.0);
+        assert_eq!(pad_text_rects(key, flags, 1), [Rect::new(92.0, 41.0, 128.0, 77.0)]);
+        let two = pad_text_rects(key, flags, 2);
+        assert_eq!(two, [Rect::new(94.0, 43.0, 126.0, 75.0), Rect::new(94.0, 70.0, 126.0, 102.0)], "above each other");
+        // With room it goes where the text would.
+        let row = Rect::new(0.0, 0.0, 200.0, 40.0);
+        assert_eq!(pad_text_rects(row, TextFlags::default(), 1), [Rect::new(0.0, 0.0, 36.0, 36.0)]);
+        assert_eq!(pad_text_rects(row, TextFlags::default(), 2)[1], Rect::new(27.0, 0.0, 59.0, 32.0));
     }
 
     #[test]

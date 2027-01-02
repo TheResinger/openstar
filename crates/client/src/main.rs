@@ -10,6 +10,7 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
 mod backdrop;
+mod builtin_addon;
 mod camera_shake;
 mod cast_anim;
 mod charscreen;
@@ -309,6 +310,7 @@ struct App {
     world_input: world_input::WorldInput,
     controller: controller::Controller,
     pad_cursor: controller::Cursor,
+    crosshair: controller::Crosshair,
     /// Where the system last had its own cursor while the controller's was another ([`DRAWS_CURSOR`]).
     mouse_at: Option<winit::dpi::PhysicalPosition<f64>>,
     /// The finger on a touch screen that is the mouse.
@@ -417,6 +419,7 @@ impl App {
             world_input: world_input::WorldInput::new(),
             controller: controller::Controller::new(),
             pad_cursor: controller::Cursor::default(),
+            crosshair: controller::Crosshair::default(),
             mouse_at: None,
             finger: None,
             pad_at: std::time::Instant::now(),
@@ -927,6 +930,9 @@ impl App {
         for press in frame.presses {
             self.pad_press(press, cursor);
         }
+        if cursor && !held {
+            self.step_cursor(frame.cursor != glam::Vec2::ZERO, dt);
+        }
     }
 
     /// A window event to what is to have it: the system's, or one made for a controller in cursor mode.
@@ -1024,16 +1030,8 @@ impl App {
         let slow = if self.lua.over_control() { self.controller.settings.cursor_slow } else { 1.0 };
         let now = self.lua.mouse().map(|(x, y)| (x as f64, y as f64));
         let step = way * size.height as f32 * slow * dt;
-        if let Some((x, y)) = self.pad_cursor.go(now, step, (size.width as f64, size.height as f64)) {
-            let position = winit::dpi::PhysicalPosition::new(x, y);
-            // The system's cursor goes along, but not out of another program's hands. Its own report comes a frame late,
-            // so the move is told here as well.
-            if !DRAWS_CURSOR && window.has_focus() && !self.controller.scripted() {
-                if let Err(e) = window.set_cursor_position(position) {
-                    log::debug!(target: "input", "cursor: {e}");
-                }
-            }
-            self.input_event(&WindowEvent::CursorMoved { device_id: winit::event::DeviceId::dummy(), position });
+        if let Some(to) = self.pad_cursor.go(now, step, (size.width as f64, size.height as f64)) {
+            self.put_cursor(to);
         }
         let notches = self.pad_cursor.turn(wheel * dt);
         for _ in 0..notches.abs() {
@@ -1043,6 +1041,34 @@ impl App {
                 phase: winit::event::TouchPhase::Moved,
             });
         }
+    }
+
+    /// The cursor is at `to` now, in the window's pixels.
+    fn put_cursor(&mut self, to: (f64, f64)) {
+        let Some(window) = &self.window else { return };
+        let position = winit::dpi::PhysicalPosition::new(to.0, to.1);
+        // The system's cursor goes along, but not out of another program's hands. Its own report comes a frame late,
+        // so the move is told here as well.
+        if !DRAWS_CURSOR && window.has_focus() && !self.controller.scripted() {
+            if let Err(e) = window.set_cursor_position(position) {
+                log::debug!(target: "input", "cursor: {e}");
+            }
+        }
+        self.input_event(&WindowEvent::CursorMoved { device_id: winit::event::DeviceId::dummy(), position });
+    }
+
+    /// Cursor mode's D-pad: to the next control the way it is held. `moved`: the stick moves the cursor.
+    fn step_cursor(&mut self, moved: bool, dt: f32) {
+        self.lua.follow_panes(moved);
+        let Some(way) = self.pad_cursor.step(dt) else { return };
+        let Some(size) = self.window.as_ref().map(|w| w.inner_size()) else { return };
+        let (width, height) = (size.width as f32, size.height as f32);
+        let Some((x, y)) = self.lua.step(way, self.lua.mouse().unwrap_or((width / 2.0, height / 2.0))) else { return };
+        let within = |v: f32, size: f32| f64::from(v.round().clamp(0.0, (size - 1.0).max(0.0)));
+        let to = (within(x, width), within(y, height));
+        self.pad_cursor.put(to);
+        self.put_cursor(to);
+        log::debug!(target: "input", "cursor: {way:?} to {to:?} on {}", self.lua.under_mouse());
     }
 
     /// The system's cursor did something while the controller's is the one in use, which is another ([`DRAWS_CURSOR`]).
@@ -1061,7 +1087,11 @@ impl App {
     /// A button of the controller going down or up, in cursor mode or not.
     fn pad_press(&mut self, press: controller::Press, cursor: bool) {
         log::debug!(target: "input", "{:?} {}: {}", press.button, if press.down { "down" } else { "up" }, press.action);
-        let escape = press.action.eq_ignore_ascii_case("Escape");
+        if let Some(way) = controller::cursor_step(&press.action) {
+            return self.pad_cursor.hold(way, press.down);
+        }
+        let main_menu = press.action.eq_ignore_ascii_case(controller::MAIN_MENU);
+        let escape = main_menu || press.action.eq_ignore_ascii_case("Escape");
         let button = match press.action.as_str() {
             controller::CURSOR_LEFT => Some(winit::event::MouseButton::Left),
             controller::CURSOR_RIGHT => Some(winit::event::MouseButton::Right),
@@ -1117,6 +1147,15 @@ impl App {
         let armed = !cursor && game.units.ground_reticle().is_some();
         if armed && press.button == controller::Button::A {
             game.units.reticle_clicked();
+            return;
+        }
+        if main_menu {
+            // Escape's press, and no release: that would close the menu again.
+            let Some(ev) = input.press_action("Escape") else { return };
+            input.release_action(ev);
+            if !session.escape_cinematic(true) && !session.is_locked() {
+                self.lua.main_menu();
+            }
             return;
         }
         let action = if armed && press.button == controller::Button::B { "Escape" } else { &press.action };
@@ -1192,6 +1231,31 @@ impl App {
                         log::debug!(target: "targeting", "under the mouse: {over} ({key})");
                     }
                     game.units.set_mouse_over(over);
+                    // The unit under a controller's crosshair, where an addon shows one.
+                    let pad = &self.controller.settings;
+                    let plays = self.controller.active() && !self.pad_cursor.on && !self.lua.covers_world();
+                    let wanted = plays && session.overlay().interface >= 1.0 && pad.crosshair_target != controller::CrosshairTarget::Off;
+                    let now = std::time::Instant::now();
+                    let over = game.units.crosshair().filter(|_| wanted).map_or(0, |at| {
+                        let keep = |u| game.units.pickable(u) && game.units.tab_candidate(u, openstar_lua::targeting::ANYONE);
+                        let was = game.units.crosshair_over();
+                        let over = session.unit_at_crosshair(at, (size.width, size.height), pad.cone.range, was, &bounds, &keep);
+                        self.crosshair.stays_on(over, now)
+                    });
+                    if over != game.units.crosshair_over() {
+                        log::debug!(target: "targeting", "under the crosshair: {over}");
+                    }
+                    game.units.set_crosshair_over(over);
+                    let rests = self.crosshair.rests_on(over, now);
+                    if let Some(id) = rests.filter(|_| pad.crosshair_target == controller::CrosshairTarget::Auto) {
+                        // In a fight the friends who run through the view do not take the enemy's place.
+                        let fights = game.units.player().and_then(|p| game.units.get(p).map(|u| u.in_combat)).unwrap_or(false);
+                        let enemies = openstar_lua::targeting::TabFilter { friendly: false, ..openstar_lua::targeting::ANYONE };
+                        let meant = !fights || game.units.tab_candidate(id, enemies);
+                        if meant && id != game.units.player_target() && game.units.ground_reticle().is_none() {
+                            game.units.target_unit(id);
+                        }
+                    }
                     if let Some(scene) = gfx.scene_mut() {
                         session.mark_unit(&game.units, self.lua.mouse_over_window(), scene);
                     }
@@ -2811,6 +2875,12 @@ fn pad_action(
             return;
         }
         Some(TargetAction::Nearest(filter)) => {
+            // The one under the crosshair, whoever it is, for the button that is to give an enemy.
+            let over = units.crosshair_over();
+            if over != 0 && (filter.hostile || units.tab_candidate(over, filter)) {
+                units.target_unit(over);
+                return;
+            }
             let list = in_sight(filter);
             let nearest = || {
                 let near = list.iter().filter(|u| u.distance <= settings.cone.range);
@@ -2827,7 +2897,9 @@ fn pad_action(
         // Not the neutral ones: a press is not to start a fight with them.
         let hostile = TabFilter { hostile: true, neutral: false, friendly: false };
         let range = if reach > 0.0 { reach.min(settings.cone.range) } else { settings.cone.range };
-        if let Some(id) = (Cone { range, ..settings.cone }).best(&in_sight(hostile)) {
+        let list = in_sight(hostile);
+        let under_crosshair = list.iter().find(|u| u.id == units.crosshair_over() && u.distance <= range).map(|u| u.id);
+        if let Some(id) = under_crosshair.or_else(|| (Cone { range, ..settings.cone }).best(&list)) {
             units.target_unit(id);
         }
     }

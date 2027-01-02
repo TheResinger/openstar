@@ -398,7 +398,14 @@ pub struct Fonts {
     /// See [`set_scale`](Self::set_scale).
     scale: f32,
     /// See [`set_symbol`](Self::set_symbol).
-    symbols: HashMap<char, (&'static str, char)>,
+    symbols: HashMap<char, Symbol>,
+}
+
+/// A character drawn as one of another font, and the sprite of the same ([`Fonts::set_symbol`]).
+struct Symbol {
+    file: &'static str,
+    theirs: char,
+    sprite: String,
 }
 
 /// A layout kept by [`Fonts::layout_text`], and what it is of.
@@ -433,11 +440,20 @@ impl Fonts {
         }
     }
 
-    /// Draw `ch`, in whatever font, as the character `theirs` of the font file `file`.
+    /// Draw `ch`, in whatever font, as the character `theirs` of the font file `file`, and as `sprite` where a window's text
+    /// is nothing but such characters.
     ///
     /// **DELIBERATE DEVIATION**: for the buttons of a controller, which the client does not know (`docs/CONTROLLER.md`).
-    pub fn set_symbol(&mut self, ch: char, file: &'static str, theirs: char) {
-        self.symbols.insert(ch, (file, theirs));
+    pub fn set_symbol(&mut self, ch: char, file: &'static str, theirs: char, sprite: String) {
+        self.symbols.insert(ch, Symbol { file, theirs, sprite });
+    }
+
+    /// The sprites of `text`, if it is nothing but symbols.
+    pub(crate) fn symbol_sprites(&self, text: &str) -> Option<Vec<String>> {
+        let text = text.trim();
+        // They are private characters, which hardly any text begins with.
+        text.chars().next().filter(|&c| c >= '\u{e000}')?;
+        text.chars().map(|c| self.symbols.get(&c).map(|s| s.sprite.clone())).collect()
     }
 
     /// Draw the glyphs `scale` times as large, for a UI whose units are that many pixels: they are then as sharp as at
@@ -488,7 +504,7 @@ impl Fonts {
     }
 
     fn glyph(&mut self, face: u16, def: &FontDef, ch: char) -> Option<GlyphEntry> {
-        if let Some(&(file, theirs)) = self.symbols.get(&ch) {
+        if let Some(&Symbol { file, theirs, .. }) = self.symbols.get(&ch) {
             let face = self.face_of(file)?;
             let larger = FontDef { size: def.size * SYMBOL_SIZE, ..def.clone() };
             let mut glyph = self.glyph_of(face, &larger, theirs, false)?;

@@ -1187,6 +1187,16 @@ impl WindowTree {
         closed
     }
 
+    /// Whether there is a window for [`Self::close_escapable`] to close.
+    pub fn shows_escapable(&self) -> bool {
+        self.strata_roots().flatten().any(|&root| self.shows_escapable_in(root))
+    }
+
+    fn shows_escapable_in(&self, id: WindowId) -> bool {
+        let shown = self.get(id).filter(|w| w.shown);
+        shown.is_some_and(|w| w.escapable || w.children().iter().any(|&child| self.shows_escapable_in(child)))
+    }
+
     fn close_escapable_in(&mut self, id: WindowId) -> bool {
         let Some(w) = self.get(id).filter(|w| w.shown) else { return false };
         let (children, escapable) = (w.children().to_vec(), w.escapable);
@@ -2027,13 +2037,13 @@ mod tests {
         tree.take_events();
         tree.interrupt(a, true);
         assert!(tree.interrupts());
-        assert!(tree.close_escapable());
+        assert!(tree.shows_escapable() && tree.close_escapable());
         assert!(!tree.interrupts(), "a closed window wants the mouse no more");
         let closed: Vec<_> = names(&mut tree).into_iter().filter(|(e, _)| e == "WindowClosed").map(|(_, n)| n).collect();
         // The hidden one stays as it was and raises nothing; the root, not escapable, stays shown.
         assert_eq!(closed, ["A", "Deco"]);
         assert!(!tree.get(a).unwrap().shown && tree.get(root).unwrap().shown);
-        assert!(!tree.close_escapable());
+        assert!(!tree.shows_escapable() && !tree.close_escapable());
     }
 
     #[test]

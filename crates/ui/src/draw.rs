@@ -173,12 +173,11 @@ pub struct DrawList {
     scale: Option<f32>,
 }
 
-/// The pictures of a controller's buttons on an ActionBarButton, drawn when the whole form is.
+/// The pictures of a controller's buttons in place of a key, drawn when the whole form is.
 #[derive(Debug, Clone)]
 pub(crate) struct PadKey {
-    pub sprites: Arc<[String]>,
-    /// The line the button's key goes in.
-    pub line: Rect,
+    /// Each picture and where it goes.
+    pub pictures: Vec<(String, Rect)>,
     pub color: crate::color::Color,
     pub opacity: f32,
     pub clip: Rect,

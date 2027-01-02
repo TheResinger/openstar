@@ -1,7 +1,8 @@
 //! The names and pictures of a controller's buttons, by the kind of controller (`docs/CONTROLLER.md`).
 //!
 //! **DELIBERATE DEVIATION**: the game has neither. The pictures and fonts are Kenney's "Input Prompts" (CC0,
-//! `assets/controller/LICENSE.txt`), the pictures made 32 pixels wide.
+//! `assets/controller/LICENSE.txt`), the pictures made 32 pixels wide and their
+//! letters, which were holes, filled in dark.
 
 use openstar_lua::openstar_ui::UiResources;
 
@@ -110,9 +111,9 @@ pub fn load(res: &mut UiResources) {
     if let Err(e) = res.sprites.load_sheet_with(SHEET, &xml, &res.colors, &str::to_owned) {
         log::warn!(target: "ui", "controller pictures: {e}");
     }
-    for (family, (font, _, theirs)) in FONTS.iter().enumerate() {
-        for (button, &ch) in ORDER.iter().zip(theirs) {
-            res.fonts.set_symbol(symbol(family, *button as usize), font, ch);
+    for (family, (font, _, theirs)) in [Family::Xbox, Family::PlayStation, Family::SteamDeck].into_iter().zip(FONTS) {
+        for (button, ch) in ORDER.into_iter().zip(theirs) {
+            res.fonts.set_symbol(family.symbol(button), font, ch, family.sprite(crate::controller::button_name(button)));
         }
     }
 }

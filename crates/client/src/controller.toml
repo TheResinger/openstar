@@ -22,23 +22,26 @@ target_cone = 70          # the cone targets are picked in, degrees across
 target_range = 40         # how far it reaches, metres
 auto_target = true        # an attack with no target takes the enemy in the cone
 
-# Action = button. Buttons: A B X Y LB RB RT L3 R3 View Menu Up Down Left Right, each also with "LT+" before it.
-# CursorMode turns the cursor for windows on and off. While it is on, A and X are the mouse's buttons and B is Escape.
+crosshair_target = "button"  # the unit under the crosshair: off, button (R3 and attacks take it), or auto (it is targeted at once)
+
+# Action = button. Buttons: A B X Y RB LT RT L3 R3 View Menu Up Down Left Right, each also with "LB+" before it.
+# CursorMode turns the cursor for windows on and off. While it is on, A and X are the mouse's buttons, B is Escape and the
+# D-pad goes from button to button.
 # "" leaves an action without one. Any action of the game's Keybind window can be added by its internal name.
 [bindings]
-LimitedActionSet1 = "RT"
-LimitedActionSet2 = "RB"
-LimitedActionSet3 = "LB"
+LimitedActionSet1 = "LT"
+LimitedActionSet2 = "RT"
+LimitedActionSet3 = "RB"
 LimitedActionSet4 = "Y"
-LimitedActionSet5 = "LT+RT"
-LimitedActionSet6 = "LT+RB"
-LimitedActionSet7 = "LT+LB"
-LimitedActionSet8 = "LT+Y"
-CastInnateAbility = "LT+X"
-CastGadgetAbility = "LT+A"
-UsePotion = "LT+B"
-CastPathAbility = "LT+Left"
-CastObjectiveAbility = "LT+Right"
+LimitedActionSet5 = "LB+LT"
+LimitedActionSet6 = "LB+RT"
+LimitedActionSet7 = "LB+RB"
+LimitedActionSet8 = "LB+Y"
+CastInnateAbility = "LB+X"
+CastGadgetAbility = "LB+A"
+UsePotion = "LB+B"
+CastPathAbility = "LB+Left"
+CastObjectiveAbility = "LB+Right"
 Interact = "X"
 Jump = "A"
 DirectionalDash = "B"
@@ -48,11 +51,12 @@ TargetPreviousEnemy = "Left"
 TargetNextFriend = "Up"
 TargetNearestEnemy = "R3"
 VacuumLoot = "Down"
-Mount = "LT+Up"
-Communicator = "LT+Down"
-CameraIn = "LT+L3"
-CameraOut = "LT+R3"
-Escape = "Menu"
+Mount = "LB+Up"
+Communicator = "LB+Down"
+CameraIn = "LB+L3"
+CameraOut = "LB+R3"
+Options = "Menu"           # cancels as Escape does, and with nothing to cancel opens the main menu
+Escape = ""                # the same, but opens the system menu
 CursorMode = "View"
-Inventory = "LT+Menu"
-WorldMap = "LT+View"
+Inventory = "LB+Menu"
+WorldMap = "LB+View"
