@@ -196,6 +196,9 @@ pub(crate) fn register_ingame_libs(
     if let Err(e) = runtime.register(CommunicatorLib) {
         log::warn!("CommunicatorLib unavailable: {e}");
     }
+    if let Err(e) = runtime.register(openstar_lua::controller::ControllerLib) {
+        log::warn!("OpenstarControllerLib unavailable: {e}");
+    }
     if let Err(e) = runtime.register(ChatSystemLib) {
         log::warn!("ChatSystemLib unavailable: {e}");
     }

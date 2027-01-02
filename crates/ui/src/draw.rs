@@ -139,6 +139,8 @@ pub struct Depth {
 
 #[derive(Debug, Clone, Default)]
 pub struct DrawList {
+    /// What is still to be drawn over the form at hand.
+    pub(crate) pad_keys: Vec<PadKey>,
     pub quads: Vec<Quad>,
     /// The costume windows drawn, whose pictures [`TexRef::Preview`] names.
     pub previews: Vec<PreviewDraw>,
@@ -169,6 +171,17 @@ pub struct DrawList {
     grey_below: Option<(usize, f32)>,
     /// `None` for 1.
     scale: Option<f32>,
+}
+
+/// The pictures of a controller's buttons on an ActionBarButton, drawn when the whole form is.
+#[derive(Debug, Clone)]
+pub(crate) struct PadKey {
+    pub sprites: Arc<[String]>,
+    /// The line the button's key goes in.
+    pub line: Rect,
+    pub color: crate::color::Color,
+    pub opacity: f32,
+    pub clip: Rect,
 }
 
 impl DrawList {

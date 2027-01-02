@@ -48,7 +48,7 @@ use openstar_lua::combat_floater::Floaters;
 use openstar_lua::stage::{actor_arg, Stage, StageHost};
 use openstar_lua::floater::{FloaterLayer, FloaterStage};
 use openstar_lua::{
-    ActorLooks, AddonStatus, CVar, ConsoleVariables, FrameSample, GameInfo, KeyMods, LoginForm, LoginRequest, LuaRuntime, Placing,
+    ActorLooks, AddonStatus, CVar, ConsoleVariables, FrameSample, GameInfo, KeyMods, LoginForm, LoginRequest, LoginState, LuaRuntime, Placing,
     PreGameLib, PreGameRequest, RealmSelect, RealmSelectRequest, RealmSelectScreenLib, SoundLib, SoundRequest, Units,
     WorldView,
 };
@@ -165,6 +165,9 @@ impl UiFiles for VfsFiles {
 /// A UI file by its data path: from the archives, or from the user's `Addons` folder for a user addon's path
 /// ([`crate::user_data::USER_ADDONS`]).
 pub(crate) fn read_ui_file(fs: &FileSystem, path: &str) -> Option<Vec<u8>> {
+    if let Some(picture) = crate::pad_glyphs::file(path) {
+        return Some(picture.to_vec());
+    }
     if let Some(rel) = crate::user_data::user_addon_path(path) {
         return crate::user_data::read_user_addon_file(rel);
     }
@@ -205,6 +208,7 @@ pub(crate) fn load_ui_resources(fs: &Arc<FileSystem>, log_line: &mut dyn FnMut(S
         }
         read_ui_file(&font_fs, &format!("UI/Fonts/{file}"))
     });
+    crate::pad_glyphs::load(&mut res);
     match load_strings(fs) {
         Ok((strings, texts)) => {
             res.strings = strings;
@@ -1051,23 +1055,9 @@ impl LuaHost {
             }
             return true;
         }
-        // Escape is the screen's before it is its windows' (`FUN_140037000`, `FUN_140045990`, `FUN_140020e30`).
-        if is_escape_press(event) {
-            match self.screen {
-                Screen::Login => {
-                    self.login_form(LoginForm::escape);
-                    return true;
-                }
-                Screen::RealmSelect => {
-                    self.fire("RealmBack", ());
-                    return true;
-                }
-                Screen::Character => {
-                    self.fire("CharacterBack", ());
-                    return true;
-                }
-                _ => {}
-            }
+        // Escape is the screen's before it is its windows'.
+        if is_escape_press(event) && self.screen_escape() {
+            return true;
         }
         // In the world Escape is the game's (`InputAction.tbl` 7, [`LuaHost::escape`]) unless an edit box has the
         // focus.
@@ -1103,6 +1093,59 @@ impl LuaHost {
                 options.open();
             }
         }
+    }
+
+    /// Escape from a controller, which no window event brings: to what has it before the world does ([`Self::window_event`]).
+    /// Whether anything did.
+    pub fn pad_escape(&mut self) -> bool {
+        if let Some(options) = self.options.as_ref().filter(|o| o.visible()) {
+            options.system_key_down(27);
+        } else if let Some(store) = self.store.as_ref().filter(|s| s.visible()) {
+            store.system_key_down(27);
+        } else if self.error.is_some() {
+            self.actions.borrow_mut().push(PreGameAction::LeaveError);
+        } else if self.screen == Screen::Login && self.login_form(|form, _| Ok(form.state())) == Some(LoginState::Idle) {
+            // With nothing to cancel Escape closes the game here, which is too much for B. There is a button for it.
+        } else if !self.screen_escape() {
+            let mut tree = self.tree.borrow_mut();
+            return (self.screen != Screen::InGame || tree.edit_focused()) && tree.key_down(Key::Escape);
+        }
+        true
+    }
+
+    /// Escape as a PreGame screen takes it (`FUN_140037000`, `FUN_140045990`, `FUN_140020e30`). Whether there is one.
+    fn screen_escape(&mut self) -> bool {
+        match self.screen {
+            Screen::Login => {
+                self.login_form(LoginForm::escape);
+            }
+            Screen::RealmSelect => self.fire("RealmBack", ()),
+            Screen::Character => self.fire("CharacterBack", ()),
+            _ => return false,
+        }
+        true
+    }
+
+    /// Where the mouse is in the window (pixels), `None` outside it.
+    pub fn mouse(&self) -> Option<(f32, f32)> {
+        self.mouse
+    }
+
+    /// The windows that have the mouse: the Options screen's or the store's while one is open.
+    fn mouse_tree(&self) -> &Rc<RefCell<WindowTree>> {
+        let options = self.options.as_ref().filter(|o| o.visible()).map(|o| &o.tree);
+        options.or_else(|| self.store.as_ref().filter(|s| s.visible()).map(|s| &s.tree)).unwrap_or(&self.tree)
+    }
+
+    /// Whether the mouse is over something to click or type in ([`WindowTree::over_control`]).
+    pub fn over_control(&self) -> bool {
+        self.mouse_tree().borrow().over_control()
+    }
+
+    /// The name of the window under the mouse, for the log.
+    pub fn under_mouse(&self) -> String {
+        let tree = self.mouse_tree().borrow();
+        tree.hover().and_then(|h| tree.get(h)).map_or("no window".into(), |w| w.name.clone())
     }
 
     /// Keep the settings layers in step with the session `id` names (its account, realm and character), and return

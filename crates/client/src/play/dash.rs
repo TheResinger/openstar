@@ -5,6 +5,7 @@ use openstar_lua::input_dispatch::ActionEvent;
 use openstar_lua::openstar_rules::dash::{Asked, Dash, Direction, Frame, Kind, MoveKeys};
 use openstar_lua::Units;
 
+use super::pad::eight_ways;
 use super::{
     WorldSession, ACTION_MOUSE_LOOK, ACTION_MOUSE_TURN, ACTION_MOVE_BACKWARD, ACTION_MOVE_FORWARD,
     ACTION_STRAFE_LEFT, ACTION_STRAFE_RIGHT, ACTION_TURN_LEFT, ACTION_TURN_RIGHT,
@@ -110,11 +111,12 @@ impl WorldSession {
         let down = |id| input.is_action_down(id);
         let mouse_turn = down(ACTION_MOUSE_TURN);
         let strafe = self.turn_keys_strafe(Some(units), mouse_turn);
+        let (ahead, side) = eight_ways(self.pad.go);
         let keys = MoveKeys {
-            forward: down(ACTION_MOVE_FORWARD) || self.autorun || (mouse_turn && down(ACTION_MOUSE_LOOK) && !self.auto_looks),
-            backward: down(ACTION_MOVE_BACKWARD),
-            left: down(ACTION_STRAFE_LEFT) || (strafe && down(ACTION_TURN_LEFT)),
-            right: down(ACTION_STRAFE_RIGHT) || (strafe && down(ACTION_TURN_RIGHT)),
+            forward: ahead > 0 || down(ACTION_MOVE_FORWARD) || self.autorun || (mouse_turn && down(ACTION_MOUSE_LOOK) && !self.auto_looks),
+            backward: ahead < 0 || down(ACTION_MOVE_BACKWARD),
+            left: side < 0 || down(ACTION_STRAFE_LEFT) || (strafe && down(ACTION_TURN_LEFT)),
+            right: side > 0 || down(ACTION_STRAFE_RIGHT) || (strafe && down(ACTION_TURN_RIGHT)),
         };
         let (double_tap, back) = (self.settings.double_tap_to_dash, self.settings.dash_backward);
         let Some(asked) = Asked::by_action(ev.action, ev.double_hold(), double_tap, keys, back) else { return };

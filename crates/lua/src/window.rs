@@ -347,7 +347,7 @@ pub(crate) fn update_action_buttons(lua: &Lua) {
                 Some(u.key_bindings().button_key(action, u.auto_look()))
             })
             .unwrap_or_default();
-        (w.shortcut_hotkey, w.shortcut_mouse_key) = (key.text, key.mouse);
+        (w.shortcut_hotkey, w.shortcut_mouse_key, w.shortcut_pad) = (key.text, key.mouse, key.pad);
         let item = shortcut.as_ref().and_then(|(_, s)| s.item);
         let spell = shortcut.as_ref().and_then(|(u, s)| Some((*u, s.spell4_id.or(item.and_then(|i| i.spell4_id))?)));
         let before = w.shortcut_state.refused_at;

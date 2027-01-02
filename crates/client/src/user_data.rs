@@ -414,7 +414,7 @@ pub(crate) fn save(runtime: &LuaRuntime, info: &GameInfo) {
 }
 
 /// Whether `OPENSTAR_NO_ADDON_SAVE=1` keeps the real client's files as they are.
-fn saving_off() -> bool {
+pub(crate) fn saving_off() -> bool {
     std::env::var_os("OPENSTAR_NO_ADDON_SAVE").is_some_and(|v| v == "1")
 }
 

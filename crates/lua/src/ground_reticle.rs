@@ -81,6 +81,17 @@ impl Units {
         self.ground_reticle.set(Some(GroundReticle { of, spell4_id }));
     }
 
+    /// The reticle a button's release has just let go of is armed again, for a controller, whose buttons are held longer
+    /// than a tap (`docs/CONTROLLER.md`, a deliberate deviation).
+    pub fn keep_reticle(&self, reticle: GroundReticle) {
+        self.ground_reticle.set(Some(reticle));
+    }
+
+    /// The range (m) of the armed reticle's spell.
+    pub fn reticle_range(&self) -> Option<f32> {
+        Some(self.spells.get(self.ground_reticle.get()?.spell4_id)?.max_range)
+    }
+
     /// Whether `spell4_id` is aimed at a place on the ground.
     pub(crate) fn on_ground(&self, spell4_id: u32) -> bool {
         self.spells.get(spell4_id).is_some_and(|s| s.target_type == TARGET_TYPE_RETICLE)

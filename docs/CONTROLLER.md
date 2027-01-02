@@ -1,0 +1,185 @@
+# Controller support
+
+**Status: playing, cone targeting, ground circles, the cursor for windows, the buttons on screen and the library for a
+settings addon are built (steps 1 to 5 below), and were tried on a Steam Deck in Gaming Mode. The cross bar and what follows
+it are design.** The code is `crates/client/src/controller.rs`, `play/pad.rs` and `pad_action` in `main.rs`.
+
+The real client has no controller support. `WildStar64.exe` names no XInput or DirectInput, its input manager knows
+two devices, keyboard (1) and mouse (2) (`spec/rules/key-bindings.md` §1), and its only "Gamepad" is an AlienFX light
+type. The archives have no file named for a gamepad, Xbox or joypad either. So everything below is a **deliberate
+deviation**, designed by us, and none of it belongs in `spec/`.
+
+## Goals
+
+- Play the open world, quests, dungeons and vendors from a controller, without reaching for the mouse in combat.
+- Aim telegraphs while casting: the right thumb stays on the stick, so abilities sit on triggers and bumpers.
+- Change nothing for keyboard and mouse. With no controller connected, the client behaves as it does today.
+- Send the server nothing a keyboard player could not.
+
+Not in the first version: rumble, moving focus between windows with the D-pad, typing (the keyboard
+or the system's on-screen one), gyro, and more than one controller.
+
+## Default layout
+
+Xbox names; on a PlayStation pad the same positions. LT is a layer: held, it changes what the other buttons do.
+
+| Button | Alone | With LT |
+|---|---|---|
+| Left stick | Move | Move |
+| Right stick | Turn and look | Turn and look |
+| RT | Ability 1 | Ability 5 |
+| RB | Ability 2 | Ability 6 |
+| LB | Ability 3 | Ability 7 |
+| Y | Ability 4 | Ability 8 |
+| X | Interact | Innate ability |
+| A | Jump | Gadget |
+| B | Dash (DirectionalDash) | Potion |
+| D-pad right / left | Enemy to the right / left | Objective ability / path ability |
+| D-pad up | Next friend | Mount |
+| D-pad down | Vacuum loot | Call communicator |
+| L3 | Sprint (stays on until the stick is let go) | Zoom in |
+| R3 | Best enemy in the cone | Zoom out |
+| Menu | Escape | Inventory |
+| View | Cursor mode on / off | World map |
+
+Each entry is an existing `InputAction.tbl` action, except the layer, the sprint latch and cursor mode. Stun Breakout
+(200–203) is heard from the D-pad and from flicks of the left stick while its prompt is up.
+
+Keyboard and mouse stay live. Whichever was used last is the **active device**, which decides the key names shown and
+whether the cursor is.
+
+## Behaviour
+
+### Moving
+
+- The left stick moves the figure in any direction, relative to the camera. The legs use the nearest of the eight
+  directions the sequences have.
+- Past the dead zone, less than half tilt walks and more runs. The walk is local: `player.moveSpeed` is left alone,
+  because its 0x063B report is what the out-of-combat sprint hangs on. **To check:** that the server accepts a
+  walking pace while it has the sprint spell on the player.
+- The stick does not press MoveForward and the like through the bindings. Those are bound `Raw`, which reports double
+  taps, so a flick of the stick would dash (`player.doubleTapToDash`).
+- Pushing the stick stops autorun and the walk to a unit, as the move keys do.
+
+### Turning and the camera
+
+- Moving or in combat, the right stick turns the figure with the camera, as MouseTurn does. Standing out of combat it
+  only looks around, as MouseLook does.
+- The turn is a speed (degrees a second) scaled by frame time, with a response curve, and separate
+  sensitivities for the two axes.
+- `camera.invertMouse` is not used; the controller has its own setting.
+
+### Targeting
+
+Targets are picked in a **cone** that runs from the player the way the camera looks: 70° across and 40 m far by default. The
+client's tab order (`spec/rules/key-bindings.md` §6.10.5) stays the keyboard's. What may be a target is the client's rule
+(`Units::tab_candidate`), and the player must see it, by the sight test ground spells use.
+
+- **Best:** the nearest, with a unit at the cone's edge counting as three times as far off as one in the middle. Within 5 m
+  the cone opens to a right angle on each side, as what stands beside the player is hard to face.
+- **D-pad right and left** go to the next unit that way on the ground, and wrap round at the cone's sides. With no target in
+  the cone they take the best one.
+- **R3** takes the best one. With nothing in the cone it takes the nearest enemy in range, also behind the player.
+- **An attack pressed with no target** takes the best hostile unit in the cone first, within the ability's own range. Neutral
+  ones are left out, so that a press does not start a fight with them. Abilities that help, and ground abilities, take none.
+  `auto_target` or the game's `spell.disableAutoTargeting` turns it off.
+- Interact already picks the unit by where the player stands, not by the cursor.
+- While the controller is active and cursor mode is off, no unit counts as under the mouse.
+- Nothing bends the facing toward a target.
+
+### Ground-targeted abilities
+
+The first press arms the reticle, as now. Then:
+
+1. The circle starts at the target if there is one in range, else a fixed distance ahead of the player.
+2. The right stick moves the circle over the ground, and the camera holds still.
+3. The same button, or A, casts there. B gives it up. A and B do this whatever they are bound to.
+
+The circle is kept within the ability's range, which the client does not do with the mouse
+(`spec/rules/ground-reticle.md`). Holding the button past 200 ms cancels a keyboard cast on release; from a controller
+it must not.
+
+### Windows: cursor mode
+
+- The left stick moves the cursor, A is the left button, X the right one, the right stick is the wheel, and B is Escape.
+  Holding A drags. The other buttons, and everything with LT held, do what they do outside the mode.
+- View (`CursorMode` in the settings) turns it on and off. It also comes on when a window that wants the mouse opens, and
+  goes with the last one (`WindowTree::interrupts`). Those are the forms with `InterruptControl`, such as the bags, the
+  vendor, a dialog and the map. The client-side interactions worked with Interact (hold, tap, precision) are not among
+  them, so X stays Interact there.
+- The Options screen, the store, the error screen and the PreGame screens are always in cursor mode. Text boxes
+  still need a keyboard.
+- The cursor slows over anything to click or type in (`cursor_slow`), so small buttons can be hit.
+- In cursor mode a unit under the cursor counts as under the mouse, and a ground circle follows the cursor.
+- On the login screen B does not close the game, which Escape does there with nothing to cancel. A or B leaves the error
+  screen, and B or Menu skips a movie that Escape would.
+- On Linux the controller's cursor is one of our own, drawn into the frame, and the system's is hidden and left where it is
+  (`DRAWS_CURSOR`): a Wayland window may not move it, and Gaming Mode on the Steam Deck does not show one that was moved.
+- In the Steam Deck's Gaming Mode the window is always as large as the screen, whatever the Video settings say
+  (`video::in_gamescope`): of a larger one the mouse only reached the part that is the screen's size.
+- A finger on a touch screen is the cursor and the left button (`touch_as_mouse`), for the Steam Deck's. Only the first
+  finger counts.
+- Movement of the mouse does not take over within half a second of the controller's use. A click or a key does at once.
+
+### The buttons on screen
+
+- While the controller is the active device, the action bar shows pictures of its buttons in place of the keys, LT and the
+  button side by side for an ability of its layer. They are red when the key would be. An action no button has keeps its key.
+- A prompt that names a key shows the button as well: `GameLib.GetKeyBinding`, `GetKeyBindingByEnum` and the
+  `$(keybinding=)` token give a private character (from U+F500) for each button, which the fonts draw as its picture
+  (`Fonts::set_symbol`). `GetKeyBindings`, which the Keybind window reads, still gives the keys.
+- A change of the active device fires `KeyBindingKeyChanged` for each action it concerns, so the addons ask again. One that
+  asked only once keeps what it got.
+- The buttons are an Xbox, a PlayStation or a Steam Deck controller's (`pad_glyphs.rs`). `glyphs` in the settings picks one;
+  `auto` goes by the device's USB ids, and by Steam's `SteamDeck=1` on a Deck. **PROVISIONAL**: the ids were not tried
+  with the devices. Steam Input shows the game an Xbox controller whatever is connected.
+- The pictures and fonts are Kenney's "Input Prompts" 1.5 (CC0, `crates/client/assets/controller`).
+
+## Settings and bindings
+
+One file in the user folder, `Openstar.Controller.toml`, holds both. The first use of a controller writes it with the defaults,
+which are in `crates/client/src/controller.toml` with a line on each. It is read again within a second of a change.
+An addon reads and changes it through `OpenstarControllerLib` (`docs/CONTROLLER_ADDON.md`).
+What the file leaves out keeps its default, and one that does not parse leaves the settings as they were, with a warning in
+the log.
+
+Controller bindings are never put into a keyset or sent in 0x056F. That set is shared with the real client, whose
+loader files each slot into per-key lists for the keyboard and mouse only; what it does with a third device was not
+read. The stock Keybind and Options windows therefore do not show them.
+
+The numbers above are starting points, to be tuned by hand.
+
+## How it is built
+
+- **Reading the device:** `gilrs` 0.11 in `openstar-client`. It covers Windows and Linux and has hotplugging and, for
+  later, rumble. On Windows it uses Windows.Gaming.Input, which needs our window to have the focus. The alternative,
+  XInput, sees only Xbox-compatible pads.
+- **New module `crates/client/src/controller.rs`:** polled once a frame, before `WorldSession::tick`. It turns device
+  state into button edges and two shaped sticks. That part takes plain values, so it is tested without a device.
+- **Bindings:** a button names an input action. `KeyBindings::press_action` and `release_action` give the same
+  `ActionEvent`s as a key and set the same down flags, without a keyset having a part in it.
+- **Movement and camera:** `WorldSession` gets a controller state each frame. `walk` and `dash_action` use its
+  stick as well as the keys, and `Steer` gets a stick rate.
+- **Cursor mode:** moves the system's cursor and hands the same move, the clicks and the wheel to `App::input_event` as window
+  events, where the system's go too, so that windows, the world and the overlays take them alike. winit key events
+  cannot be made by hand, so Escape has a path of its own (`LuaHost::pad_escape`, `Cinematic::escape`).
+- **Losing the focus or the device** lets go of everything held, as `release_all` does, and stops the sticks.
+- **Being there:** using the controller counts for the PreGame screens' keep-alive (`input_at`).
+- **Testing:** `OPENSTAR_PAD=<script>` plays timed buttons and sticks in place of a device (`docs/agents/debugging.md`).
+
+## Order of work
+
+1. **Play** (built): device, bindings, moving, turning, abilities, cone targeting, interact, the settings file, `OPENSTAR_PAD`.
+2. **Ground circle** from the stick (built).
+3. **Windows** (built): cursor mode, and Escape on the PreGame screens and movies.
+4. **Buttons on screen** (built): on the action bar and in the prompts.
+5. **The library for a settings addon** (built): `OpenstarControllerLib`. The addon itself is not part of the client.
+6. **Cross bar:** a second layout to switch to, where either trigger is held and a face button or the D-pad picks the
+   ability, with more slots and the thumb off the aim.
+7. **Later, each on its own:** rumble, D-pad focus in windows.
+
+## Open questions
+
+- The numbers in the settings file are first guesses, to be tuned by hand with a pad.
+- Whether the server accepts a walking pace while its out-of-combat sprint is on the player.
+- While a Stun Breakout prompt is up the D-pad still changes the target as well.

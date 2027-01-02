@@ -78,6 +78,7 @@ fn get_pair(cvars: &ConsoleVariables, name: &str) -> Option<(i32, i32)> {
 impl VideoSettings {
     pub fn read(cvars: &ConsoleVariables) -> VideoSettings {
         let mode = match (get_bool(cvars, FULLSCREEN, true), get_bool(cvars, EXCLUSIVE, true)) {
+            _ if in_gamescope() => WindowMode::Borderless,
             (false, _) => WindowMode::Windowed,
             (true, false) => WindowMode::Borderless,
             (true, true) => {
@@ -102,6 +103,17 @@ impl VideoSettings {
             maximized: get_bool(cvars, WINDOW_MAXIMIZED, false),
         }
     }
+}
+
+/// Whether the window is shown by gamescope, as in the Steam Deck's Gaming Mode. There is no desktop there: a window larger
+/// than the screen it gives is shrunk to fit, but the mouse only reaches as much of it as the screen's own size, so the
+/// window is always as large as the screen.
+///
+/// **DELIBERATE DEVIATION** (`docs/CONTROLLER.md`): the window mode of the settings is not followed there. It is
+/// known by the variables gamescope and its session set, as tried in Gaming Mode on a Steam Deck.
+pub fn in_gamescope() -> bool {
+    std::env::var_os("GAMESCOPE_WAYLAND_DISPLAY").is_some()
+        || std::env::var("XDG_CURRENT_DESKTOP").is_ok_and(|d| d.eq_ignore_ascii_case("gamescope"))
 }
 
 /// Whether a dev switch fixes the window (`OPENSTAR_WINDOW_SIZE`, `OPENSTAR_CAPTURE`): then it stays a window of

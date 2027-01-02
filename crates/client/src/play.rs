@@ -91,6 +91,7 @@ pub mod cutscene;
 mod dash;
 mod fall;
 mod forced;
+mod pad;
 mod platform;
 mod ride;
 mod swim;
@@ -533,6 +534,9 @@ pub struct WorldSession {
     platform: Option<platform::Aboard>,
     /// The player in the water.
     swimming: swim::Swimming,
+    /// A controller's sticks this frame, and where they have the armed ground circle (`play/pad.rs`).
+    pad: crate::controller::Sticks,
+    pad_aim: Option<Vec3>,
     /// The actions a script holds down ([`WorldSession::hold_action`]).
     held_actions: std::collections::HashSet<u32>,
     /// A move key or autorun is down, whether or not crowd control lets it move the figure.
@@ -1013,6 +1017,8 @@ impl WorldSession {
             forced: Default::default(),
             platform: None,
             swimming: swim::Swimming::default(),
+            pad: Default::default(),
+            pad_aim: None,
             held_actions: Default::default(),
             move_keys: false,
             unit: None,
@@ -1295,10 +1301,12 @@ impl WorldSession {
         const SHORT_OF: f32 = 0.99;
         let armed = units.ground_reticle()?;
         let world = WorldTriangles { areas: &self.areas, props: &self.collision };
-        let place = self.cursor.and_then(|(x, y)| {
+        let under_mouse = || {
+            let (x, y) = self.cursor?;
             let (near, far) = screen_ray(&self.camera(), (x as f32, y as f32), size);
             Some(near.lerp(Vec3::from_array(ray_meets(&world, (near, far))?), SHORT_OF))
-        });
+        };
+        let place = self.pad_aim.or_else(under_mouse);
         units.set_ground_place(place.map(|at| openstar_lua::ground_reticle::GroundPlace {
             at: at.to_array(),
             in_sight: sees_place(&world, self.position, crate::telegraph::HIT_RADIUS, at),
@@ -1811,6 +1819,7 @@ impl WorldSession {
         // Where the figure's model has the camera look, in the sequence it plays (a player's size is 1).
         let focus = gfx.scene_mut().map_or([None; 2], |scene| scene.player_focus());
         self.follow_with_camera(dt, focus);
+        self.aim_with_pad(units, dt);
         if let Some(scene) = gfx.scene_mut() {
             self.tick_cinematic(self.world_ready || !self.loading, scene, net, units);
         }
@@ -2661,12 +2670,17 @@ impl WorldSession {
         let (mouse_turn, mouse_look) = (held(ACTION_MOUSE_TURN), held(ACTION_MOUSE_LOOK));
         // Not both buttons where the mouse turns by itself (`FUN_1404daac0`).
         let both = mouse_turn & mouse_look & !self.auto_looks as i32;
+        // A controller's stick, when no key asks for a move; like the move keys it stops autorun.
+        let go = if dead { Vec2::ZERO } else { self.pad.go };
+        self.autorun &= go == Vec2::ZERO;
         let forward = held(ACTION_MOVE_FORWARD) | self.autorun as i32 | both;
         let ahead = forward - held(ACTION_MOVE_BACKWARD);
         let (left, right) = (held(ACTION_TURN_LEFT), held(ACTION_TURN_RIGHT));
         // The turn keys strafe while the mouse does the turning.
         let strafe = self.turn_keys_strafe(units, mouse_turn != 0) as i32;
         let side = (held(ACTION_STRAFE_RIGHT) | (right & strafe)) - (held(ACTION_STRAFE_LEFT) | (left & strafe));
+        let by_stick = ahead == 0 && side == 0 && go != Vec2::ZERO;
+        let (ahead, side) = if by_stick { pad::eight_ways(go) } else { (ahead, side) };
         // Up in the water with the jump key, down with the other.
         let rise = if swims { (self.swimming.rise as i32 & held(ACTION_JUMP)) - held(ACTION_MOVE_DOWN) } else { 0 };
         let steered = ahead != 0 || side != 0 || left != right || rise > 0;
@@ -2687,10 +2701,16 @@ impl WorldSession {
         let moving = ahead != 0 || side != 0 || rise != 0;
         // Jump going down is refused while the figure may not move (`FUN_1404d9f20`).
         self.jump &= !cc.no_move;
+        // A controller's other stick turns the figure as it moves or fights, and looks around it else. It moves the
+        // ground circle instead while one is armed.
+        let stick = if self.pad_aim.is_some() { Vec2::ZERO } else { self.pad.turn };
+        let fights = units.is_some_and(|u| self.in_combat(u));
+        let stick_turns = stick != Vec2::ZERO && !dead && (moving || fights);
         let steer = Steer {
-            turning: mouse_turn != 0 || self.auto_looks && !dead,
+            turning: mouse_turn != 0 || self.auto_looks && !dead || stick_turns,
             // The dead only look around (PROVISIONAL).
-            looking: mouse_look != 0 || (dead && self.dragging),
+            looking: mouse_look != 0 || (dead && self.dragging) || stick != Vec2::ZERO,
+            stick,
             keys: if strafe != 0 { 0.0 } else { (left - right) as f32 },
             look_keys: Vec2::new(
                 looks(ACTION_CAMERA_UP, ACTION_CAMERA_DOWN),
@@ -2712,10 +2732,13 @@ impl WorldSession {
         let (sy, cy) = self.camera.facing().sin_cos();
         let forward = Vec3::new(-sy, 0.0, -cy);
         let right = Vec3::new(cy, 0.0, -sy);
-        let dir = (forward * ahead as f32 + right * side as f32).normalize_or_zero();
+        // The stick's own way, where nothing else has the figure go: the legs have the nearest of the eight.
+        let free = by_stick && toward.is_none() && dash.is_none() && (ahead, side) != (0, 0);
+        let way = if free { go } else { Vec2::new(side as f32, ahead as f32) };
+        let dir = (forward * way.y + right * way.x).normalize_or_zero();
         // Backwards when the motion leans more than half against the camera's facing (`local_450`).
         let backward = dir.dot(-forward) > 0.5;
-        let walking = self.settings.move_speed == MOVE_SPEED_WALK;
+        let walking = self.settings.move_speed == MOVE_SPEED_WALK || free && self.pad.walk;
         let speed = if swims { drive.water_speed(backward, walking) } else { drive.land_speed(backward, walking) };
         let speed = dash.map_or(speed, |f| f.speed);
         // The jump flag leaves the ground at the speed that reaches the jump height once half the jump's air time

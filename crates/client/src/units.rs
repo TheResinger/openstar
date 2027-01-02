@@ -1105,8 +1105,8 @@ fn input_map(fs: &FileSystem, text: &dyn Fn(u32) -> String) -> openstar_lua::key
         KeyBindings::default()
     });
     if let Some(t) = table(fs, INPUT_ACTION) {
-        let cols = ["ID", "enumName", "localizedTextId", "inputActionCategoryId", "displayIndex"];
-        if let Some([id, name, localized, category, display]) = columns(&t, INPUT_ACTION, cols) {
+        let cols = ["ID", "enumName", "localizedTextId", "inputActionCategoryId", "displayIndex", "canHaveUpDownState"];
+        if let Some([id, name, localized, category, display, up_down]) = columns(&t, INPUT_ACTION, cols) {
             bindings.list = (0..t.row_count)
                 .map(|r| openstar_lua::keybinding::InputAction {
                     id: t.u32(r, id),
@@ -1114,6 +1114,7 @@ fn input_map(fs: &FileSystem, text: &dyn Fn(u32) -> String) -> openstar_lua::key
                     localized: text(t.u32(r, localized)),
                     category: t.u32(r, category),
                     display_index: t.u32(r, display),
+                    up_down: t.u32(r, up_down) != 0,
                 })
                 .collect();
         }

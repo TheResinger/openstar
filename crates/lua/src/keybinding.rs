@@ -39,6 +39,7 @@
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
+use std::sync::Arc;
 
 use mlua::{Lua, Table};
 
@@ -162,6 +163,8 @@ pub struct InputAction {
     pub category: u32,
     /// `displayIndex` (record `+0x94`).
     pub display_index: u32,
+    /// `canHaveUpDownState`: whether it can be held.
+    pub up_down: bool,
 }
 
 /// The binding slots the manager keeps per action (`+0x9c`, 0x1C bytes each).
@@ -201,6 +204,8 @@ pub struct KeyBindings {
     cache: RefCell<HashMap<u64, Vec<SavedBinding>>>,
     /// The manager's `+0x5c`, set by `PauseGameActionInput`.
     pub(crate) paused: Cell<bool>,
+    /// What a controller's buttons are called, while one is the active device.
+    pad: RefCell<Option<Arc<PadLabels>>>,
     /// Each slot's event type and context condition, by action name (lower case) like `actions`.
     pub(crate) slot_info: HashMap<String, Vec<SlotInfo>>,
     /// The actions (lower case) a keyset or a save has laid its slots over: their first three slots answer by
@@ -210,6 +215,20 @@ pub struct KeyBindings {
     pub(crate) input: RefCell<crate::input_dispatch::InputState>,
 }
 
+/// A controller's button, or two held together, that an action is bound to.
+///
+/// **DELIBERATE DEVIATION**: the client has no controllers (`docs/CONTROLLER.md`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PadLabel {
+    /// The characters that are drawn as the buttons ([`openstar_ui::font::Fonts::set_symbol`]).
+    pub text: String,
+    /// The sprite of each button.
+    pub sprites: Arc<[String]>,
+}
+
+/// The labels by the action's name (lower case).
+pub type PadLabels = HashMap<String, PadLabel>;
+
 /// The key an ActionBarButton shows ([`KeyBindings::button_key`]).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ButtonKey {
@@ -217,6 +236,8 @@ pub struct ButtonKey {
     pub text: String,
     /// The mouse button's sprites, as it is and red.
     pub mouse: Option<[&'static str; 2]>,
+    /// The sprites of a controller's buttons, in place of both.
+    pub pad: Option<Arc<[String]>>,
 }
 
 /// What an ActionBarButton writes for an action with no key: a bullet between two apostrophes.
@@ -459,8 +480,17 @@ impl KeyBindings {
         out
     }
 
-    /// `GetKeyBinding(name)`: slot 0 named short, or "Error !" for an unknown action.
+    /// The button of the active controller that `name` is bound to.
+    fn pad_label(&self, name: &str) -> Option<PadLabel> {
+        self.pad.borrow().as_ref()?.get(&name.to_lowercase()).cloned()
+    }
+
+    /// `GetKeyBinding(name)`: slot 0 named short, or "Error !" for an unknown action. While a controller is the active
+    /// device, its button for the action.
     pub fn short_text(&self, name: &str) -> String {
+        if let Some(label) = self.pad_label(name) {
+            return label.text;
+        }
         match self.key(name, 0) {
             Some(k) => self.key_text(k),
             None => self.texts.get(ERROR_TEXT),
@@ -519,7 +549,10 @@ impl KeyBindings {
     /// `GetKeyBindingByEnum(id)`: the action's slot 0 named short, or "Error !" for an unknown action.
     pub fn short_text_by_id(&self, id: u32) -> String {
         match self.action_by_id(id) {
-            Some(a) => self.key_text(self.key(&a.name, 0).unwrap_or_default()),
+            Some(a) => match self.pad_label(&a.name) {
+                Some(label) => label.text,
+                None => self.key_text(self.key(&a.name, 0).unwrap_or_default()),
+            },
             None => self.texts.get(ERROR_TEXT),
         }
     }
@@ -529,14 +562,17 @@ impl KeyBindings {
     /// Asked on every paint, so a change of the mode shows at once. An unknown or unbound action has [`BUTTON_NO_KEY`]
     /// (`spec/rules/action-bar-button.md` §3.2).
     pub fn button_key(&self, id: u32, auto_look: bool) -> ButtonKey {
+        if let Some(label) = self.action_by_id(id).and_then(|a| self.pad_label(&a.name)) {
+            return ButtonKey { pad: Some(label.sprites), ..Default::default() };
+        }
         let bound = |k: &Key| matches!(k.device, DEVICE_KEYBOARD | DEVICE_MOUSE);
         let slots = if auto_look { [2, 0] } else { [1, 0] };
         let key = self.action_by_id(id).and_then(|a| slots.into_iter().find_map(|slot| self.key(&a.name, slot).filter(bound)));
-        let Some(key) = key else { return ButtonKey { text: BUTTON_NO_KEY.into(), mouse: None } };
+        let Some(key) = key else { return ButtonKey { text: BUTTON_NO_KEY.into(), ..Default::default() } };
         let sprite = (key.device == DEVICE_MOUSE).then(|| BUTTON_MOUSE_SPRITES.iter().find(|s| s.0 == key.code)).flatten();
         match sprite {
-            Some(&(_, sprites)) => ButtonKey { text: self.modifier_text(key, false), mouse: Some(sprites) },
-            None => ButtonKey { text: self.key_text(key), mouse: None },
+            Some(&(_, sprites)) => ButtonKey { text: self.modifier_text(key, false), mouse: Some(sprites), pad: None },
+            None => ButtonKey { text: self.key_text(key), ..Default::default() },
         }
     }
 
@@ -544,6 +580,9 @@ impl KeyBindings {
     /// action. PROVISIONAL: slot 1 is taken when slot 0 is not bound (when `vtable+0xf8` returns 0).
     pub fn token_text(&self, id: u32) -> Option<String> {
         let a = self.action_by_id(id)?;
+        if let Some(label) = self.pad_label(&a.name) {
+            return Some(label.text);
+        }
         let key = |slot| self.key(&a.name, slot).unwrap_or_default();
         let bound = |k: &Key| matches!(k.device, DEVICE_KEYBOARD | DEVICE_MOUSE);
         Some(self.key_long_text(Some(key(0)).filter(bound).unwrap_or_else(|| key(1))))
@@ -562,6 +601,25 @@ impl Units {
     /// The input manager's bindings and dispatch state.
     pub fn key_bindings(&self) -> &KeyBindings {
         &self.key_bindings
+    }
+
+    /// A controller became the active device, with these names for its buttons, or is it no longer. The addons hear of it as
+    /// of keys bound anew (`KeyBindingKeyChanged`), for each action it names.
+    pub fn set_pad_labels(&self, labels: Option<Arc<PadLabels>>) {
+        let same = match (&*self.key_bindings.pad.borrow(), &labels) {
+            (Some(a), Some(b)) => Arc::ptr_eq(a, b),
+            (a, b) => a.is_none() && b.is_none(),
+        };
+        if same {
+            return;
+        }
+        let was = self.key_bindings.pad.replace(labels.clone());
+        let named = |labels: &Option<Arc<PadLabels>>, name: &str| {
+            labels.as_ref().and_then(|l| l.get(&name.to_lowercase())).map(|l| l.text.clone())
+        };
+        for a in self.key_bindings.list.iter().filter(|a| named(&was, &a.name) != named(&labels, &a.name)) {
+            self.fire("KeyBindingKeyChanged", vec![crate::ui_event::EventArg::Str(a.name.clone())]);
+        }
     }
 
     /// Adds the input actions' key bindings.

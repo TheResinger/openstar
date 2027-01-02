@@ -117,6 +117,7 @@ pub mod friendship;
 pub mod commodity_order;
 pub mod incident_report;
 pub mod communicator;
+pub mod controller;
 pub mod customer_survey;
 mod customize;
 pub mod hazard;

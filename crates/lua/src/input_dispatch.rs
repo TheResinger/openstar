@@ -432,6 +432,34 @@ impl KeyBindings {
         out
     }
 
+    /// A controller's button presses the action named `name` (its `InputAction.tbl` `enumName`, in any case): the event
+    /// for the world's listener. It behaves as the base map's binding of the action does, and one the map leaves
+    /// unbound as a key held, if it can be held, else a click. `None` for an unknown action, and for all but Escape while
+    /// the manager is paused.
+    ///
+    /// **DELIBERATE DEVIATION**: the client has no controllers (`docs/CONTROLLER.md`). Nothing of this is in a keyset.
+    pub fn press_action(&self, name: &str) -> Option<ActionEvent> {
+        let a = self.list.iter().find(|a| a.name.eq_ignore_ascii_case(name))?;
+        if self.paused.get() && a.id != ACTION_ESCAPE {
+            return None;
+        }
+        let bound = self.default_key(&a.name, 0).is_some_and(|k| k.device != 0);
+        let event = match self.slot_info.get(&a.name.to_lowercase()).and_then(|i| i.first()).filter(|_| bound) {
+            Some(info) => info.event,
+            None if a.up_down => EventType::Raw,
+            None => EventType::Click,
+        };
+        self.input.borrow_mut().down.insert(a.id);
+        Some(ActionEvent { action: a.id, down: true, event, double: false })
+    }
+
+    /// The button that [`pressed`](Self::press_action) an action, with the event that gave, comes up. A click ends with
+    /// no event, and so does an action something else has let go of.
+    pub fn release_action(&self, pressed: ActionEvent) -> Option<ActionEvent> {
+        let was_down = self.input.borrow_mut().down.remove(&pressed.action);
+        (was_down && !pressed.is_click()).then_some(ActionEvent { down: false, double: false, ..pressed })
+    }
+
     /// The window lost the focus (`WM_ACTIVATEAPP`): every action's down flag is cleared, with no up events.
     pub fn release_all(&self) {
         let mut s = self.input.borrow_mut();
