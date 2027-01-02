@@ -50,6 +50,8 @@ mod loot;
 mod lights;
 mod light_grid;
 mod lua_host;
+#[cfg(target_os = "macos")]
+mod macos;
 mod movies;
 mod nav_ground;
 mod nav_walk;

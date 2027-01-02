@@ -170,6 +170,9 @@ fn describe(p: &vk::PhysicalDeviceProperties) -> String {
 
 impl GfxContext {
     pub fn new(window: &Window, vsync: bool, graphics: impl FnOnce(u64) -> GraphicsSettings) -> Result<Self> {
+        #[cfg(target_os = "macos")]
+        let entry = crate::macos::load_vulkan()?;
+        #[cfg(not(target_os = "macos"))]
         let entry = unsafe { ash::Entry::load().context("load Vulkan loader")? };
 
         // ---- Instance -------------------------------------------------
@@ -183,9 +186,23 @@ impl GfxContext {
 
         let display_handle = window.display_handle()?.as_raw();
         let window_handle = window.window_handle()?.as_raw();
-        let required_ext = ash_window::enumerate_required_extensions(display_handle)?.to_vec();
+        let mut required_ext = ash_window::enumerate_required_extensions(display_handle)?.to_vec();
+        // macOS has Vulkan on top of Metal (MoltenVK), which lacks some of it: the loader only tells of such a device when
+        // asked to. An app's own MoltenVK has no loader before it, and neither the extension nor a need for it. Elsewhere it
+        // is not asked, as a device beside the card's own driver is not to be taken for it.
+        let mut flags = vk::InstanceCreateFlags::empty();
+        let portability = ash::khr::portability_enumeration::NAME;
+        let has_loader = || {
+            let known = unsafe { entry.enumerate_instance_extension_properties(None) }.unwrap_or_default();
+            known.iter().any(|e| e.extension_name_as_c_str() == Ok(portability))
+        };
+        if cfg!(target_os = "macos") && has_loader() {
+            required_ext.push(portability.as_ptr());
+            flags |= vk::InstanceCreateFlags::ENUMERATE_PORTABILITY_KHR;
+        }
 
         let instance_info = vk::InstanceCreateInfo::default()
+            .flags(flags)
             .application_info(&app_info)
             .enabled_extension_names(&required_ext);
         let instance =
@@ -216,6 +233,16 @@ impl GfxContext {
         let has_budget = known.iter().any(|e| e.extension_name_as_c_str() == Ok(budget_ext));
         let mut device_ext = vec![ash::khr::swapchain::NAME.as_ptr()];
         device_ext.extend(has_budget.then_some(budget_ext.as_ptr()));
+        // A device that lacks some of Vulkan has this extension, which is then to be enabled with the parts it does have.
+        let subset_ext = ash::khr::portability_subset::NAME;
+        let mut subset = vk::PhysicalDevicePortabilitySubsetFeaturesKHR::default();
+        let is_subset = known.iter().any(|e| e.extension_name_as_c_str() == Ok(subset_ext));
+        if is_subset {
+            device_ext.push(subset_ext.as_ptr());
+            let mut features = vk::PhysicalDeviceFeatures2::default().push_next(&mut subset);
+            unsafe { instance.get_physical_device_features2(physical_device, &mut features) };
+            log::debug!("the device's part of Vulkan: {subset:?}");
+        }
 
         let mut features13 =
             vk::PhysicalDeviceVulkan13Features::default().dynamic_rendering(true).synchronization2(false);
@@ -230,11 +257,14 @@ impl GfxContext {
             unsafe { instance.get_physical_device_properties(physical_device) }.limits.max_sampler_anisotropy
         });
         let features = vk::PhysicalDeviceFeatures::default().sampler_anisotropy(anisotropy).texture_compression_bc(blocks);
-        let device_info = vk::DeviceCreateInfo::default()
+        let mut device_info = vk::DeviceCreateInfo::default()
             .queue_create_infos(&queue_info)
             .enabled_extension_names(&device_ext)
             .enabled_features(&features)
             .push_next(&mut features13);
+        if is_subset {
+            device_info = device_info.push_next(&mut subset);
+        }
         let device = unsafe {
             instance.create_device(physical_device, &device_info, None).context("create device")?
         };

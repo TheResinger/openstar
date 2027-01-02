@@ -343,7 +343,8 @@ fn cloud(in: VsOut) -> vec4<f32> {
 }
 
 fn cloud_light(n: vec3<f32>) -> vec3<f32> {
-    return irradiance(lighting.clouds.sh, n);
+    var s = lighting.clouds.sh;
+    return irradiance(s, n);
 }
 
 // The model SH as the deferred light pass evaluates it: the coefficients
@@ -361,11 +362,14 @@ fn irradiance_sh(at: u32, n: vec3<f32>) -> vec3<f32> {
 // The light without a direction of the sky an item is lit by (`Item.room`'s x) on a surface that faces `n`.
 fn sky_light(sky: u32, n: vec3<f32>) -> vec3<f32> {
     if (sky > 0u) {
-        return irradiance(lighting.room_skies[sky - 1u].sh, n);
+        var s = lighting.room_skies[sky - 1u].sh;
+        return irradiance(s, n);
     }
     return irradiance_sh(0u, n);
 }
 
+// Call it with an array of the function's own: one straight out of a storage buffer does not compile on macOS, where the
+// shader is translated for Metal (SPIRV-Cross gives the two different types).
 fn irradiance(s: array<vec4<f32>, 9>, n: vec3<f32>) -> vec3<f32> {
     let x = n.x;
     let y = n.y;
@@ -497,7 +501,8 @@ fn deferred_light(
     let away = reflect(v_world, n_world);
     var env: vec3<f32>;
     if (sky > 0u) {
-        env = clamp(irradiance(lighting.room_skies[sky - 1u].dome, away), vec3<f32>(0.0), vec3<f32>(1.5));
+        var dome = lighting.room_skies[sky - 1u].dome;
+        env = clamp(irradiance(dome, away), vec3<f32>(0.0), vec3<f32>(1.5));
     } else {
         env = textureSampleLevel(env_map, env_sampler, away, ambient.w).rgb;
     }

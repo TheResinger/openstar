@@ -158,6 +158,8 @@ You need stable Rust and a Vulkan 1.3 driver. No Vulkan SDK or shader
 compiler is needed: shaders are compiled from WGSL at startup. Windows is
 the main target. It also builds and runs on Linux, where building needs the ALSA and udev
 headers (`libasound2-dev` and `libudev-dev` on Debian and Ubuntu).
+On a Mac with Apple silicon it builds and runs too, but is not finished: it needs MoltenVK
+(`brew install vulkan-loader molten-vk`), and there is no release package.
 
 ```sh
 cargo build --workspace
