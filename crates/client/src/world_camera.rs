@@ -96,6 +96,8 @@ pub struct Steer {
     pub keys: f32,
     /// The look keys, CameraUp to CameraRight: x 1 up, -1 down, y 1 left, -1 right.
     pub look_keys: Vec2,
+    /// A controller's stick (radians a second): x up, y left. It turns or looks as the mouse does.
+    pub stick: Vec2,
     /// The figure is told to move.
     pub moving: bool,
 }
@@ -247,7 +249,7 @@ impl WorldCamera {
     pub fn steer(&mut self, dt: f32, s: Steer, set: &CameraSettings) -> bool {
         let mouse = std::mem::take(&mut self.mouse) * MOUSE_RATE * set.turn_mouse;
         let up = if set.invert_mouse { mouse.y } else { -mouse.y };
-        let look = Vec2::new(up * MOUSE_PITCH, -mouse.x);
+        let look = Vec2::new(up * MOUSE_PITCH, -mouse.x) + s.stick * dt;
         let looking = s.looking && !s.turning;
         let rate = KEY_RATE * set.turn_keyboard;
         let keys = s.keys * rate;

@@ -160,6 +160,56 @@ pub struct TabUnit {
     pub dist_sq: f32,
 }
 
+/// A unit a controller may target: where it is from the player, on the ground.
+///
+/// **DELIBERATE DEVIATION**: the cone is ours, for the controller alone (`docs/CONTROLLER.md`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ConeUnit {
+    pub id: u32,
+    /// How far to the right of the way the camera looks it stands, in radians (left is negative, behind is pi).
+    pub angle: f32,
+    /// Metres.
+    pub distance: f32,
+}
+
+/// The cone a controller targets in, from the player the way the camera looks.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Cone {
+    /// Radians to each side.
+    pub half_angle: f32,
+    /// Metres.
+    pub range: f32,
+}
+
+/// Within this (m) a unit counts as in the cone up to a right angle from its middle: what stands beside the player is hard
+/// to face.
+const CONE_NEAR: f32 = 5.0;
+
+impl Cone {
+    pub fn holds(&self, u: &ConeUnit) -> bool {
+        let half = if u.distance <= CONE_NEAR { self.half_angle.max(std::f32::consts::FRAC_PI_2) } else { self.half_angle };
+        u.distance <= self.range && u.angle.abs() <= half
+    }
+
+    /// The unit the player most likely means: near, and near the middle. At the cone's edge a unit counts as three times
+    /// as far off as in the middle.
+    pub fn best(&self, units: &[ConeUnit]) -> Option<u32> {
+        let score = |u: &ConeUnit| u.distance.max(1.0) * (1.0 + 2.0 * (u.angle / self.half_angle).powi(2));
+        let held = units.iter().filter(|u| self.holds(u));
+        held.min_by(|a, b| score(a).total_cmp(&score(b))).map(|u| u.id)
+    }
+
+    /// The next unit to the right of `current` (or to the left) in the cone, wrapping round at its sides; the
+    /// [`best`](Self::best) one when `current` is not in it.
+    pub fn next(&self, units: &[ConeUnit], current: u32, right: bool) -> Option<u32> {
+        let mut held: Vec<&ConeUnit> = units.iter().filter(|u| self.holds(u)).collect();
+        held.sort_by(|a, b| a.angle.total_cmp(&b.angle).then(a.id.cmp(&b.id)));
+        let Some(at) = held.iter().position(|u| u.id == current) else { return self.best(units) };
+        let n = held.len();
+        Some(held[if right { at + 1 } else { at + n - 1 } % n].id)
+    }
+}
+
 /// The console variables the clicks read.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct TargetingSettings {

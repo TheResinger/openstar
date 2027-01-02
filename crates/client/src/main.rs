@@ -18,6 +18,7 @@ mod clouds;
 mod clutter;
 mod collision;
 mod config;
+mod controller;
 mod costume;
 mod crash;
 mod cursor;
@@ -56,6 +57,7 @@ mod events_todo;
 mod near;
 mod options_ui;
 mod outline;
+mod pad_glyphs;
 mod store_ui;
 mod structure;
 mod particles;
@@ -305,6 +307,16 @@ struct App {
     tables_load: ingame_ui::GameTablesLoad,
     /// The window's keys and buttons as the input manager sees them.
     world_input: world_input::WorldInput,
+    controller: controller::Controller,
+    pad_cursor: controller::Cursor,
+    /// Where the system last had its own cursor while the controller's was another ([`DRAWS_CURSOR`]).
+    mouse_at: Option<winit::dpi::PhysicalPosition<f64>>,
+    /// The finger on a touch screen that is the mouse.
+    finger: Option<u64>,
+    /// When the controller was last asked.
+    pad_at: std::time::Instant,
+    /// The actions the controller's buttons hold, by the button and the action's name.
+    pad_held: Vec<(controller::Button, String, openstar_lua::input_dispatch::ActionEvent)>,
     /// The cursor is hidden while a mouse look holds it.
     cursor_hidden: bool,
     /// The cursor is kept inside the window while a mouse look holds it.
@@ -403,6 +415,12 @@ impl App {
             characters,
             tables_load,
             world_input: world_input::WorldInput::new(),
+            controller: controller::Controller::new(),
+            pad_cursor: controller::Cursor::default(),
+            mouse_at: None,
+            finger: None,
+            pad_at: std::time::Instant::now(),
+            pad_held: Vec::new(),
             cursor_hidden: false,
             cursor_confined: false,
             cursor_home: None,
@@ -870,11 +888,250 @@ impl App {
         false
     }
 
+    /// The controller's frame: the sticks to the world, the buttons through their input actions, and in cursor mode both as
+    /// the mouse's (`docs/CONTROLLER.md`).
+    fn controller_frame(&mut self) {
+        let dt = self.pad_at.elapsed().as_secs_f32().min(0.1);
+        self.pad_at = std::time::Instant::now();
+        let focused = self.controller.scripted() || self.window.as_ref().is_some_and(|w| w.has_focus());
+        let plays = self.world.as_ref().is_some_and(|s| !s.is_loading()) && self.game.is_some();
+        let movie = self.cinematic.is_some();
+        self.pad_cursor.follow(plays && self.lua.interrupts());
+        // The screens outside the world, and those that cover it, have nothing but the cursor.
+        let cursor = !movie && (self.world.is_none() || self.lua.covers_world() || self.pad_cursor.on);
+        let frame = self.controller.poll(focused && (plays || movie || self.world.is_none()), plays, cursor);
+        if frame.touched {
+            self.input_at = std::time::Instant::now();
+        }
+        if let Some(session) = self.world.as_mut() {
+            session.set_pad(if cursor || movie || session.is_locked() { Default::default() } else { frame.sticks });
+        }
+        if !plays {
+            self.pad_held.clear();
+        }
+        if let Some(game) = &self.game {
+            for request in game.units.take_controller_requests() {
+                self.controller.asked(request);
+            }
+            if let Some(buttons) = self.controller.take_captured() {
+                game.units.controller_captured(buttons);
+            }
+            game.units.set_controller_state(&self.controller.state());
+            game.units.set_pad_labels(self.controller.labels());
+        }
+        // A mouse look holds the cursor in its place.
+        let held = self.world.as_ref().is_some_and(|s| s.mouse_captured() || s.is_locked());
+        if cursor && self.controller.active() && !held {
+            self.move_cursor(frame.cursor, frame.wheel, dt);
+        }
+        for press in frame.presses {
+            self.pad_press(press, cursor);
+        }
+    }
+
+    /// A window event to what is to have it: the system's, or one made for a controller in cursor mode.
+    fn input_event(&mut self, event: &WindowEvent) {
+        // The world or the WildStar UI takes input first; egui only hosts
+        // debug overlays.
+        // A key the PreGame UI used is not egui's as well: Tab in the account box would also move egui's focus into
+        // the server panel's first field, which then takes every key typed after it.
+        let mut pregame_took_key = false;
+        match &mut self.world {
+            // A movie on the whole screen has everything but what the keys' state is kept from.
+            _ if self.cinematic.is_some() => {
+                if let Some((movie, _)) = &mut self.cinematic {
+                    movie.window_event(event);
+                }
+                if matches!(event, WindowEvent::ModifiersChanged(_)) {
+                    self.lua.window_event(event);
+                }
+                pregame_took_key = matches!(event, WindowEvent::KeyboardInput { .. });
+            }
+            // The error screen has everything; what lies below it goes on without.
+            _ if self.lua.shows_error() => {
+                self.lua.window_event(event);
+                pregame_took_key = matches!(event, WindowEvent::KeyboardInput { .. });
+            }
+            Some(session) if !session.is_loading() => {
+                // The in-game UI first; the world gets what no window took, and
+                // always the cursor and button releases so a camera drag ends
+                // (key releases are never the UI's, so held keys let go too).
+                // While a mouse look holds the cursor, its movement is not the UI's.
+                // Nor is anything while a cinematic has the picture. **PROVISIONAL**: the client only draws the windows no
+                // more; whether they still take the mouse was not read.
+                // **PROVISIONAL**: nor are its presses and its wheel in automatic mouse mode, where no window was aimed at.
+                let pressed = matches!(
+                    event,
+                    WindowEvent::MouseInput { state: winit::event::ElementState::Pressed, .. } | WindowEvent::MouseWheel { .. }
+                );
+                let held = session.mouse_captured() && matches!(event, WindowEvent::CursorMoved { .. })
+                    || session.auto_looking() && pressed
+                    || session.is_locked() && !matches!(event, WindowEvent::ModifiersChanged(_));
+                // A debug overlay under the mouse has its presses and its wheel, and the keys typed into it: without
+                // this a click in the profiler also began a camera drag behind it. Not while a mouse look holds the
+                // cursor, which is then not over anything.
+                let overlay = !session.mouse_captured() && egui_wants_event(&self.egui_ctx, event);
+                let ui_took =
+                    overlay || !held && self.lua.screen() == Screen::InGame && self.lua.window_event(event);
+                let always = matches!(
+                    event,
+                    WindowEvent::CursorMoved { .. }
+                        | WindowEvent::MouseInput { state: winit::event::ElementState::Released, .. }
+                );
+                if !ui_took || always {
+                    session.window_event(event);
+                }
+                // Keys and buttons through the bindings to the game's input actions.
+                if let Some(game) = &self.game {
+                    let input = game.units.key_bindings();
+                    if matches!(event, WindowEvent::Focused(false)) {
+                        input.set_mouse_look(false);
+                    }
+                    for ev in self.world_input.route(event, ui_took, input) {
+                        world_action(ev, session, game, &mut self.lua, self.world_input.now_ms());
+                    }
+                }
+                // A confined cursor is kept in its place by the window.
+                let strayed = session.cursor_strayed().filter(|_| !self.cursor_confined);
+                if let (Some(at), Some(window)) = (strayed, self.window.as_ref()) {
+                    if window.set_cursor_position(winit::dpi::PhysicalPosition::new(at.0, at.1)).is_ok() {
+                        session.cursor_put_back(at);
+                        self.world_input.cursor_put_back(at);
+                    }
+                }
+            }
+            Some(_) => {}
+            None => {
+                // TEMP(server-picker): what an egui overlay is using does not reach the PreGame UI.
+                if !egui_wants_event(&self.egui_ctx, event) {
+                    let took = self.lua.window_event(event);
+                    pregame_took_key = took && matches!(event, WindowEvent::KeyboardInput { .. });
+                }
+            }
+        }
+        if let (Some(window), Some(egui_state), false) = (self.window.as_ref(), self.egui_state.as_mut(), pregame_took_key) {
+            let resp = egui_state.on_window_event(window, event);
+            if resp.repaint {
+                window.request_redraw();
+            }
+        }
+    }
+
+    /// Cursor mode's sticks: `way` the cursor's (the window's height a second), `wheel` in notches a second.
+    fn move_cursor(&mut self, way: glam::Vec2, wheel: f32, dt: f32) {
+        let Some(window) = &self.window else { return };
+        let size = window.inner_size();
+        let slow = if self.lua.over_control() { self.controller.settings.cursor_slow } else { 1.0 };
+        let now = self.lua.mouse().map(|(x, y)| (x as f64, y as f64));
+        let step = way * size.height as f32 * slow * dt;
+        if let Some((x, y)) = self.pad_cursor.go(now, step, (size.width as f64, size.height as f64)) {
+            let position = winit::dpi::PhysicalPosition::new(x, y);
+            // The system's cursor goes along, but not out of another program's hands. Its own report comes a frame late,
+            // so the move is told here as well.
+            if !DRAWS_CURSOR && window.has_focus() && !self.controller.scripted() {
+                if let Err(e) = window.set_cursor_position(position) {
+                    log::debug!(target: "input", "cursor: {e}");
+                }
+            }
+            self.input_event(&WindowEvent::CursorMoved { device_id: winit::event::DeviceId::dummy(), position });
+        }
+        let notches = self.pad_cursor.turn(wheel * dt);
+        for _ in 0..notches.abs() {
+            self.input_event(&WindowEvent::MouseWheel {
+                device_id: winit::event::DeviceId::dummy(),
+                delta: winit::event::MouseScrollDelta::LineDelta(0.0, notches.signum() as f32),
+                phase: winit::event::TouchPhase::Moved,
+            });
+        }
+    }
+
+    /// The system's cursor did something while the controller's is the one in use, which is another ([`DRAWS_CURSOR`]).
+    /// It takes over once it moves, and only from where it then is.
+    fn system_cursor(&mut self, event: &WindowEvent) {
+        let WindowEvent::CursorMoved { position, .. } = event else { return };
+        // Told here as well as by `DeviceEvent::MouseMotion`, which not every system sends.
+        if let Some(was) = self.mouse_at.replace(*position) {
+            self.controller.others_used(Some((position.x - was.x, position.y - was.y)));
+        }
+        if !self.controller.active() && !self.controller.scripted() {
+            self.input_event(event);
+        }
+    }
+
+    /// A button of the controller going down or up, in cursor mode or not.
+    fn pad_press(&mut self, press: controller::Press, cursor: bool) {
+        log::debug!(target: "input", "{:?} {}: {}", press.button, if press.down { "down" } else { "up" }, press.action);
+        let escape = press.action.eq_ignore_ascii_case("Escape");
+        let button = match press.action.as_str() {
+            controller::CURSOR_LEFT => Some(winit::event::MouseButton::Left),
+            controller::CURSOR_RIGHT => Some(winit::event::MouseButton::Right),
+            _ => None,
+        };
+        if let Some(button) = button {
+            // The error screen goes by any key, which A is here.
+            if press.down && self.lua.shows_error() {
+                self.lua.pad_escape();
+                return;
+            }
+            if press.down {
+                log::debug!(target: "input", "cursor: {button:?} at {:?} on {}", self.lua.mouse(), self.lua.under_mouse());
+            }
+            let state = if press.down { winit::event::ElementState::Pressed } else { winit::event::ElementState::Released };
+            let device_id = winit::event::DeviceId::dummy();
+            return self.input_event(&WindowEvent::MouseInput { device_id, state, button });
+        }
+        if let Some((movie, _)) = &mut self.cinematic {
+            if press.down && (escape || press.button == controller::Button::B) {
+                movie.escape();
+            }
+            if press.down {
+                return;
+            }
+        }
+        if press.down && escape && self.lua.pad_escape() {
+            return;
+        }
+        let covered = self.lua.covers_world();
+        let (Some(session), Some(game)) = (self.world.as_mut().filter(|s| !s.is_loading()), &self.game) else { return };
+        if press.action.eq_ignore_ascii_case(controller::CURSOR_MODE) {
+            if press.down && !covered {
+                self.pad_cursor.on = !self.pad_cursor.on;
+                log::debug!(target: "input", "cursor mode {}", if self.pad_cursor.on { "on" } else { "off" });
+            }
+            return;
+        }
+        let now = self.world_input.now_ms();
+        let input = game.units.key_bindings();
+        if !press.down {
+            let held = self.pad_held.iter().position(|(b, action, _)| *b == press.button && *action == press.action);
+            if let Some(ev) = held.and_then(|i| input.release_action(self.pad_held.remove(i).2)) {
+                pad_action(ev, session, game, &mut self.lua, &self.controller.settings, now);
+            }
+            return;
+        }
+        if covered {
+            return;
+        }
+        // With a ground circle armed A casts there and B gives it up, whatever they are bound to. In cursor mode the circle
+        // is the cursor's, and so is the click.
+        let armed = !cursor && game.units.ground_reticle().is_some();
+        if armed && press.button == controller::Button::A {
+            game.units.reticle_clicked();
+            return;
+        }
+        let action = if armed && press.button == controller::Button::B { "Escape" } else { &press.action };
+        if let Some(ev) = input.press_action(action) {
+            pad_action(ev, session, game, &mut self.lua, &self.controller.settings, now);
+            self.pad_held.push((press.button, press.action, ev));
+        }
+    }
+
     fn draw_frame(&mut self, event_loop: &ActiveEventLoop) {
         frame_profile::frame_start();
         // The whole of the frame's own work: what a slow frame took beyond it went by outside it, in the window's
         // messages or the system.
         let _all = frame_profile::span("frame's work");
+        self.controller_frame();
         if let (Some(session), Some(gfx)) = (self.world.as_mut(), self.gfx.as_mut()) {
             // `OPENSTAR_WORLD_HOLD`'s keys, pressed once the world is in, routed as a real key would be.
             if let (Some(game), false) = (&self.game, session.is_loading()) {
@@ -902,7 +1159,7 @@ impl App {
             if let Some(drive) = &mut self.drive {
                 drive.tick(session, &self.lua, self.net.as_ref(), self.game.as_ref().map(|g| &*g.units));
             }
-            session.set_covered(self.lua.interrupts(), self.lua.covers_world());
+            session.set_covered(self.lua.interrupts() || self.pad_cursor.on && self.controller.active(), self.lua.covers_world());
             session.tick(gfx, self.net.as_ref(), self.game.as_ref().map(|g| &*g.units));
             if let Some(game) = &mut self.game {
                 // The streamed tile's zone, so crossing into a tile reads nothing on this thread.
@@ -929,7 +1186,8 @@ impl App {
                         &|u| game.units.pickable(u),
                     );
                     // `0x1403e9e80`: nothing is while the bars are there.
-                    let over = if session.overlay().interface < 1.0 { 0 } else { over };
+                    // Nor while a controller plays, whose cursor is hidden.
+                    let over = if session.overlay().interface < 1.0 || self.controller.active() && !self.pad_cursor.on { 0 } else { over };
                     if over != game.units.mouse_over() {
                         log::debug!(target: "targeting", "under the mouse: {over} ({key})");
                     }
@@ -960,9 +1218,14 @@ impl App {
         let hide_cursor = match &self.cinematic {
             Some((movie, _)) => !movie.shows_cursor(),
             // `FUN_1403ebfa0`: nor over a cinematic's picture.
-            None => self.world.as_ref().is_some_and(|s| s.mouse_captured() || s.is_locked()),
+            None => self.world.as_ref().is_some_and(|s| {
+                let pad = self.controller.active() && !self.pad_cursor.on && !s.is_loading() && !self.lua.covers_world() && !self.lua.shows_error();
+                s.mouse_captured() || s.is_locked() || pad
+            }),
         };
         let window_calls = frame_profile::span("window: cursor, title");
+        let draw_cursor = DRAWS_CURSOR && self.controller.active() && !hide_cursor;
+        let hide_cursor = hide_cursor || draw_cursor;
         if hide_cursor != self.cursor_hidden {
             window.set_cursor_visible(!hide_cursor);
             self.cursor_hidden = hide_cursor;
@@ -1292,6 +1555,7 @@ impl App {
             };
             // The system draws the window's cursor, which no capture has: draw it where `OPENSTAR_MOUSE` holds it.
             let held = self.lua.held_mouse().filter(|_| gfx.captures() && !self.cursor_hidden);
+            let held = held.or(self.lua.mouse().filter(|_| draw_cursor));
             let ui = match (ui, held) {
                 (Some((list, atlas)), Some(at)) => {
                     with_cursor = list.clone();
@@ -1671,8 +1935,11 @@ impl ApplicationHandler for App {
                 let (w, h) = s.split_once('x')?;
                 Some(winit::dpi::PhysicalSize::new(w.trim().parse::<u32>().ok()?, h.trim().parse::<u32>().ok()?))
             })
+            .or_else(|| monitor.as_ref().filter(|_| video::in_gamescope()).map(|m| m.size()))
             .map(Into::into)
             .unwrap_or_else(|| winit::dpi::LogicalSize::new(1280.0, 800.0).into());
+        let screen = monitor.as_ref().map(|m| m.size());
+        log::info!("window: {:?}, screen {screen:?}, gamescope {}", video.settings.mode, video::in_gamescope());
         let attrs = Window::default_attributes()
             .with_title("Openstar — WildStar (Vulkan)")
             .with_inner_size(size)
@@ -1736,6 +2003,9 @@ impl ApplicationHandler for App {
         _device_id: winit::event::DeviceId,
         event: winit::event::DeviceEvent,
     ) {
+        if let winit::event::DeviceEvent::MouseMotion { delta } = event {
+            self.controller.others_used(Some(delta));
+        }
         // The mouse's own movement, for the camera while a mouse look holds the cursor.
         if let (winit::event::DeviceEvent::MouseMotion { delta }, Some(session)) = (event, self.world.as_mut()) {
             session.mouse_motion(delta.0 as f32, delta.1 as f32);
@@ -1770,91 +2040,26 @@ impl ApplicationHandler for App {
         if matches!(event, WindowEvent::KeyboardInput { .. } | WindowEvent::MouseInput { .. } | WindowEvent::CursorMoved { .. }) {
             self.input_at = std::time::Instant::now();
         }
+        if matches!(event, WindowEvent::KeyboardInput { .. } | WindowEvent::MouseInput { .. } | WindowEvent::MouseWheel { .. }) {
+            self.controller.others_used(None);
+        }
         let input_span = (!matches!(event, WindowEvent::RedrawRequested)).then(|| frame_profile::span("input events"));
 
-        // The world or the WildStar UI takes input first; egui only hosts
-        // debug overlays.
-        // A key the PreGame UI used is not egui's as well: Tab in the account box would also move egui's focus into
-        // the server panel's first field, which then takes every key typed after it.
-        let mut pregame_took_key = false;
-        match &mut self.world {
-            // A movie on the whole screen has everything but what the keys' state is kept from.
-            _ if self.cinematic.is_some() => {
-                if let Some((movie, _)) = &mut self.cinematic {
-                    movie.window_event(&event);
-                }
-                if matches!(event, WindowEvent::ModifiersChanged(_)) {
-                    self.lua.window_event(&event);
-                }
-                pregame_took_key = matches!(event, WindowEvent::KeyboardInput { .. });
+        if let WindowEvent::Touch(touch) = &event {
+            self.controller.others_used(None);
+            self.input_at = std::time::Instant::now();
+            for event in touch_as_mouse(&mut self.finger, touch) {
+                self.input_event(&event);
             }
-            // The error screen has everything; what lies below it goes on without.
-            _ if self.lua.shows_error() => {
-                self.lua.window_event(&event);
-                pregame_took_key = matches!(event, WindowEvent::KeyboardInput { .. });
-            }
-            Some(session) if !session.is_loading() => {
-                // The in-game UI first; the world gets what no window took, and
-                // always the cursor and button releases so a camera drag ends
-                // (key releases are never the UI's, so held keys let go too).
-                // While a mouse look holds the cursor, its movement is not the UI's.
-                // Nor is anything while a cinematic has the picture. **PROVISIONAL**: the client only draws the windows no
-                // more; whether they still take the mouse was not read.
-                // **PROVISIONAL**: nor are its presses and its wheel in automatic mouse mode, where no window was aimed at.
-                let pressed = matches!(
-                    event,
-                    WindowEvent::MouseInput { state: winit::event::ElementState::Pressed, .. } | WindowEvent::MouseWheel { .. }
-                );
-                let held = session.mouse_captured() && matches!(event, WindowEvent::CursorMoved { .. })
-                    || session.auto_looking() && pressed
-                    || session.is_locked() && !matches!(event, WindowEvent::ModifiersChanged(_));
-                // A debug overlay under the mouse has its presses and its wheel, and the keys typed into it: without
-                // this a click in the profiler also began a camera drag behind it. Not while a mouse look holds the
-                // cursor, which is then not over anything.
-                let overlay = !session.mouse_captured() && egui_wants_event(&self.egui_ctx, &event);
-                let ui_took =
-                    overlay || !held && self.lua.screen() == Screen::InGame && self.lua.window_event(&event);
-                let always = matches!(
-                    event,
-                    WindowEvent::CursorMoved { .. }
-                        | WindowEvent::MouseInput { state: winit::event::ElementState::Released, .. }
-                );
-                if !ui_took || always {
-                    session.window_event(&event);
-                }
-                // Keys and buttons through the bindings to the game's input actions.
-                if let Some(game) = &self.game {
-                    let input = game.units.key_bindings();
-                    if matches!(event, WindowEvent::Focused(false)) {
-                        input.set_mouse_look(false);
-                    }
-                    for ev in self.world_input.route(&event, ui_took, input) {
-                        world_action(ev, session, game, &mut self.lua, self.world_input.now_ms());
-                    }
-                }
-                // A confined cursor is kept in its place by the window.
-                let strayed = session.cursor_strayed().filter(|_| !self.cursor_confined);
-                if let (Some(at), Some(window)) = (strayed, self.window.as_ref()) {
-                    if window.set_cursor_position(winit::dpi::PhysicalPosition::new(at.0, at.1)).is_ok() {
-                        session.cursor_put_back(at);
-                        self.world_input.cursor_put_back(at);
-                    }
-                }
-            }
-            Some(_) => {}
-            None => {
-                // TEMP(server-picker): what an egui overlay is using does not reach the PreGame UI.
-                if !egui_wants_event(&self.egui_ctx, &event) {
-                    let took = self.lua.window_event(&event);
-                    pregame_took_key = took && matches!(event, WindowEvent::KeyboardInput { .. });
-                }
-            }
+            return;
         }
-        if let (Some(window), Some(egui_state), false) = (self.window.as_ref(), self.egui_state.as_mut(), pregame_took_key) {
-            let resp = egui_state.on_window_event(window, &event);
-            if resp.repaint {
-                window.request_redraw();
-            }
+
+        // A script's cursor is not the system's.
+        let mouse = matches!(event, WindowEvent::CursorMoved { .. } | WindowEvent::CursorLeft { .. } | WindowEvent::CursorEntered { .. });
+        if DRAWS_CURSOR && mouse && self.controller.active() {
+            self.system_cursor(&event);
+        } else if !(mouse && self.controller.scripted()) {
+            self.input_event(&event);
         }
 
         drop(input_span);
@@ -1892,6 +2097,32 @@ impl ApplicationHandler for App {
             window.request_redraw();
         }
     }
+}
+
+/// Whether the controller's cursor is one of our own, drawn into the frame, and the system's is left where it is. On Linux a
+/// window may not move the system's (Wayland), and what an X11 window's move of it does is up to the compositor.
+const DRAWS_CURSOR: bool = cfg!(target_os = "linux");
+
+/// The mouse events a touch stands for: the first finger down is the cursor and the left button, any other is nothing.
+///
+/// **DELIBERATE DEVIATION** (`docs/CONTROLLER.md`): for the Steam Deck's screen. The client knows no touch.
+fn touch_as_mouse(finger: &mut Option<u64>, touch: &winit::event::Touch) -> Vec<WindowEvent> {
+    use winit::event::{DeviceId, ElementState, MouseButton, TouchPhase};
+    if *finger.get_or_insert(touch.id) != touch.id {
+        return Vec::new();
+    }
+    let device_id = DeviceId::dummy();
+    let mut events = vec![WindowEvent::CursorMoved { device_id, position: touch.location }];
+    let state = match touch.phase {
+        TouchPhase::Started => ElementState::Pressed,
+        TouchPhase::Moved => return events,
+        TouchPhase::Ended | TouchPhase::Cancelled => {
+            *finger = None;
+            ElementState::Released
+        }
+    };
+    events.push(WindowEvent::MouseInput { device_id, state, button: MouseButton::Left });
+    events
 }
 
 /// The two servers of the login screen's `AuthString` (`"%s -- %s"`, `FUN_140036cf0`): the platform's and the login
@@ -2548,6 +2779,67 @@ fn world_action(
     }
 }
 
+/// An input action a controller's button began or ended: as [`world_action`] has it, but for what differs with a
+/// controller (`docs/CONTROLLER.md`). Its targets are picked in a cone the way the camera looks, an attack with no target
+/// takes one first, and letting go of a button held longer than a tap leaves the ground circle armed.
+fn pad_action(
+    ev: openstar_lua::input_dispatch::ActionEvent,
+    session: &mut play::WorldSession,
+    game: &ingame_ui::GameState,
+    lua: &mut LuaHost,
+    settings: &controller::Settings,
+    now_ms: u64,
+) {
+    use openstar_lua::targeting::{Cone, TabFilter, TargetAction};
+    let units = &game.units;
+    if session.is_locked() {
+        return world_action(ev, session, game, lua, now_ms);
+    }
+    let in_sight = |filter| {
+        let list = session.cone_units(&|id| units.tab_candidate(id, filter));
+        for u in &list {
+            log::debug!(target: "targeting", "in sight: {} at {:.0} degrees, {:.1} m", u.id, u.angle.to_degrees(), u.distance);
+        }
+        list
+    };
+    let slot = openstar_lua::action_bar::slot_of_action(ev.action);
+    match openstar_lua::targeting::target_action(ev.action, ev.down) {
+        Some(TargetAction::Tab { filter, forward }) => {
+            if let Some(id) = settings.cone.next(&in_sight(filter), units.player_target(), forward) {
+                units.target_unit(id);
+            }
+            return;
+        }
+        Some(TargetAction::Nearest(filter)) => {
+            let list = in_sight(filter);
+            let nearest = || {
+                let near = list.iter().filter(|u| u.distance <= settings.cone.range);
+                near.min_by(|a, b| a.distance.total_cmp(&b.distance)).map(|u| u.id)
+            };
+            if let Some(id) = settings.cone.best(&list).or_else(nearest) {
+                units.target_unit(id);
+            }
+            return;
+        }
+        _ => {}
+    }
+    if let Some(reach) = slot.filter(|_| ev.down && settings.auto_target).and_then(|s| units.slot_wants_enemy(s)) {
+        // Not the neutral ones: a press is not to start a fight with them.
+        let hostile = TabFilter { hostile: true, neutral: false, friendly: false };
+        let range = if reach > 0.0 { reach.min(settings.cone.range) } else { settings.cone.range };
+        if let Some(id) = (Cone { range, ..settings.cone }).best(&in_sight(hostile)) {
+            units.target_unit(id);
+        }
+    }
+    let armed = units.ground_reticle().filter(|_| !ev.down);
+    world_action(ev, session, game, lua, now_ms);
+    // With hold-to-continue a release never casts, so a circle that went with it was given up.
+    let holds = || openstar_lua::action_bar::ActionBarSettings::read(lua.cvars()).hold_to_continue;
+    if let Some(reticle) = armed.filter(|_| units.ground_reticle().is_none() && slot.is_some() && holds()) {
+        units.keep_reticle(reticle);
+    }
+}
+
 fn target_action(
     units: &openstar_lua::Units,
     session: &play::WorldSession,
@@ -2604,5 +2896,32 @@ fn target_action(
         // Not heard during a dash (`FUN_1404d9450`).
         ClickOutcome::Interact if session.dashing() => {}
         ClickOutcome::Interact => units.interact(down || action != TargetAction::Interact),
+    }
+}
+
+#[cfg(test)]
+mod touch_tests {
+    use super::*;
+    use winit::event::{DeviceId, ElementState, Touch, TouchPhase};
+
+    #[test]
+    fn the_first_finger_is_the_left_button() {
+        let mut finger = None;
+        let mut touch = |id, phase, x| {
+            let location = winit::dpi::PhysicalPosition::new(x, 5.0);
+            let events = touch_as_mouse(&mut finger, &Touch { device_id: DeviceId::dummy(), phase, location, force: None, id });
+            let told = events.iter().map(|e| match e {
+                WindowEvent::CursorMoved { position, .. } => format!("to {}", position.x),
+                WindowEvent::MouseInput { state: ElementState::Pressed, .. } => "down".into(),
+                _ => "up".into(),
+            });
+            told.collect::<Vec<_>>().join(" ")
+        };
+        assert_eq!(touch(7, TouchPhase::Started, 1.0), "to 1 down");
+        assert_eq!(touch(8, TouchPhase::Started, 9.0), "");
+        assert_eq!(touch(7, TouchPhase::Moved, 2.0), "to 2");
+        assert_eq!(touch(8, TouchPhase::Ended, 9.0), "");
+        assert_eq!(touch(7, TouchPhase::Ended, 3.0), "to 3 up");
+        assert_eq!(touch(8, TouchPhase::Started, 4.0), "to 4 down");
     }
 }

@@ -298,6 +298,10 @@ Document any `OPENSTAR_*` variable you add for others to use here.
 - `OPENSTAR_DRIVEN=1` is for a script that drives the window by messages it posts to it (`WM_MOUSEMOVE`, `WM_LBUTTONDOWN`,
   `WM_KEYDOWN`; `PrintWindow` with flag 3 takes the picture): the posted mouse stays on the PreGame stage although the real
   one is elsewhere, and automatic mouse mode (`spec/rules/camera.md` §2.1) works without the focus.
+- `OPENSTAR_PAD=<ms>:<held>;<ms>:<held>;...` plays a controller in place of a device, from when the world is in and without the
+  focus. With `login;` before the first step it begins on the login screen. The system's cursor is neither moved nor heard meanwhile. `<held>` is what is held from then on, with `+` between: buttons (`A B X Y LB RB LT RT L3 R3 View Menu Up Down Left
+  Right`) and the sticks (`L0,1` the left one forward, `R1,0` the right one to the right), or nothing.
+  `OPENSTAR_PAD='500:L0,1;3000:;3500:LT+RT;3700:'` runs for 2.5 s and then presses ability 5.
 - `OPENSTAR_DRIVE=<file>` runs the lines another program appends to that file in the window client once a world is in
   (`drive.rs`), and logs what they give to the target `drive`: `lua <code>` (`lua return ...` prints), `pos` (with the state, mode and
   velocity the server is told), `near [<n>]` (the units

@@ -34,7 +34,7 @@
 use crate::aml::{Align, Run};
 use crate::buff::draw_buff;
 use crate::color::Color;
-use crate::draw::{DrawList, Pass, Quad, TexRef, Transform};
+use crate::draw::{DrawList, PadKey, Pass, Quad, TexRef, Transform};
 use crate::font::{FontDef, Layout, TextStyle};
 use crate::geom::Rect;
 use crate::grid::{fit_image, sort_arrow, GridData, SORT_ARROWS};
@@ -57,6 +57,7 @@ impl WindowTree {
         for roots in strata.iter().rev() {
             for &r in roots.iter().filter(|r| self.get(**r).is_some_and(|w| !w.tooltip_form)) {
                 self.draw_window(r, res, out, screen, 1.0);
+                draw_pad_keys(res, out);
             }
         }
         let depth = out.depth();
@@ -850,6 +851,11 @@ fn shortcut_rects(w: &Window, res: &mut UiResources) -> (Rect, Option<(Rect, Fon
 /// text of its modifiers.
 fn draw_shortcut_hotkey(w: &Window, res: &mut UiResources, opacity: f32, t: f32, clip: &Rect, out: &mut DrawList) {
     let Some((line, style)) = shortcut_label(w, res) else { return };
+    if let Some(sprites) = &w.shortcut_pad {
+        // The form lays a shadow over the button's lower part, in a layer of its own, so this waits for the form's end.
+        out.pad_keys.push(PadKey { sprites: sprites.clone(), line, color: style.color, opacity, clip: *clip });
+        return;
+    }
     let runs = [(w.shortcut_hotkey.as_str(), &style)];
     let text = if w.shortcut_hotkey.is_empty() { 0.0 } else { res.fonts.layout(&runs, None).width };
     let sprite = w.shortcut_mouse_key.map(|names| names[usize::from(style.color != Color::WHITE)]);
@@ -861,6 +867,38 @@ fn draw_shortcut_hotkey(w: &Window, res: &mut UiResources, opacity: f32, t: f32,
     if let (Some(name), Some(at)) = (sprite, mouse) {
         draw_sprite(res, name, at, Color::WHITE, opacity, t, None, clip, out);
     }
+}
+
+/// The pictures of the controller's buttons of the form that has just been drawn, over all of it.
+fn draw_pad_keys(res: &UiResources, out: &mut DrawList) {
+    if out.pad_keys.is_empty() {
+        return;
+    }
+    let depth = out.depth();
+    out.new_layer();
+    for key in std::mem::take(&mut out.pad_keys) {
+        for (name, at) in key.sprites.iter().zip(pad_rects(key.line, key.sprites.len())) {
+            draw_sprite(res, name, at, key.color, key.opacity, 0.0, None, &key.clip, out);
+        }
+    }
+    out.set_depth(depth);
+}
+
+/// Where the pictures of `n` controller buttons go: side by side in the middle of the key's `line`, higher than it and up
+/// over the icon from its lower edge, as the line is too low to tell them apart in.
+///
+/// **DELIBERATE DEVIATION**: the client has no controllers (`docs/CONTROLLER.md`).
+fn pad_rects(line: Rect, n: usize) -> impl Iterator<Item = Rect> {
+    const SIDE: f32 = 20.0;
+    // The pictures have a margin of their own.
+    const STEP: f32 = 17.0;
+    let side = SIDE.max(line.height());
+    let step = STEP * side / SIDE;
+    let left = ((line.left + line.right - side - step * n.saturating_sub(1) as f32) * 0.5).trunc();
+    (0..n).map(move |i| {
+        let left = left + step * i as f32;
+        Rect::new(left, line.bottom - side, left + side, line.bottom)
+    })
 }
 
 /// Where the text of a key `text` wide goes in its `line`, and the mouse sprite of `size` after it (`0x1406c63f9` to
@@ -926,7 +964,8 @@ fn squeeze(quads: Vec<Quad>, left: f32, scale: f32) -> impl Iterator<Item = Quad
 /// names no hotkey font.
 fn shortcut_label(w: &Window, res: &mut UiResources) -> Option<(Rect, TextStyle)> {
     const UNUSABLE: Color = Color::rgba(0.8, 0.0, 0.0, 1.0);
-    if w.shortcut_hotkey.is_empty() && w.shortcut_mouse_key.is_none() || uses_base_button_art(w) {
+    let key = !w.shortcut_hotkey.is_empty() || w.shortcut_mouse_key.is_some() || w.shortcut_pad.is_some();
+    if !key || uses_base_button_art(w) {
         return None;
     }
     let (strip, font) = shortcut_rects(w, res).1?;

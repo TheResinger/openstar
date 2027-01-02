@@ -124,6 +124,7 @@ fn get_key_bindings_lists_the_actions_outside_categories_1_and_9() {
         localized: format!("{name}!"),
         category,
         display_index: id * 10,
+        up_down: false,
     };
     b.list = vec![action(1, "Interact", 2), action(2, "Escape", 1), action(3, "ToggleMap", 9), action(4, "Select", 3)];
     let units = Rc::new(Units::new(Formulas::from_rows([])).with_key_bindings(b));

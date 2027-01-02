@@ -749,6 +749,20 @@ impl Units {
         }
     }
 
+    /// How far (m) the ability in action bar slot `slot` reaches, if it is one to take an enemy for: it does not help, the
+    /// player has no target, and `spell.disableAutoTargeting` is off. 0 for one without a range.
+    ///
+    /// **DELIBERATE DEVIATION**: the controller's, which targets before it casts (`docs/CONTROLLER.md`).
+    pub fn slot_wants_enemy(&self, slot: u8) -> Option<f32> {
+        if self.auto_targeting_off.get() || self.player_target() != 0 || self.shortcut_bar_shown(VEHICLE_BAR.into()) {
+            return None;
+        }
+        let (_, spell4_id) = self.ability_by_base(crate::action_set::slot_base_id(self, self.spec(), slot)?)?;
+        let spell = self.spells.get(spell4_id)?;
+        let helps = spell.beneficial || self.spells.cast_rules.get(spell4_id).falls_back_to_caster();
+        (!helps && spell.target_type != TARGET_TYPE_RETICLE).then_some(spell.max_range)
+    }
+
     /// `FUN_1404da2e0`: the innate key (input action 123) went down or up at `now` (ms).
     pub fn innate_key(&self, down: bool, settings: ActionBarSettings, now: u64) {
         self.key_held(INNATE_ACTION, down);

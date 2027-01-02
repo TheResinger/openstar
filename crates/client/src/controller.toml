@@ -1,0 +1,58 @@
+# Openstar's controller settings. The game reads this file again when it changes.
+# What you leave out keeps its default. Delete the file to get it back as it was.
+
+enabled = true
+
+dead_zone_left = 0.20     # 0 to 1: how far a stick tilts before it counts
+dead_zone_right = 0.15
+trigger_point = 0.35      # how far a trigger is pulled before it counts
+walk_below = 0.5          # the left stick walks up to here, and runs beyond
+
+turn_speed = [220, 120]   # degrees a second at full tilt: sideways, up and down
+turn_curve = 1.8          # 1 is even; higher is finer near the middle
+invert_y = false
+glyphs = "auto"           # the buttons shown on screen: auto, xbox, playstation or steamdeck
+aim_speed = 18            # how fast the right stick moves a ground circle, metres a second
+
+cursor_speed = 0.9        # how fast the left stick moves the cursor, heights of the window a second
+cursor_slow = 0.45        # how much of that is left over a button, 1 for all
+scroll_speed = 12         # how fast the right stick scrolls in windows, notches of the wheel a second
+
+target_cone = 70          # the cone targets are picked in, degrees across
+target_range = 40         # how far it reaches, metres
+auto_target = true        # an attack with no target takes the enemy in the cone
+
+# Action = button. Buttons: A B X Y LB RB RT L3 R3 View Menu Up Down Left Right, each also with "LT+" before it.
+# CursorMode turns the cursor for windows on and off. While it is on, A and X are the mouse's buttons and B is Escape.
+# "" leaves an action without one. Any action of the game's Keybind window can be added by its internal name.
+[bindings]
+LimitedActionSet1 = "RT"
+LimitedActionSet2 = "RB"
+LimitedActionSet3 = "LB"
+LimitedActionSet4 = "Y"
+LimitedActionSet5 = "LT+RT"
+LimitedActionSet6 = "LT+RB"
+LimitedActionSet7 = "LT+LB"
+LimitedActionSet8 = "LT+Y"
+CastInnateAbility = "LT+X"
+CastGadgetAbility = "LT+A"
+UsePotion = "LT+B"
+CastPathAbility = "LT+Left"
+CastObjectiveAbility = "LT+Right"
+Interact = "X"
+Jump = "A"
+DirectionalDash = "B"
+SprintModifier = "L3"
+TargetNextEnemy = "Right"
+TargetPreviousEnemy = "Left"
+TargetNextFriend = "Up"
+TargetNearestEnemy = "R3"
+VacuumLoot = "Down"
+Mount = "LT+Up"
+Communicator = "LT+Down"
+CameraIn = "LT+L3"
+CameraOut = "LT+R3"
+Escape = "Menu"
+CursorMode = "View"
+Inventory = "LT+Menu"
+WorldMap = "LT+View"

@@ -37,6 +37,7 @@ log = "0.4"
 env_logger = "0.11"
 serde = { version = "1", features = ["derive"] }
 toml = "0.8"
+toml_edit = "0.22"   # changes a settings file without losing the player's comments
 
 # --- archive/VFS decompression ---
 flate2 = "1"
@@ -61,6 +62,7 @@ base64 = "0.22"
 
 # --- client (windowing + Vulkan + UI) ---
 winit = "0.30"
+gilrs = "0.11"     # controllers: Windows.Gaming.Input on Windows, evdev on Linux (docs/CONTROLLER.md)
 ash = { version = "0.38" } # default features include "loaded" (runtime vulkan-1.dll via Entry::load)
 ash-window = "0.13"
 raw-window-handle = "0.6"

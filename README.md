@@ -54,6 +54,8 @@ WildStar install, and it needs a WildStar-compatible server to log in to.
   server's movement commands and paths, turn to the unit they fight, and walk, run and jump.
 - Targeting with the mouse, Tab and the function keys, and casting from the
   action bar with keys or mouse.
+- Playing with a controller, which the original client cannot, also on a Steam Deck
+  ([`docs/CONTROLLER.md`](docs/CONTROLLER.md)).
 - Interacting: a click or the Interact key walks to an NPC or object and uses it. It opens
   dialogs, takes and hands in quests, buys, sells and repairs at vendors, uses the bank and the taxis,
   and loots. It also crafts, and sends an emote, which the figure plays.
@@ -154,8 +156,8 @@ WildStar install, and it needs a WildStar-compatible server to log in to.
 
 You need stable Rust and a Vulkan 1.3 driver. No Vulkan SDK or shader
 compiler is needed: shaders are compiled from WGSL at startup. Windows is
-the main target. It also builds and runs on Linux, where building needs the ALSA
-headers (`libasound2-dev` on Debian and Ubuntu).
+the main target. It also builds and runs on Linux, where building needs the ALSA and udev
+headers (`libasound2-dev` and `libudev-dev` on Debian and Ubuntu).
 
 ```sh
 cargo build --workspace

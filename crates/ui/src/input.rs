@@ -1162,6 +1162,15 @@ impl WindowTree {
     }
 
     /// Whether an edit box has the keyboard focus (the client's `ui + 0xd38`).
+    /// Whether the mouse is over something to click or type in that is enabled.
+    ///
+    /// **DELIBERATE DEVIATION**: for a controller, whose cursor slows down there (`docs/CONTROLLER.md`).
+    pub fn over_control(&self) -> bool {
+        let Some((id, w)) = self.hover.and_then(|h| Some((h, self.get(h)?))) else { return false };
+        let control = w.button.is_some() || w.edit.is_some() || w.slider.is_some() || w.spinner.is_some();
+        control && self.enabled_in_tree(id)
+    }
+
     pub fn edit_focused(&self) -> bool {
         self.focus.filter(|f| self.contains(*f)).is_some_and(|f| self.get(f).is_some_and(|w| w.edit.is_some()))
     }

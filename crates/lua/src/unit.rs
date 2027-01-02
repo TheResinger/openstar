@@ -571,6 +571,7 @@ pub struct Units {
     pub(crate) prime_levels: RefCell<Vec<(u32, u32)>>,
     /// The input actions' key bindings (`keybinding`).
     pub(crate) key_bindings: crate::keybinding::KeyBindings,
+    pub(crate) controller: crate::controller::ControllerLink,
     /// The map tables (`map_zone`).
     pub(crate) map_zones: crate::map_zone::MapZones,
     /// The player's position (`unit + 0x11e0`) as the host last gave it.
@@ -1526,6 +1527,7 @@ impl Units {
             world: RefCell::default(),
             prime_levels: RefCell::default(),
             key_bindings: Default::default(),
+            controller: Default::default(),
             map_zones: Default::default(),
             player_position: Cell::new([0.0; 3]),
             player_yaw: Cell::new(0.0),

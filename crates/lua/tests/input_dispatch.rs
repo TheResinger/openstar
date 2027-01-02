@@ -219,3 +219,27 @@ fn window_actions_fire_their_apollo_events() {
     assert_eq!(apollo_event(168, false), Some("ChatReply"));
     assert_eq!(apollo_event(24, true), None);
 }
+
+#[test]
+fn a_controller_presses_actions_by_name() {
+    let mut b = bindings();
+    b.list.push(InputAction { id: 189, name: "DirectionalDash".into(), ..Default::default() });
+    b.list.push(InputAction { id: 85, name: "ActionBar3_Slot1".into(), up_down: true, ..Default::default() });
+    // As the base map binds it: held, with a release, or a click, without.
+    let forward = b.press_action("moveforward").unwrap();
+    assert_eq!(forward, ev(24, true, EventType::Raw));
+    assert!(b.is_action_down(24));
+    assert_eq!(b.release_action(forward), Some(ev(24, false, EventType::Raw)));
+    assert_eq!(b.release_action(forward), None, "it is up");
+    let panel = b.press_action("CharacterPanel").unwrap();
+    assert!(panel.is_click());
+    assert_eq!(b.release_action(panel), None);
+    assert!(!b.is_action_down(3));
+    // Unbound in the map: by whether it can be held.
+    assert_eq!(b.press_action("DirectionalDash").unwrap().event, EventType::Click);
+    assert_eq!(b.press_action("ActionBar3_Slot1").unwrap().event, EventType::Raw);
+    assert_eq!(b.press_action("NoSuchAction"), None);
+    b.set_game_action_input_paused(true);
+    assert_eq!(b.press_action("MoveForward"), None);
+    assert!(b.press_action("Escape").is_some());
+}

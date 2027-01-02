@@ -96,6 +96,7 @@ the root `Cargo.toml` `[workspace.dependencies]`; crates use `dep.workspace = tr
   `cargo run -p openstar-client -- --gen-events-todo docs/LUA_EVENTS_TODO.md`; headless `unfired` lists them live.
 - `docs/CONTROLS.md`: how a key reaches the game through the client's bindings, the input actions we do not act on
   yet, and saving rebinds.
+- `docs/CONTROLLER.md`: playing with a controller, which the real client cannot: the design and what is built.
 - `docs/OPTIONS_SETTINGS.md`: how the Options screen's console variables reach the game: the shared plumbing,
   saving and loading, what each setting drives, and which nothing acts on yet.
 - `tools/frida/`: Frida scripts for capturing the real client's traffic.

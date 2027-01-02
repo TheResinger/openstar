@@ -109,6 +109,11 @@ impl Cinematic {
         }
     }
 
+    /// Escape from a controller, which no window event brings.
+    pub fn escape(&mut self) {
+        self.skipped |= skips(self.flags, &Key::Named(NamedKey::Escape));
+    }
+
     /// Go on by a frame; `text` gives a `LocalizedText`. Whether the movie is over, skipped or could not be played.
     pub fn tick(&mut self, text: impl Fn(u32) -> String) -> bool {
         if self.skipped {

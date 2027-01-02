@@ -397,6 +397,8 @@ pub struct Fonts {
     laid_generation: u64,
     /// See [`set_scale`](Self::set_scale).
     scale: f32,
+    /// See [`set_symbol`](Self::set_symbol).
+    symbols: HashMap<char, (&'static str, char)>,
 }
 
 /// A layout kept by [`Fonts::layout_text`], and what it is of.
@@ -408,6 +410,9 @@ struct Laid {
     scale: f32,
     layout: Rc<Layout>,
 }
+
+/// How much larger than its text a symbol is ([`Fonts::set_symbol`]), to be told apart.
+const SYMBOL_SIZE: f32 = 1.4;
 
 /// So many layouts are kept; then they are let go of and those still drawn are made again.
 const MAX_LAID: usize = 4096;
@@ -424,7 +429,15 @@ impl Fonts {
             laid: HashMap::new(),
             laid_generation: 0,
             scale: 1.0,
+            symbols: HashMap::new(),
         }
+    }
+
+    /// Draw `ch`, in whatever font, as the character `theirs` of the font file `file`.
+    ///
+    /// **DELIBERATE DEVIATION**: for the buttons of a controller, which the client does not know (`docs/CONTROLLER.md`).
+    pub fn set_symbol(&mut self, ch: char, file: &'static str, theirs: char) {
+        self.symbols.insert(ch, (file, theirs));
     }
 
     /// Draw the glyphs `scale` times as large, for a UI whose units are that many pixels: they are then as sharp as at
@@ -435,7 +448,10 @@ impl Fonts {
     }
 
     fn face(&mut self, def: &FontDef) -> Option<u16> {
-        let file = face_file(&def.face, def.bold, def.italic);
+        self.face_of(face_file(&def.face, def.bold, def.italic))
+    }
+
+    fn face_of(&mut self, file: &'static str) -> Option<u16> {
         if let Some(&i) = self.face_index.get(file) {
             return self.faces[i as usize].is_some().then_some(i);
         }
@@ -472,8 +488,20 @@ impl Fonts {
     }
 
     fn glyph(&mut self, face: u16, def: &FontDef, ch: char) -> Option<GlyphEntry> {
-        let px = def.pixel_size() as u16;
+        if let Some(&(file, theirs)) = self.symbols.get(&ch) {
+            let face = self.face_of(file)?;
+            let larger = FontDef { size: def.size * SYMBOL_SIZE, ..def.clone() };
+            let mut glyph = self.glyph_of(face, &larger, theirs, false)?;
+            // In the middle of the line still.
+            glyph.top -= ((larger.pixel_size() - def.pixel_size()) * 0.4 * glyph.scale).round();
+            return Some(glyph);
+        }
         let slanted = slanted(face_file(&def.face, def.bold, def.italic), def.italic);
+        self.glyph_of(face, def, ch, slanted)
+    }
+
+    fn glyph_of(&mut self, face: u16, def: &FontDef, ch: char, slanted: bool) -> Option<GlyphEntry> {
+        let px = def.pixel_size() as u16;
         // A bitmap font has the sizes it has: it is stretched.
         let bitmap = matches!(self.faces[face as usize], Some(Face::Bitmap(..)));
         let scale = if bitmap { 1.0 } else { self.scale };

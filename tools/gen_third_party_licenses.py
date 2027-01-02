@@ -37,6 +37,8 @@ MISSING = {
     "emath": "egui.txt",
     "epaint": "egui.txt",
     "epaint_default_fonts": "egui.txt",
+    "gilrs": "gilrs.txt",
+    "gilrs-core": "gilrs.txt",
     "mlua-sys": "mlua-sys.txt",
     "profiling": "profiling.txt",
     "spirv": "spirv.txt",

@@ -27,6 +27,9 @@ The game's movies are decoded by **`bink2`** (<https://github.com/codingkoala/bi
 unchanged. Its licence comes with the releases in `THIRD-PARTY-LICENSES.txt`, as every linked crate's does. Bink and Bink
 Video are trademarks of their owner.
 
+The pictures of controller buttons (`crates/client/assets/controller`) are from **Input Prompts** 1.5 by **Kenney**
+(<https://www.kenney.nl>), released under CC0 1.0.
+
 The rest of Openstar (the client, renderer, networking, data readers, UI and
 Lua host) is Copyright (c) 2026 Openstar Contributors.
 
