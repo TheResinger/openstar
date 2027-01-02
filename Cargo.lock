@@ -2033,7 +2033,7 @@ checksum = "384b8ab6d37215f3c5301a95a4accb5d64aa607f1fcb26a11b5303878451b4fe"
 
 [[package]]
 name = "openstar-audio"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "cpal",
  "env_logger",
@@ -2045,7 +2045,7 @@ dependencies = [
 
 [[package]]
 name = "openstar-client"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "anyhow",
  "arboard",
@@ -2079,7 +2079,7 @@ dependencies = [
 
 [[package]]
 name = "openstar-lua"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "env_logger",
  "log",
@@ -2098,7 +2098,7 @@ version = "0.1.0"
 
 [[package]]
 name = "openstar-net"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "anyhow",
  "base64",
@@ -2111,7 +2111,7 @@ dependencies = [
 
 [[package]]
 name = "openstar-protocol"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "getrandom 0.2.17",
  "num-bigint",
@@ -2121,7 +2121,7 @@ dependencies = [
 
 [[package]]
 name = "openstar-rules"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "flate2",
  "openstar-tables",
@@ -2134,7 +2134,7 @@ version = "0.1.0"
 
 [[package]]
 name = "openstar-ui"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "log",
  "roxmltree",
@@ -2143,7 +2143,7 @@ dependencies = [
 
 [[package]]
 name = "openstar-vfs"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "bink2",
  "env_logger",
